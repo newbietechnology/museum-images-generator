@@ -1,12 +1,13 @@
 import paraglide from "@inlang/paraglide-js/eslint";
 import tsParser from "@typescript-eslint/parser";
+import ts from "typescript-eslint";
 
 export default [
  { ignores: ["src/lib/paraglide/**", "node_modules/**"] },
  {
   files: ["**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
   languageOptions: { parser: tsParser, parserOptions: { ecmaFeatures: { jsx: true } } },
-  plugins: { paraglide },
+  plugins: { "@typescript-eslint": ts.plugin, paraglide },
   rules: { "paraglide/no-dynamic-message-access": ["error",{"messageModuleDirectories":["paraglide"]}] },
  },
 ];
