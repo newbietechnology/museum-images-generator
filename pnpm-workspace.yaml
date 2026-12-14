@@ -1,0 +1,4 @@
+minimumReleaseAgeExclude:
+  - '@lucide/svelte@1.90.0'
+overrides:
+  '@lucide/svelte@>=1.89.0 <2.0.0-0': 1.90.0
