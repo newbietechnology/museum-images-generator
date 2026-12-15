@@ -1,7 +1,6 @@
 <script lang="ts">
   import ToolCard from "$lib/components/home/ToolCard.svelte";
   import ToolCategoryTabs from "$lib/components/home/ToolCategoryTabs.svelte";
-  // @ts-expect-error Svelte component declarations use an arbitrary extension.
   import ToolPagination from "$lib/components/home/ToolPagination.svelte";
   import {
     categories,
