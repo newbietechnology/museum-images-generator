@@ -5,7 +5,10 @@
 		"https://cdn.jsdelivr.net/npm/@inlang/plugin-m-function-matcher@2/dist/index.js"
 	],
 	"plugin.inlang.messageFormat": {
-		"pathPattern": "./messages/{locale}.json"
+		"pathPattern": [
+			"./languages/{locale}/home.json",
+			"./languages/{locale}/settings.json"
+		]
 	},
 	"baseLocale": "en",
 	"locales": [
