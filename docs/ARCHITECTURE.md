@@ -1,0 +1,289 @@
+# Project Architecture Plan — Museum Image Generator
+
+| Field | Value |
+| :--- | :--- |
+| **Project** | Museum Image Generator (`museum-image-generator`) |
+| **Stack** | Tauri 2 (Rust) + SvelteKit / Svelte 5 (TypeScript) + Tailwind CSS v4 + Konva + ONNX Runtime (`ort`) + `llama.cpp` |
+| **Version** | 1.0 (Aligned with Modular PRD & Paper UI Prototype) |
+| **Date** | 2026-12-17 |
+
+**Related documents**: [PRD Index](./prd/README.md) · [03 UI/UX](./prd/03-ui-ux.md) · [04 Frontend (Svelte)](./prd/04-frontend-svelte.md) · [05 Backend (Rust)](./prd/05-backend-rust.md) · [06 AI Models](./prd/06-ai-models.md) · [ROADMAP](./prd/ROADMAP.md)
+
+---
+
+## 1. High-Level System Architecture
+
+Museum Image Generator uses a **strict separation of concerns** between the **Presentation Layer (Svelte 5 SPA Webview)** and the **Native Core Layer (Rust / Tauri 2)**.
+
+- The **Frontend** handles routing, Paper-aligned multi-step UI flows (`Upload → Process → Loading → Result`), Konva canvas interactions, theming, font scaling, and localization (`id`/`en`). It performs **zero heavy pixel manipulation or AI inference**.
+- The **Backend (Rust)** owns all file I/O, image decoding/encoding, batch job scheduling, ONNX/GGUF local AI inference, managed sidecars (`yt-dlp`, LGPL `ffmpeg`), model downloads/SHA-256 verification, and persistent settings.
+
+```mermaid
+flowchart TD
+    subgraph FE["Frontend — Svelte 5 + SvelteKit SPA (src/)"]
+        ROUTES["Pages & Multi-Step Flows (Home, 6 Tools, Settings, Maintenance)"]
+        UI["Shared UI & Konva Editors (ToolLayout, Dropzone, MaskEditor, ThumbnailComposer)"]
+        STORES["Svelte 5 Runes Stores (settings, jobs, models, workspace)"]
+        IPC_FE["Typed IPC Client & Event Listeners (src/lib/ipc/)"]
+        ROUTES --> UI
+        ROUTES --> STORES
+        STORES <--> IPC_FE
+    end
+
+    subgraph BRIDGE["Tauri 2 IPC Bridge"]
+        CMD["invoke() Commands"]
+        EVT["Event Bus (job://progress, model://download-progress)"]
+        ASSET["Asset Protocol (convertFileSrc for fast local previews)"]
+    end
+
+    subgraph BE["Backend — Rust Core (src-tauri/src/)"]
+        CMDS["commands/ — Thin IPC Controllers & Validation"]
+        QUEUE["services/job_queue.rs — Tokio Semaphore + Rayon + CancellationToken"]
+        IMG["services/compress.rs & convert.rs — Native Codecs"]
+        ORT["services/ort_runtime.rs — ONNX Runtime (DirectML -> CPU)"]
+        VLM["services/vlm_runtime.rs — llama.cpp Local GGUF VLM"]
+        SIDE["services/sidecar_yt.rs — yt-dlp & LGPL ffmpeg Sidecars"]
+        MOD["services/model_manager.rs — Manifest, Download, SHA-256"]
+        CFG["services/config_store.rs — settings.json Persistence"]
+
+        CMDS --> QUEUE
+        CMDS --> MOD
+        CMDS --> CFG
+        QUEUE --> IMG
+        QUEUE --> ORT
+        QUEUE --> VLM
+        QUEUE --> SIDE
+    end
+
+    subgraph OS["Local Machine Storage"]
+        APP_CFG["$APPCONFIG/settings.json"]
+        APP_MOD["$APPDATA/models/ (.onnx & .gguf)"]
+        APP_TMP["$APPCACHE/ (downscaled previews & auto-cleaned yt_sessions)"]
+        USER_FS["User Selected Input / Output Folders"]
+    end
+
+    IPC_FE --> CMD
+    EVT --> IPC_FE
+    UI -.-> ASSET
+    CMD --> CMDS
+    QUEUE --> EVT
+    MOD --> EVT
+
+    IMG --> USER_FS
+    IMG --> APP_TMP
+    ORT --> APP_MOD
+    VLM --> APP_MOD
+    SIDE --> APP_TMP
+    MOD --> APP_MOD
+    CFG --> APP_CFG
+```
+
+---
+
+## 2. Complete Repository Folder Tree
+
+Legend: **`[Existing]`** already in repo · **`[Update]`** exists but needs modification/cleanup · **`[Planned]`** to be created.
+
+```text
+museum-images-generator/
+├── .github/
+│   └── workflows/
+│       ├── ci.yml                      [Existing] PR lint, check, i18n, clippy, tests
+│       ├── build.yml                   [Planned]  Windows build artifact & <40MB size gate
+│       └── release.yml                 [Planned]  Tagged release & Authenticode signing
+├── docs/
+│   ├── ARCHITECTURE.md                 [Existing] This architecture plan
+│   ├── PRD.md                          [Existing] Stub pointing to docs/prd/
+│   └── prd/                            [Existing] Modular PRD (01..09 + README)
+├── languages/
+│   ├── en/                             [Update]   Add common.json, tools.json, errors.json
+│   └── id/                             [Update]   Add common.json, tools.json, errors.json
+├── project.inlang/
+│   └── settings.json                   [Update]   Change locales ["en","es"] -> ["en","id"]
+├── static/
+│   └── img/
+│       ├── bg/                         [Existing] Decorative blobs/stars (Periwinkle, Star, UTube)
+│       └── icon/card/                  [Existing] 6 tool card SVG illustrations
+├── src/                                [Existing] Frontend SvelteKit SPA root
+│   ├── app.css                         [Update]   Tailwind 4 tokens, dark theme & font-size scale
+│   ├── app.html                        [Existing] HTML shell
+│   ├── routes/
+│   │   ├── +layout.svelte              [Update]   Global theme/font sync, Navbar, job event init
+│   │   ├── +layout.ts                  [Existing] SPA mode (ssr = false)
+│   │   ├── +page.svelte                [Existing] Home tool catalog (/)
+│   │   ├── compress/+page.svelte       [Planned]  Compress Image workflow
+│   │   ├── remove-bg/+page.svelte      [Planned]  Remove Background workflow
+│   │   ├── convert/+page.svelte        [Planned]  Convert Format workflow
+│   │   ├── enhance/+page.svelte        [Planned]  Upscale / Enhance Image workflow
+│   │   ├── remove-object/+page.svelte  [Planned]  Erase Object (Konva + Inpaint) workflow
+│   │   ├── thumbnail/+page.svelte      [Planned]  YouTube Thumbnail 6-step wizard + Editor
+│   │   ├── settings/+page.svelte       [Update]   3-tab Settings (General, Model, About)
+│   │   └── maintenance/+page.svelte    [Planned]  "Under Development" fallback page (from Paper)
+│   └── lib/
+│       ├── components/
+│       │   ├── ui/                     [Existing] shadcn-svelte / bits-ui atomic primitives
+│       │   ├── layout/                 [Planned]  AppShell, LayoutBackground, ToolDecorations
+│       │   ├── home/                   [Existing] HomeHero, HomeToolCatalog, ToolCard, Tabs, Pagination
+│       │   ├── workspace/              [Planned]  Shared 4-step tool components (Upload, Process, Loading, Result)
+│       │   ├── editor/                 [Planned]  Konva MaskEditor (Erase tool & Remove-BG brush)
+│       │   ├── thumbnail/              [Planned]  YouTube 4-step wizard, ResultGrid, ThumbnailComposer
+│       │   ├── settings/               [Planned]  GeneralTab, ModelTab (Performance + ModelManager), AboutTab
+│       │   ├── Navbar.svelte           [Update]   Hamburger drawer menu + quick navigation
+│       │   └── card/                   [Update]   Empty folder — remove or consolidate into ui/card
+│       ├── ipc/                        [Update]   Typed invoke() wrappers & event listeners
+│       ├── stores/                     [Update]   Svelte 5 Runes stores (.svelte.ts)
+│       ├── hooks/                      [Update]   Keyboard shortcuts, drag-drop, media queries
+│       ├── types/                      [Planned]  Shared TypeScript DTOs matching Rust models
+│       ├── utils.ts                    [Existing] cn() class helper & formatting utilities
+│       └── paraglide/                  [Existing] Auto-generated i18n runtime (read-only)
+└── src-tauri/                          [Existing] Tauri 2 Rust backend root
+    ├── Cargo.toml                      [Update]   Remove keyring; add ort, codecs, shell, sha2, etc.
+    ├── tauri.conf.json                 [Update]   Set strict CSP, assetProtocol, externalBin sidecars
+    ├── capabilities/
+    │   └── default.json                [Update]   Least-privilege fs scopes + sidecar shell permissions
+    ├── binaries/                       [Planned]  Target-tripled sidecars (yt-dlp, LGPL ffmpeg)
+    ├── icons/                          [Existing] App icons (.ico, .icns, .png)
+    ├── tests/                          [Planned]  Golden-image fixtures & format round-trip tests
+    ├── benches/                        [Planned]  Criterion speed benchmarks
+    └── src/
+        ├── main.rs                     [Existing] Desktop entry point
+        ├── lib.rs                      [Update]   Register plugins, managed state, & commands
+        ├── commands/                   [Update]   Thin Tauri command handlers
+        ├── services/                   [Update]   Core image, AI, sidecar, queue & config services
+        └── model/                      [Update]   DTO structs, manifest catalog, AppError
+```
+
+---
+
+## 3. Folder-by-Folder Function Explanation
+
+### 3.1 Root & Configuration Folders
+
+| Folder | Function & Responsibility |
+| :--- | :--- |
+| `.github/workflows/` | Houses GitHub Actions CI/CD pipelines: `ci.yml` (PR quality gates for ESLint, `svelte-check`, Paraglide i18n checks, `cargo fmt`, `clippy`, and unit tests), `build.yml` (Windows installer build & `< 40 MB` size assertion), and `release.yml` (signed release publishing). |
+| `docs/` & `docs/prd/` | Holds project documentation: this architecture plan (`ARCHITECTURE.md`) and the 10-file modular PRD (`01` through `09` + `README.md`). Acts as the single source of truth for PM, Design, Frontend, Backend, AI, and QA. |
+| `languages/` | Source JSON translation dictionaries organized by locale (`en/`, `id/`). Split by namespace (`home.json`, `settings.json`, `common.json`, `tools.json`, `errors.json`) so multiple developers can add copy without merge conflicts. |
+| `project.inlang/` | Configuration for Paraglide/Inlang i18n compilation (`settings.json`). Maps `languages/{locale}/*.json` into type-safe JS functions inside `src/lib/paraglide/`. *(Must replace `es` with `id`.)* |
+| `static/` | Unprocessed static assets served verbatim by Vite/Tauri: decorative background SVGs (`static/img/bg/`) and the 6 tool card icons (`static/img/icon/card/`). |
+
+---
+
+### 3.2 Frontend Folders (`src/`)
+
+| Folder | Function & Responsibility |
+| :--- | :--- |
+| `src/routes/` | SvelteKit file-based routing (SPA mode via `+layout.ts`). Each folder maps to a top-level desktop view: `/` (Home catalog), `/compress`, `/remove-bg`, `/convert`, `/enhance`, `/remove-object`, `/thumbnail`, `/settings`, and `/maintenance` (for upcoming tools shown in Paper's pagination). Keep `+page.svelte` files thin—compose components from `src/lib/components/` and delegate state/calls to `stores/` and `ipc/`. |
+| `src/lib/components/ui/` | Low-level, domain-agnostic UI primitives installed via `shadcn-svelte` / `bits-ui` (`button`, `card`, `select`, `tabs`, `sheet`, `separator`, `pagination`, plus future `slider`, `dialog`, `progress`). Never put business logic or Tauri IPC calls here. |
+| `src/lib/components/layout/` | Global structural and decorative chrome shared across screens (e.g., `LayoutBackground.svelte` for the pastel blobs/stars seen across Home, Upload, Loading, Result, and Maintenance screens, plus navigation drawer/shell wrappers). |
+| `src/lib/components/home/` | Home catalog domain components: `HomeHero`, `HomeDecorations`, `HomeToolCatalog`, `ToolCategoryTabs`, `ToolCard`, `ToolPagination`, and `tool-catalog.ts` (central metadata registry for routes, colors, categories, and icons). |
+| `src/lib/components/workspace/` | Reusable building blocks implementing the **Paper 4-step tool workflow** shared by Compress, Remove BG, Convert, Upscale, and Erase: <br>• `ToolUploadStep.svelte` (Step 1 dropzone + browse)<br>• `ToolProcessLayout.svelte` (Step 2 split viewport + `517px` right sidebar)<br>• `BeforeAfterSlider.svelte` (zoomable split compare with optional checkerboard & resolution badges)<br>• `BatchThumbnailGrid.svelte` (4-column paginated thumbnail queue from the Paper sidebar)<br>• `ToolLoadingStep.svelte` (Step 3 full-screen circular progress ring + cancel)<br>• `ToolResultStep.svelte` (Step 4 *"Tugas ini telah Berhasil"* save/reveal/reset view)<br>• `ModelRequiredBanner.svelte` (inline prompt when an ONNX/GGUF model is missing). |
+| `src/lib/components/editor/` | Specialized `konva` / `svelte-konva` interactive canvas editors: `MaskEditor.svelte` (brush/eraser strokes, circular cursor ring, `[`/`]` brush sizing, `Space+Drag` pan, `Ctrl+Z/Y` undo/redo, 1:1 source-resolution mask export, and the `Hapus | Generate` mode toggle). Reused by `/remove-object` and `/remove-bg` (`P1` manual mask refine). |
+| `src/lib/components/thumbnail/` | Dedicated components for the 6-screen YouTube Thumbnail experience: `ThumbnailStepper.svelte` (linear 1–4 stepper), `StepUrlInput.svelte`, `StepCustomFace.svelte` (optional face photo upload), `StepInstructions.svelte` (count slider + prompt), `StepAnalyzing.svelte`, `ThumbnailResultGrid.svelte` (cards with `Save file` / `Edit`), and `ThumbnailComposer.svelte` (Konva `16:9` / `9:16` editor + `Generate Video Title` + `< 2 MB` export). |
+| `src/lib/components/settings/` | Components for `/settings` matching the 3-tab Paper design: `SettingsGeneralTab.svelte` (Language, Light/Dark/Auto Appearance, Font Size), `SettingsModelTab.svelte` (Performance tiers `Eco Mode` / `Balanced` / `Ultra High` + local Model Manager cards + hardware EP selector), and `SettingsAboutTab.svelte` (version, engine stack, Check for Update, GitHub/Support links). |
+| `src/lib/ipc/` | **Single gateway to Rust**. Wraps `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`) into strongly typed TypeScript functions (`client.ts`, `jobs.ts`, `models.ts`, `settings.ts`, `thumbnail.ts`, `events.ts`). Automatically parses Rust `AppError` codes into UI-friendly error objects. UI components should never call `invoke()` directly. |
+| `src/lib/stores/` | Reactive global state built with **Svelte 5 Runes** (`*.svelte.ts`):<br>• `settings.svelte.ts` — synced with Rust `settings.json` (theme, locale, font size, performance tier, output defaults).<br>• `jobs.svelte.ts` — live job map driven by `job://progress` events.<br>• `models.svelte.ts` — installed model registry & download progress (`model://download-progress`).<br>• `workspace.svelte.ts` — transient active tool step (`upload | process | loading | result`) and batch selection state. |
+| `src/lib/hooks/` | Reusable reactive browser/desktop behaviors: `useShortcuts.svelte.ts` (`Ctrl+O`, `Ctrl+S`, `Ctrl+Z/Y`, `Esc`), `useDropzone.svelte.ts` (Tauri native file-drop events), and `useSystemTheme.svelte.ts` (`prefers-color-scheme` listener). |
+| `src/lib/types/` | Pure TypeScript interfaces and enums (`ipc.ts`, `models.ts`, `editor.ts`, `thumbnail.ts`) that mirror Rust `serde` structs in `src-tauri/src/model/`. |
+| `src/lib/paraglide/` | Auto-generated output from Paraglide compiler. Imported as `m.some_key()` in `.svelte` files. **Never edit manually.** |
+
+---
+
+### 3.3 Backend Folders (`src-tauri/`)
+
+| Folder | Function & Responsibility |
+| :--- | :--- |
+| `src-tauri/capabilities/` | Tauri 2 security permission manifests (`default.json`). Defines least-privilege `fs` scopes (`$APPDATA`, `$APPCACHE`, `$APPCONFIG`, and dialog-selected user paths), `dialog`, `opener`, and `shell` execute permissions restricted strictly to `yt-dlp` and `ffmpeg` sidecars. |
+| `src-tauri/binaries/` | Stores target-tripled sidecar executables bundled via `bundle.externalBin` (`yt-dlp-x86_64-pc-windows-msvc.exe` and LGPL-compiled `ffmpeg-x86_64-pc-windows-msvc.exe` without GPL codecs). |
+| `src-tauri/src/commands/` | **Thin IPC controller layer**. Every file exposes `#[tauri::command]` functions that validate inputs, grab managed `tauri::State`, delegate work to `services/`, and return `Result<T, AppError>`:<br>• `jobs.rs` (`enqueue_job`, `cancel_job`, `list_jobs`)<br>• `image_ops.rs` (`get_image_info`, `create_preview`)<br>• `ai_ops.rs` (`get_hardware_info`, `check_model_ready`)<br>• `thumbnail.rs` (`yt_fetch_metadata`, `yt_download_official_thumbnail`, `update_ytdlp`)<br>• `models.rs` (`list_models`, `download_model`, `cancel_model_download`, `delete_model`, `set_default_model`, `import_model`)<br>• `settings.rs` (`get_settings`, `update_settings`, `clear_cache`). |
+| `src-tauri/src/services/` | **Core business logic & processing engines** (pure Rust, unit-testable independently of Tauri window state):<br>• `job_queue.rs` — Tokio `Semaphore` + Rayon blocking worker pool + `CancellationToken` registry emitting `job://progress`.<br>• `compress.rs` — Dedicated high-efficiency encoders (`mozjpeg`, `oxipng`, `webp`, `ravif`), EXIF stripping, max-dimension scaling, and target-KB binary search.<br>• `convert.rs` — 8×8 format matrix, CMYK/16-bit sRGB normalization, alpha background fill, and multi-size `.ico` builder.<br>• `ort_runtime.rs` — ONNX Runtime (`ort`) session cache, **DirectML GPU → CPU fallback**, idle session unloading, and pipelines for `BiRefNet-lite`/`IS-Net` (Remove BG), tiled `Real-ESRGAN` (Upscale), `MI-GAN`/`LaMa` (Erase), and `YuNet` (Face scoring).<br>• `vlm_runtime.rs` — Local `llama.cpp` GGUF Vision-Language Model runner (`SmolVLM-500M` / `Moondream2` / optional `Qwen2.5-VL-3B`) for video frame ranking, headline generation, and title ideas.<br>• `sidecar_yt.rs` — Spawns and monitors `yt-dlp` & LGPL `ffmpeg`, manages isolated UUID session temp folders, and enforces automatic temp video deletion.<br>• `model_manager.rs` — Reads `manifest.json`, performs resumable `reqwest` streaming downloads with `model://download-progress`, verifies SHA-256 (`sha2`), and handles storage folder migration.<br>• `config_store.rs` — Atomic read/write of `settings.json` in `$APPCONFIG`.<br>• `file_ops.rs` — Output path resolution, filename suffix templates (`{name}_nobg`), overwrite conflict protection (`Auto-rename (1)`), and recursive folder traversal. |
+| `src-tauri/src/model/` | Shared domain types & serialization contracts (`serde::Serialize`/`Deserialize`):<br>• `job.rs` — `JobKind`, `JobPayload`, `JobStatus`, `JobProgressEvent`, `JobHandle`.<br>• `settings.rs` — `AppSettings` (theme, locale, font size, performance tier `Eco/Balanced/UltraHigh`, execution provider, output config).<br>• `catalog.rs` — `ModelManifest`, `ModelEntry`, `ModelStatus`.<br>• `provider.rs` — Repurposed from empty stub into `ExecutionProvider` (`Auto`, `DirectML`, `Cpu`) and `HardwareInfo` structs.<br>• `error.rs` — Typed `AppError` enum (`thiserror`) mapping every failure to a stable `error_code` for frontend i18n lookup. |
+| `src-tauri/tests/` | Automated Rust integration tests + `fixtures/` directory containing canonical golden sample images (`RGB`, `Alpha PNG`, `CMYK`, `GIF`, `WebP`, `AVIF`, `BMP`, `TIFF`, `ICO`) for format round-trip and codec regression testing. |
+| `src-tauri/benches/` | `criterion` micro-benchmarks measuring Remove BG, Upscale, Inpaint, and Compression latency against the PRD KPIs. |
+
+---
+
+### 3.4 Runtime AppData Layout (User's Local Machine)
+
+At runtime, the app organizes persistent and temporary data cleanly inside standard OS directories (via Tauri `path()` API):
+
+```text
+%APPDATA%/com.museum-image-generator/
+├── settings.json                       # Persisted user preferences (ConfigStore)
+└── models/                             # User-configurable model storage folder
+    ├── manifest.json                   # Synced model catalog & SHA-256 hashes
+    ├── remove_bg/birefnet-lite.onnx
+    ├── upscale/realesr-general-x4v3.onnx
+    ├── inpaint/migan.onnx
+    └── vlm/smolvlm-500m-q4.gguf
+
+%LOCALAPPDATA%/com.museum-image-generator/cache/
+├── previews/                           # Downscaled UI preview images (cleared via Clear Cache)
+└── yt_sessions/<session-uuid>/         # Temp <=720p stream & extracted frames (auto-deleted on close/finish)
+```
+
+---
+
+## 4. End-to-End Runtime Workflow (Aligned with Paper Prototype)
+
+### Standard 4-Step Tool Execution Flow
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Page as "Svelte Tool Page (/remove-bg, /compress, ...)"
+    participant IPC as "src/lib/ipc/ & stores/jobs"
+    participant Cmd as "Rust commands/ & JobQueue"
+    participant Svc as "Rust Service (Image / ORT / VLM)"
+
+    User->>Page: Step 1 (Upload): Drop files or click Browse
+    Page->>IPC: getImageInfo(paths)
+    IPC->>Cmd: invoke("get_image_info")
+    Cmd-->>Page: Dimensions, size, preview_path (convertFileSrc)
+    Page->>Page: Transition to Step 2 (Process Workspace + Batch Grid)
+
+    User->>Page: Adjust options (2x/4x, format, brush) & click CTA
+    Page->>IPC: enqueueJob(kind, payload)
+    IPC->>Cmd: invoke("enqueue_job")
+    Cmd-->>IPC: JobHandle { job_id }
+    Page->>Page: Transition to Step 3 (Loading Circular Progress)
+
+    loop Per Batch Item / Upscale Tile
+        Cmd->>Svc: Execute on Rayon/Tokio worker
+        Svc-->>Cmd: Progress % (checks CancellationToken)
+        Cmd-->>IPC: emit("job://progress")
+        IPC-->>Page: Update circular progress ring
+    end
+
+    Svc-->>Cmd: Saved output paths + byte stats
+    Cmd-->>IPC: emit("job://progress", status="completed")
+    Page->>Page: Transition to Step 4 (Result: Save / Reveal in Explorer)
+```
+
+### Architecture Note on Paper Prototype Reconciliation
+- **Performance Tiers (`Eco Mode` / `Balanced` / `Ultra High`)**: Stored in `AppSettings.performance_tier` (`src-tauri/src/model/settings.rs`). Services read this tier to cap working preview/inference dimensions (`1024px` / `2048px` / `Original`) automatically across tools.
+- **Font Size Setting**: Stored in `AppSettings.font_size` (`small | medium | large`) and applied as a root CSS scale variable in `src/routes/+layout.svelte`.
+- **Settings → Model Tab**: Backend architecture supports **100% local ONNX + `llama.cpp` Model Manager** as primary (`services/model_manager.rs`, `ort_runtime.rs`, `vlm_runtime.rs`). If you decide to keep optional local LM Studio (`http://localhost:1234/v1`) connectivity from the Paper prototype, `vlm_runtime.rs` can cleanly abstract behind a `VlmBackend` trait (`EmbeddedLlamaCpp` vs. `LocalOpenAiEndpoint`) without introducing cloud dependencies.
+
+---
+
+## 5. Phased Architectural Rollout Plan
+
+Follow this exact scaffolding order so frontend and backend engineers can work in parallel without blocking each other:
+
+1. **Phase 0 — Foundation & Cleanup (M0, Weeks 1–2)**
+   - Fix `project.inlang/settings.json` (`es` → `id`), add `common`/`tools`/`errors` JSONs in `languages/{en,id}/`, remove unused `keyring` from `Cargo.toml`, and harden `capabilities/default.json` + CSP in `tauri.conf.json`.
+   - Scaffold `src-tauri/src/model/{error,job,settings,catalog,provider}.rs`, `services/{job_queue,config_store,file_ops}.rs`, and matching `src/lib/{types,ipc,stores}/`.
+   - Build shared `src/lib/components/workspace/` (`ToolUploadStep`, `ToolProcessLayout`, `BeforeAfterSlider`, `BatchThumbnailGrid`, `ToolLoadingStep`, `ToolResultStep`) and `/maintenance`.
+2. **Phase 1 — Native Image Pipeline (M1, Weeks 3–4)**
+   - Implement `services/{compress,convert}.rs` with `mozjpeg`, `oxipng`, `webp`, `ravif` + `src-tauri/tests/fixtures/` golden tests.
+   - Wire `/compress` and `/convert` pages.
+3. **Phase 2 — Local AI Runtime & Model Manager (M2, Weeks 5–6)**
+   - Implement `services/{model_manager,ort_runtime}.rs` (`ort` DirectML → CPU fallback, SHA-256 downloads).
+   - Build `/settings` 3-tab UI (`General`, `Model`, `About`) and `/remove-bg`.
+4. **Phase 3 — Tiled Upscaling & Konva Erase Editor (M3, Weeks 7–9)**
+   - Add tiled Real-ESRGAN and `MI-GAN`/`LaMa` pipelines to `ort_runtime.rs`.
+   - Build `src/lib/components/editor/MaskEditor.svelte`, `/enhance`, and `/remove-object`.
+5. **Phase 4 — YouTube Thumbnail Pipeline & Release Hardening (M4–M5, Weeks 9–13)**
+   - Add `src-tauri/binaries/` (`yt-dlp`, LGPL `ffmpeg`), `services/{sidecar_yt,vlm_runtime}.rs`, and `src/lib/components/thumbnail/` + `/thumbnail`.
+   - Complete `build.yml` / `release.yml`, Criterion benchmarks, and full Windows QA matrix.
