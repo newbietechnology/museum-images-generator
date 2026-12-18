@@ -63,7 +63,7 @@ flowchart LR
 ### DevOps & QA
 > **Context**: [testing/cicd-pipeline.md](./testing/cicd-pipeline.md) · [testing/testing-strategy.md](./testing/testing-strategy.md)
 - [x] **`M0-DEVOPS-01`** *(Full-Stack · 1.5d)* — Verify/extend `.github/workflows/ci.yml` (`pnpm lint`, `pnpm check`, `pnpm check:i18n`, `pnpm lint:i18n`, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`).
-- [ ] **`M0-QA-01`** *(Full-Stack/QA · 1.5d · dep: `M0-DEVOPS-01`)* — Add Vitest + `@testing-library/svelte` harness and baseline Rust unit tests. `[FR-CORE-07]`
+- [x] **`M0-QA-01`** *(Full-Stack/QA · 1.5d · dep: `M0-DEVOPS-01`)* — Add Vitest + `@testing-library/svelte` harness and baseline Rust unit tests. `[FR-CORE-07]`
 
 ### UI/UX
 > **Context**: [ui/design-system.md](./ui/design-system.md) · [ui/navigation-and-layouts.md](./ui/navigation-and-layouts.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md)

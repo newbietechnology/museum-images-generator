@@ -15,9 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Agent Context Routing table and directory index in `docs/prd/README.md` (`v0.5`) so agents load only task-specific specification files.
 - Actionable sprint/milestone task checklist in `docs/prd/ROADMAP.md` (`M0`–`M5`, 13-week plan) and synced Notion Sprint Task List (`57` tasks).
 - Project architecture plan and folder-by-folder guide in `docs/ARCHITECTURE.md`.
+- `M0-QA-01`: Added Vitest + `@testing-library/svelte` + `jsdom` frontend test harness (`vitest.config.ts` with `@lucide/svelte` direct-import plugin and typed Tauri IPC mocks in `src/test/`), baseline frontend unit/component tests (`tool-catalog.test.ts`, `HomeToolCatalog.test.ts`), and baseline Rust unit tests in `src-tauri/src/lib.rs`.
 - Context-scoped AI coding agent rulebook under `.agents/rules/` (`core-workflow.md`, `git.md`, `ui-frontend.md`, `backend.md`, `security-ai.md`, `testing.md`) with Antigravity activation triggers and mandatory Git Branch Guard.
 
 ### Changed
+- `M0-QA-01`: Wired `pnpm run test` into `.github/workflows/ci.yml` (`verify-frontend`), registered `vitest.config.ts` in `eslint.config.js`, and added `pnpm test` to `.agents/rules/testing.md`.
 - `M0-DEVOPS-01`: Updated `.github/workflows/ci.yml` to run on `windows-latest` with discrete frontend checks (`build`, `lint`, `lint:i18n`, `check`, `check:i18n`) and Rust quality gates (`cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`).
 - Split monolithic `docs/PRD.md` into modular context-scoped specifications under `docs/prd/` and updated `docs/PRD.md` to a direct index.
 - Renamed `docs/prd/08-milestones-tasks.md` → `docs/prd/ROADMAP.md`, `docs/prd/01-product-overview.md` → `docs/prd/product-overview.md`, and `docs/prd/09-risks-dependencies.md` → `docs/prd/risks-dependencies.md` for a clean, numberless structure.

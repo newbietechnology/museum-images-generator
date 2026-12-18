@@ -24,7 +24,7 @@ Apply these rules before declaring any code, configuration, or i18n task complet
 
 | What You Changed | Mandatory Commands to Run |
 | :--- | :--- |
-| **Frontend (`src/**`)** | `pnpm check`, `pnpm lint`, `pnpm check:i18n`, `pnpm lint:i18n`, `pnpm build` |
+| **Frontend (`src/**`)** | `pnpm check`, `pnpm lint`, `pnpm check:i18n`, `pnpm lint:i18n`, `pnpm test`, `pnpm build` |
 | **Translations (`languages/**`, `project.inlang/**`)** | `pnpm check:i18n`, `pnpm lint:i18n`, `pnpm check` |
 | **Backend (`src-tauri/**`)** | `cargo check --manifest-path src-tauri/Cargo.toml`, `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`, `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`, `cargo test --manifest-path src-tauri/Cargo.toml` |
 | **Full-Stack / IPC Contracts (`src/` + `src-tauri/`)** | Run **both** Frontend and Backend command sets above |
@@ -35,7 +35,6 @@ Apply these rules before declaring any code, configuration, or i18n task complet
 
 ## 3. Not Yet Configured (`TODO` — Do Not Assume Present)
 
-- `TODO`: Frontend unit tests (`pnpm test` via Vitest + `@testing-library/svelte` — tracked in `M0-QA-01`).
 - `TODO`: Frontend auto-formatter (`pnpm format` via Prettier — pending team adoption).
 - `TODO`: Windows E2E tests (`WebdriverIO` + `tauri-driver` — tracked in `M5-QA-02`).
 - `TODO`: Rust benchmarks (`cargo bench --manifest-path src-tauri/Cargo.toml` via Criterion).
