@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **[2026-12-18] [`M0-UX-02`](./docs/prd/ROADMAP.md)** — Defined the canonical 168-key bilingual (`en` & `id`) copy glossary (Home, shared 4-step workspace, all 6 tools, Settings/Model Manager, and 1:1 `AppError` messages/recovery CTAs) and Paraglide message key naming guide (`common_*`, `home_*`, `settings_*`, `tools_*`, `errors_*` with static `m.*()` lookup rules) in `docs/prd/ui/interactions-a11y-i18n.md`, and synced the frontend i18n handoff contract in `docs/prd/frontend/i18n-and-theming.md`.
 - **[2026-12-18] `DOCS`** — Added atomic Paper (`paper.design`) MCP workflow specification in `docs/prd/ui/paper-mcp-workflow.md` (10-artboard route mapping, Tailwind v4 token sync, Design-to-Code & authoring protocols, and mandatory `set_component_link` component linking) and added Sprint 0 task `M0-UX-04` to `docs/prd/ROADMAP.md`.
 - Initial Tauri 2 (Rust) + SvelteKit / Svelte 5 + Tailwind CSS v4 desktop project scaffold with `shadcn-svelte`, `konva`, and Paraglide i18n.
 - Home catalog page (`/`) with hero section, category filter tabs, 6-tool card grid, pagination, navigation, and custom SVG illustrations.
