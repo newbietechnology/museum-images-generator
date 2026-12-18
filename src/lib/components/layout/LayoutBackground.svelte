@@ -4,7 +4,7 @@
 </script>
 
 <main
-    class="relative flex min-h-screen justify-center overflow-hidden bg-white"
+    class="relative flex min-h-screen justify-center overflow-hidden bg-background text-foreground"
 >
     <Navbar />
     <LayoutDecorations />
