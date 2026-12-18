@@ -1,0 +1,49 @@
+---
+trigger: model_decision
+description: Rust and Tauri 2 backend rules for src-tauri/ covering 3-layer architecture, async Tokio/Rayon job queues, typed AppError handling, atomic file writes, batch scope, and sidecar temp hygiene.
+---
+
+# Backend Rules (Tauri 2 & Rust)
+
+Apply these rules whenever creating, editing, or reviewing Rust code or configuration under `src-tauri/`.
+
+**PRD Context**: [backend/architecture-and-modules.md](../../docs/prd/backend/architecture-and-modules.md) · [backend/ipc-commands-and-events.md](../../docs/prd/backend/ipc-commands-and-events.md) · [backend/job-queue-and-errors.md](../../docs/prd/backend/job-queue-and-errors.md) · [backend/image-pipeline.md](../../docs/prd/backend/image-pipeline.md)
+
+---
+
+## 1. Strict 3-Layer Rust Boundaries
+
+| Module (`src-tauri/src/`) | Responsibility | Forbidden |
+| :--- | :--- | :--- |
+| `commands/` | Thin `#[tauri::command]` controllers: validate args, grab `tauri::State`, call `services/`, return `Result<T, AppError>` | Heavy codec/AI logic, direct raw file mutation loops |
+| `services/` | Pure, window-independent domain engines (`job_queue`, `compress`, `convert`, `ort_runtime`, `vlm_runtime`, `sidecar_yt`, `model_manager`, `config_store`, `file_ops`) | Tight coupling to Tauri Webview DOM or hardcoded UI strings |
+| `model/` | Shared `serde` DTOs (`job`, `settings`, `catalog`, `provider`), `ExecutionProvider`, and `AppError` | Side effects, I/O, or network calls |
+
+---
+
+## 2. Typed Error Handling & Zero Runtime Panics
+
+- **ALWAYS** return `Result<T, AppError>` (`thiserror` + `serde::Serialize` with stable machine-readable `code`) from every Tauri command.
+- **NEVER** use `.unwrap()`, `.expect()`, `panic!()`, or `todo!()` anywhere under `src-tauri/src/**` runtime paths (allowed **only** inside `#[cfg(test)]` tests). *Reason: An unhandled Rust panic terminates the entire desktop process.*
+- **NEVER** swallow `Result` errors silently or log raw image contents, personal directory listings, or session cookies; log only error codes, job IDs, timings, and sanitized paths.
+
+---
+
+## 3. Concurrency, Cancellation & v1.0 Batch Scope
+
+- **ALWAYS** execute image codecs, ONNX/GGUF inference, and sidecar subprocesses off the main thread via Tokio `spawn_blocking` / Rayon bounded by `settings.max_concurrent_jobs` (`Semaphore`).
+- **ALWAYS** check `CancellationToken` between batch items, between Real-ESRGAN upscale tiles, and terminate child sidecar PIDs on cancel (target cancel response `<= 1s`).
+- **ALWAYS** enforce v1.0 batch scope boundaries:
+  - **Batch + Folder supported**: Compress (`/compress`), Convert (`/convert`), Remove Background (`/remove-bg`).
+  - **Single-image only**: Upscale (`/enhance`), Erase Object (`/remove-object`).
+
+---
+
+## 4. Atomic I/O, Storage & Sidecar Hygiene
+
+- **ALWAYS** write processed image files and `$APPCONFIG/settings.json` atomically (`<target>.tmp` → rename) while honoring the configured conflict policy (`Auto-rename (1)` default). **NEVER** silently overwrite original source images.
+- **ALWAYS** isolate downloaded YouTube temp videos in `$APPCACHE/yt_sessions/<uuid>/` with a `Drop` guard / cleanup hook that deletes temp video streams immediately on completion, cancel, error, or shutdown.
+- **ALWAYS** block `delete_model` while any active job holds a session on that model.
+- **ALWAYS** unload idle ONNX sessions (`120s` default) and release `llama.cpp` VLM context immediately after `/thumbnail` analysis so peak RAM stays safe on 8 GB laptops.
+
+**Related rules**: [security-ai.md](./security-ai.md) · [testing.md](./testing.md) · [core-workflow.md](./core-workflow.md)

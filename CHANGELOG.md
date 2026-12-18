@@ -15,16 +15,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI Agent Context Routing table and directory index in `docs/prd/README.md` (`v0.5`) so agents load only task-specific specification files.
 - Actionable sprint/milestone task checklist in `docs/prd/ROADMAP.md` (`M0`–`M5`, 13-week plan) and synced Notion Sprint Task List (`57` tasks).
 - Project architecture plan and folder-by-folder guide in `docs/ARCHITECTURE.md`.
-- AI coding agent governance ruleset in `.agents/rules/project-rules.md`.
+- Context-scoped AI coding agent rulebook under `.agents/rules/` (`core-workflow.md`, `git.md`, `ui-frontend.md`, `backend.md`, `security-ai.md`, `testing.md`) with Antigravity activation triggers and mandatory Git Branch Guard.
 
 ### Changed
 - `M0-DEVOPS-01`: Updated `.github/workflows/ci.yml` to run on `windows-latest` with discrete frontend checks (`build`, `lint`, `lint:i18n`, `check`, `check:i18n`) and Rust quality gates (`cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`).
 - Split monolithic `docs/PRD.md` into modular context-scoped specifications under `docs/prd/` and updated `docs/PRD.md` to a direct index.
 - Renamed `docs/prd/08-milestones-tasks.md` → `docs/prd/ROADMAP.md`, `docs/prd/01-product-overview.md` → `docs/prd/product-overview.md`, and `docs/prd/09-risks-dependencies.md` → `docs/prd/risks-dependencies.md` for a clean, numberless structure.
-- Updated and verified all internal relative Markdown links across `docs/` and `.agents/` (`362` links, zero broken paths).
+- Updated and verified all internal relative Markdown links across `docs/` and `.agents/` (zero broken paths).
+- Split monolithic `.agents/rules/project-rules.md` into 6 decision-oriented rule files (`core-workflow.md`, `git.md`, `ui-frontend.md`, `backend.md`, `security-ai.md`, `testing.md`) and updated `.agents/workflows/start-task.md`, `docs/prd/README.md`, and `docs/prd/ROADMAP.md`.
 
 ### Removed
 - Removed redundant numbered PRD files (`02-features.md`, `03-ui-ux.md`, `04-frontend-svelte.md`, `05-backend-rust.md`, `06-ai-models.md`, `07-testing-qa-cicd.md`) after migrating 100% of their content into dedicated subfolders.
+- Removed monolithic `.agents/rules/project-rules.md` after splitting into context-scoped `.agents/rules/*.md` modules.
 
 ### Fixed
 - Removed unnecessary `eslint-disable` and TypeScript suppression comments in `src/lib/utils.ts` and `HomeToolCatalog.svelte`.
