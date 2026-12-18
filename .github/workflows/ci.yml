@@ -24,7 +24,7 @@ concurrency:
 jobs:
   verify-frontend:
     name: Verify Svelte 5 & i18n
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -46,44 +46,40 @@ jobs:
       - name: Build Frontend Static Assets
         run: pnpm run build
 
-      - name: Lint Code & i18n
-        run: |
-          pnpm run lint
-          pnpm run lint:i18n
+      - name: Lint Code
+        run: pnpm run lint
 
-      - name: Typecheck Svelte 5 & i18n Keys
-        run: |
-          pnpm run check
-          pnpm run check:i18n
+      - name: Lint i18n
+        run: pnpm run lint:i18n
+
+      - name: Typecheck Svelte 5
+        run: pnpm run check
+
+      - name: Check i18n Keys
+        run: pnpm run check:i18n
 
   verify-rust:
     name: Verify Rust Tauri Backend
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Setup Rust Stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
 
       - name: Cache Rust Dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: src-tauri
 
-      - name: Install Tauri System Dependencies (Linux)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            curl \
-            wget \
-            file \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
+      - name: Check Rust Formatting
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 
-      - name: Check Rust Compilation
-        run: cd src-tauri && cargo check --locked
+      - name: Lint Rust with Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+
+      - name: Run Rust Tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
