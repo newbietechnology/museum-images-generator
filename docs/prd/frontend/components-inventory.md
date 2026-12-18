@@ -9,23 +9,35 @@
 
 ---
 
-## Component Inventory
+## Baseline Linked Components (`M0-UX-04`)
 
-> **Mandatory Paper Sync Policy**: Every new shared component below must reference its corresponding Paper (`paper.design`) artboard/frame during implementation and be linked to its Paper component via `set_component_link` (`importSource: "$lib/components/..."`) once verified. See [Paper MCP Workflow](../ui/paper-mcp-workflow.md).
+Verified repository components currently authored and linked in Paper (`Musseum Image Generator`) via `set_component_link`:
 
-| Component | Purpose | Key Props | Used By | Paper Sync Target (`set_component_link`) |
-| :--- | :--- | :--- | :--- | :--- |
-| `ToolLayout` *(composes `ToolUploadStep`, `ToolProcessLayout`, `ToolLoadingStep`, `ToolResultStep`)* | Shared 3-zone / 4-step workspace shell (header bar, viewport slot, options sidebar slot) | `title`, `toolRoute`, `batchCount?`, `onBack?` | All 6 tool pages | Full component link (mapped to tool `Home`/`Process`/`Result` & `Loading` frames) |
-| `Dropzone` | OS drag-and-drop & file/folder picker with extension filtering | `accept`, `multiple`, `allowFolder`, `onFilesSelected` | All 6 tool pages | Full component link (tool `Home` upload frames) |
-| `BeforeAfterSlider` | Split-view comparison canvas with zoom/pan & checkerboard alpha option | `beforeSrc`, `afterSrc`, `checkerboard?`, `zoom?` | Compress, Remove BG, Upscale | Full component link (tool `Process` / `Result` frames) |
-| `OptionsSidebar` | Scrollable right control panel + standardized Output Folder/Suffix/Conflict & Export CTA | `outputConfig`, `disabled`, `onProcess`, `children` | All 6 tool pages | Full component link (`w-workspace-sidebar` `21rem`, tool `Process` frames) |
-| `JobProgress` | Non-blocking progress bar, tile/item counter, and Cancel button | `job`, `onCancel` | All 6 tool pages | Full component link (`Loading` artboard) |
-| `BatchQueueList` *(+ `BatchThumbnailGrid`)* | Scrollable file list / thumbnail strip with per-item status badges, byte-savings diff, & Explorer reveal | `items`, `onRemoveItem`, `onReveal` | Compress, Convert, Remove BG | Full component link (batch tool `Process` / `Result` frames) |
-| `ModelRequiredBanner` | Prompts user when a required `.onnx`/`.gguf` model is missing; 1-click download/deep link | `feature`, `requiredModelId`, `onDownloadComplete` | Remove BG, Upscale, Erase, Thumbnail | Full component link (authored in `M0-UX-03`, linked once built) |
-| `MaskEditor` | Konva canvas for painting erase masks, zoom/pan, and undo/redo | `imageSrc`, `brushSize`, `mode`, `onMaskExport` | Erase Object (`/remove-object`), Remove BG (`P1`) | Chrome & brush toolbar linked (`Hapus Object` `Process`); Konva layers governed by `canvas-konva-specs.md` |
-| `ThumbnailComposer` | Konva `1280×720` editor for frames, templates, headlines, and subject cutout | `frameSrc`, `suggestions`, `onExport` | YouTube Thumbnail (`/thumbnail`) | Chrome & template presets linked (`Generate Thumbnail` `Edit`); Konva stage governed by `canvas-konva-specs.md` |
-| `ModelCard` | Displays model name, size, license badge, status, Download/Delete/Set Default controls | `model`, `isDownloading`, `progress`, `onAction` | Settings (`/settings`) | Full component link (`Setting` → `Setting Model`) |
-| `ThemeSwitcher` | Segmented control for `Light`, `Dark`, and `System` theme | `value`, `onChange` | Settings, Navbar quick toggle | Full component link (`Setting` → `Setting General`) |
-| `LanguageSwitcher` | Switcher for Bahasa Indonesia (`id`) and English (`en`) | `value`, `onChange` | Settings | Full component link (`Setting` → `Setting General`) |
+| Component | `filePath` | `exportName` | `importSource` | Verified Call Site | Paper Link Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `Button` | `src/lib/components/ui/button/index.ts` | `Button` | `$lib/components/ui/button` | `src/lib/components/home/ToolCategoryTabs.svelte` | **Linked** (`M0-UX-04`) |
+| `ToolCard` | `src/lib/components/home/ToolCard.svelte` | `default` | `$lib/components/home/ToolCard.svelte` | `src/lib/components/home/HomeToolCatalog.svelte` | **Linked** (`M0-UX-04`) |
+| `Navbar` | `src/lib/components/Navbar.svelte` | `default` | `$lib/components/Navbar.svelte` | `src/lib/components/layout/LayoutBackground.svelte` | **Linked** (`M0-UX-04`) |
+
+---
+
+## Shared Component Inventory (Planned `M0`–`M4`)
+
+> **Mandatory Paper Sync Policy**: Every new shared component below must reference its corresponding Paper (`paper.design`) artboard/frame during implementation and be linked to its Paper component via `set_component_link` (`importSource: "$lib/components/..."`) once verified. Never commit raw Paper node/component IDs. See [Paper MCP Workflow](../ui/paper-mcp-workflow.md).
+
+| Component | Purpose | Key Props | Used By | Target `importSource` (`exportName`) | Paper Sync Target & Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `ToolLayout` *(composes `ToolUploadStep`, `ToolProcessLayout`, `ToolLoadingStep`, `ToolResultStep`)* | Shared 3-zone / 4-step workspace shell (header bar, viewport slot, options sidebar slot) | `title`, `toolRoute`, `batchCount?`, `onBack?` | All 6 tool pages | `$lib/components/workspace/ToolProcessLayout.svelte` (`default`) | Planned (`M0-FE-03`) — mapped to tool `Home`/`Process`/`Result` & `Standard States` |
+| `Dropzone` | OS drag-and-drop & file/folder picker with extension filtering | `accept`, `multiple`, `allowFolder`, `onFilesSelected` | All 6 tool pages | `$lib/components/workspace/Dropzone.svelte` (`default`) | Planned (`M0-FE-03`) — tool `Home` upload & `Standard States` Empty |
+| `BeforeAfterSlider` | Split-view comparison canvas with zoom/pan & checkerboard alpha option | `beforeSrc`, `afterSrc`, `checkerboard?`, `zoom?` | Compress, Remove BG, Upscale | `$lib/components/workspace/BeforeAfterSlider.svelte` (`default`) | Planned (`M0-FE-04`) — tool `Process`/`Result` & `Standard States` Result |
+| `OptionsSidebar` | Scrollable right control panel + standardized Output Folder/Suffix/Conflict & Export CTA | `outputConfig`, `disabled`, `onProcess`, `children` | All 6 tool pages | `$lib/components/workspace/OptionsSidebar.svelte` (`default`) | Planned (`M0-FE-03`) — `w-workspace-sidebar` (`21rem`), tool `Process` frames |
+| `JobProgress` | Non-blocking progress bar, tile/item counter, and Cancel button | `job`, `onCancel` | All 6 tool pages | `$lib/components/workspace/JobProgress.svelte` (`default`) | Planned (`M0-FE-04`) — `Standard States` Loading |
+| `BatchQueueList` *(+ `BatchThumbnailGrid`)* | Scrollable file list / thumbnail strip with per-item status badges, byte-savings diff, & Explorer reveal | `items`, `onRemoveItem`, `onReveal` | Compress, Convert, Remove BG | `$lib/components/workspace/BatchQueueList.svelte` (`default`) | Planned (`M1-FE-01`) — batch tool `Process`/`Result` frames |
+| `ModelRequiredBanner` | Prompts user when a required `.onnx`/`.gguf` model is missing; 1-click download/deep link | `feature`, `requiredModelId`, `onDownloadComplete` | Remove BG, Upscale, Erase, Thumbnail | `$lib/components/workspace/ModelRequiredBanner.svelte` (`default`) | Planned (`M2-FE-02`) — `Standard States` Model-Required |
+| `MaskEditor` | Konva canvas for painting erase masks, zoom/pan, and undo/redo | `imageSrc`, `brushSize`, `mode`, `onMaskExport` | Erase Object (`/remove-object`), Remove BG (`P1`) | `$lib/components/editor/MaskEditor.svelte` (`default`) | Planned (`M3-FE-02`) — chrome & toolbar (`Hapus Object` `Process`); Konva per `canvas-konva-specs.md` |
+| `ThumbnailComposer` | Konva `1280×720` editor for frames, templates, headlines, and subject cutout | `frameSrc`, `suggestions`, `onExport` | YouTube Thumbnail (`/thumbnail`) | `$lib/components/thumbnail/ThumbnailComposer.svelte` (`default`) | Planned (`M4-FE-02`) — chrome & presets (`Generate Thumbnail` `Edit`); Konva per `canvas-konva-specs.md` |
+| `ModelCard` | Displays model name, size, license badge, status, Download/Delete/Set Default controls | `model`, `isDownloading`, `progress`, `onAction` | Settings (`/settings`) | `$lib/components/settings/ModelCard.svelte` (`default`) | Planned (`M2-FE-01`) — `Setting` → `Setting Model` |
+| `ThemeSwitcher` | Segmented control for `Light`, `Dark`, and `System` theme | `value`, `onChange` | Settings, Navbar quick toggle | `$lib/components/settings/ThemeSwitcher.svelte` (`default`) | Planned (`M0-FE-02`) — `Setting` → `Setting General` |
+| `LanguageSwitcher` | Switcher for Bahasa Indonesia (`id`) and English (`en`) | `value`, `onChange` | Settings | `$lib/components/settings/LanguageSwitcher.svelte` (`default`) | Planned (`M0-FE-02`) — `Setting` → `Setting General` |
 
 [← Back to PRD Index](../README.md)

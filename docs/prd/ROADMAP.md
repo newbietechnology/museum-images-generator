@@ -70,7 +70,7 @@ flowchart LR
 - [x] **`M0-UX-01`** *(UI/UX · 2.0d)* — Finalize Tailwind 4 light/dark tokens, font-size scale, and shared workspace layout specs. `[FR-SET-04]`
 - [x] **`M0-UX-02`** *(UI/UX · 1.5d)* — Define `id` & `en` copy glossary and Paraglide message key naming guide. `[FR-SET-05]`
 - [x] **`M0-UX-03`** *(UI/UX · 1.5d · dep: `M0-UX-01`)* — Finalize standard Empty, Loading, Model-Required, Error, Result, and Maintenance states. `[FR-CORE-04]`
-- [ ] **`M0-UX-04`** *(UI/UX · 1.0d · dep: `M0-UX-01`)* — Sync `src/app.css` Tailwind v4 design tokens into Paper via Paper MCP (`create_tokens`) and establish `set_component_link` conventions so every new page/shared component links to its Paper artboard/component. `[FR-SET-04]`
+- [x] **`M0-UX-04`** *(UI/UX · 1.0d · dep: `M0-UX-01`)* — Sync `src/app.css` Tailwind v4 design tokens into Paper via Paper MCP (`create_tokens`) and establish `set_component_link` conventions so every new page/shared component links to its Paper artboard/component. `[FR-SET-04]`
 
 ### Backend (Rust)
 > **Context**: [features/core-workspace.md](./features/core-workspace.md) · [backend/architecture-and-modules.md](./backend/architecture-and-modules.md) · [backend/job-queue-and-errors.md](./backend/job-queue-and-errors.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md)
