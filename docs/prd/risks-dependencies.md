@@ -1,16 +1,16 @@
-# 09 — Risks, Dependencies, Open Questions & Glossary
+# Risks, Dependencies, Open Questions & Glossary
 
 | Field | Value |
 | :--- | :--- |
-| **Module** | `09-risks-dependencies` |
-| **Version** | 0.1 |
+| **Module** | `risks-dependencies` |
+| **Version** | 0.2 |
 | **Status** | Draft |
 | **Owner Role** | Engineering Lead / PM |
-| **Last Updated** | 2026-12-17 |
+| **Last Updated** | 2026-12-18 |
 
 **Purpose & Audience**: Consolidates project risks and mitigations, third-party crate/NPM/sidecar/model licenses, unresolved product/operational decisions, and a shared terminology glossary. Intended for PM, Legal/Compliance, and Engineering Leads.
 
-**Related documents**: [README Index](./README.md) · [01 Product Overview](./01-product-overview.md) · [05 Backend (Rust)](./05-backend-rust.md) · [06 AI Models](./06-ai-models.md) · [ROADMAP](./ROADMAP.md)
+**Related documents**: [README Index](./README.md) · [Product Overview](./product-overview.md) · [Backend Architecture & Cargo](./backend/architecture-and-modules.md) · [Backend Sidecars & Security](./backend/sidecars-storage-security.md) · [AI Catalog & Licensing](./model/catalog-and-licensing.md) · [ROADMAP](./ROADMAP.md)
 
 ---
 

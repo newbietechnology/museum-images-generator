@@ -1,16 +1,16 @@
-# 01 — Product Overview, Personas & KPIs
+# Product Overview, Personas & KPIs
 
 | Field | Value |
 | :--- | :--- |
-| **Module** | `01-product-overview` |
-| **Version** | 0.1 |
+| **Module** | `product-overview` |
+| **Version** | 0.2 |
 | **Status** | Draft |
 | **Owner Role** | Product Lead |
-| **Last Updated** | 2026-12-17 |
+| **Last Updated** | 2026-12-18 |
 
 **Purpose & Audience**: Establishes why Museum Image Generator exists, what is already built in the repository, v1.0 boundaries (goals vs. non-goals), target personas, user stories, and measurable launch KPIs. Intended for Product Management, Engineering Leads, Design, and Stakeholders.
 
-**Related documents**: [README Index](./README.md) · [02 Features](./02-features.md) · [ROADMAP](./ROADMAP.md) · [09 Risks & Dependencies](./09-risks-dependencies.md)
+**Related documents**: [README Index](./README.md) · [Core Workspace](./features/core-workspace.md) · [Remove BG](./features/remove-bg.md) · [Compress](./features/compress.md) · [Convert](./features/convert.md) · [Upscale](./features/upscale.md) · [Erase Object](./features/erase-object.md) · [YouTube Thumbnail](./features/youtube-thumbnail.md) · [Settings](./features/settings.md) · [ROADMAP](./ROADMAP.md) · [Risks & Dependencies](./risks-dependencies.md)
 
 ---
 

@@ -7,7 +7,7 @@
 | **Version** | 1.0 (Aligned with Modular PRD & Paper UI Prototype) |
 | **Date** | 2026-12-17 |
 
-**Related documents**: [PRD Index](./prd/README.md) · [03 UI/UX](./prd/03-ui-ux.md) · [04 Frontend (Svelte)](./prd/04-frontend-svelte.md) · [05 Backend (Rust)](./prd/05-backend-rust.md) · [06 AI Models](./prd/06-ai-models.md) · [ROADMAP](./prd/ROADMAP.md)
+**Related documents**: [PRD Index](./prd/README.md) · [UI Layouts](./prd/ui/navigation-and-layouts.md) · [Frontend Architecture](./prd/frontend/architecture-and-folders.md) · [Backend Architecture](./prd/backend/architecture-and-modules.md) · [Backend IPC](./prd/backend/ipc-commands-and-events.md) · [AI Model Catalog](./prd/model/catalog-and-licensing.md) · [ROADMAP](./prd/ROADMAP.md)
 
 ---
 

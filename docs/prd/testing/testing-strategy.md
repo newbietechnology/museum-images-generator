@@ -1,0 +1,66 @@
+# Testing: Strategy, Automated Suites, Benchmarks & i18n Gates
+
+| Field | Value |
+| :--- | :--- |
+| **Domain** | `testing/` · [PRD Index](../README.md) |
+| **Scope** | Test pyramid, Rust unit & golden-image integration tests, Vitest component tests, WebdriverIO E2E, Criterion benchmarks, and Paraglide i18n checks |
+
+**Related docs**: [QA Matrix & Release Checklist](./qa-checklist.md) · [CI/CD Pipeline & DoD](./cicd-pipeline.md) · [Product Overview](../product-overview.md) · [Backend Image Pipeline](../backend/image-pipeline.md) · [AI Hardware & Budgets](../model/hardware-and-budgets.md)
+
+---
+
+## 1. Test Strategy Pyramid
+
+```mermaid
+flowchart TD
+    E2E["E2E Tests (WebdriverIO + tauri-driver on Windows): Critical User Journeys"]
+    INT["Integration Tests (cargo test --test *): Golden-Image Round-Trips & Job Queue"]
+    UNIT["Unit Tests: Rust Codecs/Naming/Manifest + Vitest Svelte Stores & Components"]
+    STATIC["Static Gates: ESLint, svelte-check, Paraglide check:i18n, cargo fmt & clippy"]
+
+    STATIC --> UNIT
+    UNIT --> INT
+    INT --> E2E
+```
+
+---
+
+## 2. Unit & Integration Testing
+
+### Rust Unit & Integration Tests (`cargo test`)
+- **Unit Tests**: Output filename conflict resolution (`Auto-rename (1)`), EXIF stripping verification, model manifest JSON parsing & SHA-256 checksum validation, `CancellationToken` state transitions, and `AppError` serialization.
+- **Golden-Image Integration Tests (`src-tauri/tests/fixtures/`)**:
+  - Store small canonical test images (`sample_rgb.jpg`, `sample_alpha.png`, `sample_anim.gif`, `sample_cmyk.jpg`, `sample_webp.webp`, `sample_avif.avif`, `sample.bmp`, `sample.tiff`, `sample.ico`).
+  - **Format Round-Trip Matrix**: Verify all 8 supported input formats decode and convert cleanly to all 8 target formats (`FR-CNV-01`), including multi-size `.ico` header checks and alpha-to-JPEG fill verification.
+  - **AI Pipeline Smoke Tests**: Run `ort_runtime` inference on tiny fixture images (cached in CI or mocked in PRs, full weights in nightly/manual benchmark runs).
+
+### Frontend Unit & Component Tests (`Vitest`)
+- **New `devDependencies` to add**: `vitest`, `@testing-library/svelte`, `jsdom` (mocking `@tauri-apps/api/core` `invoke` and `listen`).
+- **Coverage Targets**:
+  - Runes stores (`settings.svelte.ts`, `jobs.svelte.ts`, `models.svelte.ts`).
+  - Pure UI components (`BeforeAfterSlider`, `Dropzone` extension filter, `JobProgress`, `ModelRequiredBanner`, `ThemeSwitcher`, `LanguageSwitcher`).
+
+---
+
+## 3. End-to-End (E2E) & Benchmarks
+
+### E2E Automation (`WebdriverIO` + `tauri-driver`)
+- Executed on `windows-latest` / Windows QA runner against built binary for critical P0 flows:
+  1. App boots, Home catalog loads, language switches `en ↔ id`, theme switches `light ↔ dark`.
+  2. Compress single image → verify output file created + byte reduction displayed.
+  3. Batch convert 5 fixture images with subfolder preservation.
+  4. Settings → check Model Manager list renders & output folder updates.
+
+### Performance Benchmarks (`criterion`)
+- Rust `criterion` benchmarks under `src-tauri/benches/` tracking KPI targets from [Product Overview](../product-overview.md) and [AI Hardware & Budgets](../model/hardware-and-budgets.md):
+  - Reference mid-range Windows hardware: **4-core/8-thread CPU, 8–16 GB RAM** (both CPU-only and DirectML GPU runs recorded).
+
+---
+
+## 4. i18n Validation Gates
+
+Run automatically on every PR:
+- `pnpm check:i18n` (`inlang check --project ./project.inlang`): Fails if any key exists in `en` without a matching `id` translation or vice versa.
+- `pnpm lint:i18n` (`eslint --config ./eslint.paraglide.config.mjs .`): Catches hardcoded UI strings in `.svelte` files.
+
+[← Back to PRD Index](../README.md)

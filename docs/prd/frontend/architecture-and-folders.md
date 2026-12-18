@@ -1,0 +1,83 @@
+# Frontend: Tech Stack, Folder Structure, Performance & Conventions
+
+| Field | Value |
+| :--- | :--- |
+| **Domain** | `frontend/` · [PRD Index](../README.md) |
+| **Scope** | Svelte 5 / SvelteKit SPA stack, target `src/` folder tree, webview performance rules, and coding conventions |
+
+**Related docs**: [Components Inventory](./components-inventory.md) · [State & IPC](./state-and-ipc.md) · [i18n & Theming](./i18n-and-theming.md) · [Architecture Plan](../../ARCHITECTURE.md)
+
+---
+
+## 1. Frontend Tech Stack
+
+- **Framework**: Svelte `^5.60.2` (Runes mode: `$state`, `$derived`, `$effect`, `$props`) + SvelteKit `^2.70.4` configured as a static SPA (`@sveltejs/adapter-static`, SSR disabled).
+- **Language**: TypeScript `~6.0.3` with strict `svelte-check`.
+- **Styling & UI**: Tailwind CSS v4 (`@tailwindcss/vite`), `shadcn-svelte`, `bits-ui`, `tailwind-variants`, `@lucide/svelte`, `@fontsource-variable/inter`.
+- **Canvas**: `konva` (`^10.14.0`) + `svelte-konva` (`^1.0.1`) for Erase Object masking and YouTube Thumbnail composition.
+- **i18n**: `@inlang/paraglide-js` + `@inlang/cli`.
+- **Desktop Bridge**: `@tauri-apps/api` (`^2.13.0`), `@tauri-apps/plugin-dialog`, `@tauri-apps/plugin-fs`, `@tauri-apps/plugin-opener`.
+
+---
+
+## 2. Target Folder Structure
+
+Building directly on the existing `src/` directories (`lib/{components,hooks,ipc,stores,paraglide}`, `routes/{+page,settings}`):
+
+```text
+src/
+├── routes/
+│   ├── +layout.svelte              # App shell, theme class sync, global job event listener
+│   ├── +layout.ts                  # prerender = true, ssr = false (SPA mode)
+│   ├── +page.svelte                # Home catalog (existing)
+│   ├── compress/+page.svelte       # Compress Image (/compress)
+│   ├── remove-bg/+page.svelte      # Remove Background (/remove-bg)
+│   ├── convert/+page.svelte        # Convert Format (/convert)
+│   ├── enhance/+page.svelte        # Upscale Image (/enhance)
+│   ├── remove-object/+page.svelte  # Erase / Remove Object (/remove-object)
+│   ├── thumbnail/+page.svelte      # YouTube Thumbnail Generator (/thumbnail)
+│   └── settings/+page.svelte       # Settings & Model Manager (/settings)
+└── lib/
+    ├── components/
+    │   ├── home/                   # Existing HomeHero, HomeToolCatalog, ToolCard, etc.
+    │   ├── ui/                     # Existing shadcn-svelte primitives
+    │   ├── workspace/              # ToolLayout, Dropzone, BeforeAfterSlider, OptionsSidebar,
+    │   │                           # JobProgress, BatchQueueList, ModelRequiredBanner
+    │   ├── editor/                 # MaskEditor (Konva brush/eraser/zoom/pan/undo)
+    │   ├── thumbnail/              # YouTubeUrlForm, OfficialThumbGrid, FrameCandidateStrip,
+    │   │                           # ThumbnailComposer (Konva 1280x720)
+    │   └── settings/               # ModelCard, ThemeSwitcher, LanguageSwitcher, HardwareStatus
+    ├── ipc/
+    │   ├── client.ts               # Safe invoke() wrapper mapping Rust AppError -> typed error
+    │   ├── jobs.ts                 # enqueueJob, cancelJob, listJobs, getImageInfo
+    │   ├── models.ts               # listModels, downloadModel, cancelDownload, deleteModel, etc.
+    │   └── events.ts               # Typed Tauri listen() helpers (job://progress, model://download-progress)
+    ├── stores/
+    │   ├── settings.svelte.ts      # Theme, locale, output prefs (synced with Rust config)
+    │   ├── jobs.svelte.ts          # Active/recent job map updated from job://progress events
+    │   └── models.svelte.ts        # Model catalog status + active download percentages
+    ├── types/
+    │   ├── ipc.ts                  # DTOs mirroring src-tauri/src/model/*.rs
+    │   └── editor.ts               # Mask stroke, history stack, thumbnail layer types
+    └── paraglide/                  # Generated Paraglide output (do not edit manually)
+```
+
+---
+
+## 3. Frontend Performance Rules
+
+1. **Zero Pixel Crunching in JS**: Never decode, compress, resize, or run ONNX/WASM inference inside the Svelte webview. All heavy computation stays in Rust.
+2. **Asset Protocol Previews**: Display local input/output images via Tauri `convertFileSrc(path)` rather than serializing multi-megabyte Base64 strings across IPC.
+3. **Downscaled Interactive Previews**: For very large images (`> 4K`), Rust generates a lightweight temp preview (max `1920px` longest edge) for the UI slider while processing runs on full-res files on disk.
+4. **Throttled Progress Updates**: Batch rapid Rust `job://progress` events or throttle slider drags via `requestAnimationFrame`.
+
+---
+
+## 4. Coding Conventions
+
+- Use TypeScript strict typing; avoid `any` in IPC payloads.
+- Use Svelte 5 Runes (`$state`, `$derived`, `$props`) consistently—do not mix legacy Svelte 4 `writable` stores with new Runes modules.
+- Filename conventions: `PascalCase.svelte` for components, `kebab-case` for route folders, `camelCase.ts` / `*.svelte.ts` for utilities and Rune stores.
+- Every PR must pass `pnpm lint`, `pnpm check` (`svelte-check`), `pnpm check:i18n`, and `pnpm lint:i18n`.
+
+[← Back to PRD Index](../README.md)
