@@ -5,7 +5,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Module** | `README` (Master Index & AI Context Router) |
-| **Version** | 0.5 |
+| **Version** | 0.6 |
 | **Status** | Draft — Context-Scoped Modular PRD |
 | **Owner Role** | Product Lead / Engineering Lead |
 | **Last Updated** | 2026-12-18 |
@@ -26,6 +26,7 @@
 | 0.3 | 2026-12-18 | Architecture / Context Mgr | Refactored `02`–`06` into lightweight hubs backed by context-scoped atomic specs (`features/`, `ui/`, `frontend/`, `backend/`, `model/`) and added AI Agent Context Routing. |
 | 0.4 | 2026-12-18 | Architecture / Context Mgr | Removed redundant `02`–`06` wrapper files; updated all internal cross-links to point directly to atomic subfolder specs. |
 | 0.5 | 2026-12-18 | Architecture / Context Mgr | Removed remaining numeric prefixes (`product-overview.md`, `risks-dependencies.md`), split testing/QA/CI-CD into `testing/`, and updated all cross-links. |
+| 0.6 | 2026-12-18 | Engineering / DevOps | Completed `M0-DEVOPS-01` in `ROADMAP.md` (updated `.github/workflows/ci.yml` to `windows-latest` with discrete frontend checks and Rust `fmt`/`clippy`/`test` gates) and synced `CHANGELOG.md`. |
 
 ---
 

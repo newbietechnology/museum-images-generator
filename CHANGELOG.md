@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI coding agent governance ruleset in `.agents/rules/project-rules.md`.
 
 ### Changed
+- `M0-DEVOPS-01`: Updated `.github/workflows/ci.yml` to run on `windows-latest` with discrete frontend checks (`build`, `lint`, `lint:i18n`, `check`, `check:i18n`) and Rust quality gates (`cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`).
 - Split monolithic `docs/PRD.md` into modular context-scoped specifications under `docs/prd/` and updated `docs/PRD.md` to a direct index.
 - Renamed `docs/prd/08-milestones-tasks.md` → `docs/prd/ROADMAP.md`, `docs/prd/01-product-overview.md` → `docs/prd/product-overview.md`, and `docs/prd/09-risks-dependencies.md` → `docs/prd/risks-dependencies.md` for a clean, numberless structure.
 - Updated and verified all internal relative Markdown links across `docs/` and `.agents/` (`362` links, zero broken paths).
