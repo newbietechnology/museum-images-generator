@@ -6,6 +6,7 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
+	color-scheme: light;
 	--background: oklch(1 0 0);
 	--foreground: oklch(0.145 0 0);
 	--card: oklch(1 0 0);
@@ -21,6 +22,21 @@
 	--accent: oklch(0.97 0 0);
 	--accent-foreground: oklch(0.205 0 0);
 	--destructive: oklch(0.577 0.245 27.325);
+	--destructive-foreground: oklch(0.985 0 0);
+	--destructive-subtle: oklch(0.955 0.03 25);
+	--destructive-subtle-foreground: oklch(0.43 0.17 25);
+	--success: oklch(0.52 0.145 152);
+	--success-foreground: oklch(0.985 0 0);
+	--success-subtle: oklch(0.955 0.035 152);
+	--success-subtle-foreground: oklch(0.36 0.105 152);
+	--warning: oklch(0.62 0.155 72);
+	--warning-foreground: oklch(0.18 0.03 72);
+	--warning-subtle: oklch(0.96 0.045 85);
+	--warning-subtle-foreground: oklch(0.41 0.105 68);
+	--info: oklch(0.52 0.165 252);
+	--info-foreground: oklch(0.985 0 0);
+	--info-subtle: oklch(0.955 0.035 252);
+	--info-subtle-foreground: oklch(0.38 0.12 252);
 	--border: oklch(0.922 0 0);
 	--input: oklch(0.922 0 0);
 	--ring: oklch(0.708 0 0);
@@ -38,9 +54,44 @@
 	--sidebar-accent-foreground: oklch(0.205 0 0);
 	--sidebar-border: oklch(0.922 0 0);
 	--sidebar-ring: oklch(0.708 0 0);
+
+	/* Tool card semantic palette (WCAG AA >= 4.5:1 text contrast) */
+	--tool-lavender-bg: #f5efff;
+	--tool-lavender-border: #eadbff;
+	--tool-lavender-fg: #493271;
+	--tool-peach-bg: #fff2e8;
+	--tool-peach-border: #ffddc6;
+	--tool-peach-fg: #78452e;
+	--tool-blue-bg: #ebf4ff;
+	--tool-blue-border: #d3e4ff;
+	--tool-blue-fg: #30517c;
+	--tool-pink-bg: #fff0f7;
+	--tool-pink-border: #f8d7e8;
+	--tool-pink-fg: #80345e;
+	--tool-green-bg: #edf9f0;
+	--tool-green-border: #d6efdf;
+	--tool-green-fg: #326347;
+	--tool-yellow-bg: #fff8e4;
+	--tool-yellow-border: #f4e5b9;
+	--tool-yellow-fg: #73531b;
+	--tool-icon-accent: #8270e8;
+	--tool-sparkle: #ffa982;
+
+	/* Neutral image preview viewport & transparency checkerboard */
+	--viewport: oklch(0.89 0 0);
+	--viewport-foreground: oklch(0.24 0 0);
+	--checkerboard-a: oklch(0.82 0 0);
+	--checkerboard-b: oklch(0.91 0 0);
+
+	/* Shared 3-zone workspace layout dimensions */
+	--workspace-header-h: 3.5rem;
+	--workspace-sidebar-w: 21rem;
+	--workspace-toolbar-h: 2.75rem;
+	--workspace-strip-h: 5.5rem;
 }
 
 .dark {
+	color-scheme: dark;
 	--background: oklch(0.145 0 0);
 	--foreground: oklch(0.985 0 0);
 	--card: oklch(0.205 0 0);
@@ -56,6 +107,21 @@
 	--accent: oklch(0.269 0 0);
 	--accent-foreground: oklch(0.985 0 0);
 	--destructive: oklch(0.704 0.191 22.216);
+	--destructive-foreground: oklch(0.985 0 0);
+	--destructive-subtle: oklch(0.24 0.055 25);
+	--destructive-subtle-foreground: oklch(0.88 0.09 25);
+	--success: oklch(0.68 0.15 152);
+	--success-foreground: oklch(0.15 0.03 152);
+	--success-subtle: oklch(0.24 0.05 152);
+	--success-subtle-foreground: oklch(0.87 0.09 152);
+	--warning: oklch(0.76 0.15 80);
+	--warning-foreground: oklch(0.18 0.03 80);
+	--warning-subtle: oklch(0.25 0.05 78);
+	--warning-subtle-foreground: oklch(0.89 0.095 82);
+	--info: oklch(0.68 0.15 252);
+	--info-foreground: oklch(0.15 0.03 252);
+	--info-subtle: oklch(0.24 0.05 252);
+	--info-subtle-foreground: oklch(0.87 0.09 252);
 	--border: oklch(1 0 0 / 10%);
 	--input: oklch(1 0 0 / 15%);
 	--ring: oklch(0.556 0 0);
@@ -72,6 +138,34 @@
 	--sidebar-accent-foreground: oklch(0.985 0 0);
 	--sidebar-border: oklch(1 0 0 / 10%);
 	--sidebar-ring: oklch(0.556 0 0);
+
+	/* Tool card semantic palette (Dark mode, WCAG AA >= 7:1 text contrast) */
+	--tool-lavender-bg: oklch(0.23 0.045 292);
+	--tool-lavender-border: oklch(0.36 0.08 292);
+	--tool-lavender-fg: oklch(0.89 0.075 292);
+	--tool-peach-bg: oklch(0.23 0.04 48);
+	--tool-peach-border: oklch(0.36 0.075 48);
+	--tool-peach-fg: oklch(0.89 0.075 48);
+	--tool-blue-bg: oklch(0.23 0.045 252);
+	--tool-blue-border: oklch(0.36 0.08 252);
+	--tool-blue-fg: oklch(0.89 0.075 252);
+	--tool-pink-bg: oklch(0.23 0.045 345);
+	--tool-pink-border: oklch(0.36 0.08 345);
+	--tool-pink-fg: oklch(0.89 0.075 345);
+	--tool-green-bg: oklch(0.23 0.04 152);
+	--tool-green-border: oklch(0.36 0.075 152);
+	--tool-green-fg: oklch(0.89 0.075 152);
+	--tool-yellow-bg: oklch(0.23 0.04 85);
+	--tool-yellow-border: oklch(0.36 0.075 85);
+	--tool-yellow-fg: oklch(0.9 0.08 85);
+	--tool-icon-accent: #a99bff;
+	--tool-sparkle: #ffb896;
+
+	/* Neutral image preview viewport & transparency checkerboard */
+	--viewport: oklch(0.32 0 0);
+	--viewport-foreground: oklch(0.92 0 0);
+	--checkerboard-a: oklch(0.36 0 0);
+	--checkerboard-b: oklch(0.45 0 0);
 }
 
 @theme inline {
@@ -93,6 +187,21 @@
 	--color-input: var(--input);
 	--color-border: var(--border);
 	--color-destructive: var(--destructive);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-destructive-subtle: var(--destructive-subtle);
+	--color-destructive-subtle-foreground: var(--destructive-subtle-foreground);
+	--color-success: var(--success);
+	--color-success-foreground: var(--success-foreground);
+	--color-success-subtle: var(--success-subtle);
+	--color-success-subtle-foreground: var(--success-subtle-foreground);
+	--color-warning: var(--warning);
+	--color-warning-foreground: var(--warning-foreground);
+	--color-warning-subtle: var(--warning-subtle);
+	--color-warning-subtle-foreground: var(--warning-subtle-foreground);
+	--color-info: var(--info);
+	--color-info-foreground: var(--info-foreground);
+	--color-info-subtle: var(--info-subtle);
+	--color-info-subtle-foreground: var(--info-subtle-foreground);
 	--color-accent-foreground: var(--accent-foreground);
 	--color-accent: var(--accent);
 	--color-muted-foreground: var(--muted-foreground);
@@ -107,6 +216,32 @@
 	--color-card: var(--card);
 	--color-foreground: var(--foreground);
 	--color-background: var(--background);
+	--color-viewport: var(--viewport);
+	--color-viewport-foreground: var(--viewport-foreground);
+	--color-tool-lavender-bg: var(--tool-lavender-bg);
+	--color-tool-lavender-border: var(--tool-lavender-border);
+	--color-tool-lavender-fg: var(--tool-lavender-fg);
+	--color-tool-peach-bg: var(--tool-peach-bg);
+	--color-tool-peach-border: var(--tool-peach-border);
+	--color-tool-peach-fg: var(--tool-peach-fg);
+	--color-tool-blue-bg: var(--tool-blue-bg);
+	--color-tool-blue-border: var(--tool-blue-border);
+	--color-tool-blue-fg: var(--tool-blue-fg);
+	--color-tool-pink-bg: var(--tool-pink-bg);
+	--color-tool-pink-border: var(--tool-pink-border);
+	--color-tool-pink-fg: var(--tool-pink-fg);
+	--color-tool-green-bg: var(--tool-green-bg);
+	--color-tool-green-border: var(--tool-green-border);
+	--color-tool-green-fg: var(--tool-green-fg);
+	--color-tool-yellow-bg: var(--tool-yellow-bg);
+	--color-tool-yellow-border: var(--tool-yellow-border);
+	--color-tool-yellow-fg: var(--tool-yellow-fg);
+	--color-tool-icon-accent: var(--tool-icon-accent);
+	--color-tool-sparkle: var(--tool-sparkle);
+	--spacing-workspace-header: var(--workspace-header-h);
+	--spacing-workspace-sidebar: var(--workspace-sidebar-w);
+	--spacing-workspace-toolbar: var(--workspace-toolbar-h);
+	--spacing-workspace-strip: var(--workspace-strip-h);
 	--radius-sm: calc(var(--radius) * 0.6);
 	--radius-md: calc(var(--radius) * 0.8);
 	--radius-lg: var(--radius);
@@ -116,14 +251,35 @@
 	--radius-4xl: calc(var(--radius) * 2.6);
 }
 
+@utility bg-checkerboard {
+	background-color: var(--checkerboard-a);
+	background-image: repeating-conic-gradient(
+		var(--checkerboard-b) 0% 25%,
+		var(--checkerboard-a) 0% 50%
+	);
+	background-size: 16px 16px;
+}
+
 @layer base {
 	* {
 		@apply border-border outline-ring/50;
 	}
+
+	html {
+		@apply font-sans;
+		font-size: 100%;
+	}
+	html[data-font-size='sm'] {
+		font-size: 87.5%;
+	}
+	html[data-font-size='md'] {
+		font-size: 100%;
+	}
+	html[data-font-size='lg'] {
+		font-size: 112.5%;
+	}
 	body {
 		@apply bg-background text-foreground;
 	}
-	html {
-		@apply font-sans;
-	}
+
 }

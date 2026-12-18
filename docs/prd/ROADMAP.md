@@ -67,7 +67,7 @@ flowchart LR
 
 ### UI/UX
 > **Context**: [ui/design-system.md](./ui/design-system.md) · [ui/navigation-and-layouts.md](./ui/navigation-and-layouts.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md)
-- [ ] **`M0-UX-01`** *(UI/UX · 2.0d)* — Finalize Tailwind 4 light/dark tokens, font-size scale, and shared workspace layout specs. `[FR-SET-04]`
+- [x] **`M0-UX-01`** *(UI/UX · 2.0d)* — Finalize Tailwind 4 light/dark tokens, font-size scale, and shared workspace layout specs. `[FR-SET-04]`
 - [ ] **`M0-UX-02`** *(UI/UX · 1.5d)* — Define `id` & `en` copy glossary and Paraglide message key naming guide. `[FR-SET-05]`
 - [ ] **`M0-UX-03`** *(UI/UX · 1.5d · dep: `M0-UX-01`)* — Finalize standard Empty, Loading, Model-Required, Error, Result, and Maintenance states. `[FR-CORE-04]`
 

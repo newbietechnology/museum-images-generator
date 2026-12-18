@@ -4,13 +4,14 @@
 
   let { tool }: { tool: ToolDefinition } = $props();
 
-  const colorStyles = {
-    lavender: "border-[#eadbff] bg-[#f5efff] text-[#493271]",
-    peach: "border-[#ffddc6] bg-[#fff2e8] text-[#78452e]",
-    blue: "border-[#d3e4ff] bg-[#ebf4ff] text-[#30517c]",
-    pink: "border-[#f8d7e8] bg-[#fff0f7] text-[#80345e]",
-    green: "border-[#d6efdf] bg-[#edf9f0] text-[#326347]",
-    yellow: "border-[#f4e5b9] bg-[#fff8e4] text-[#73531b]",
+  const colorStyles: Record<ToolDefinition["color"], string> = {
+    lavender:
+      "border-tool-lavender-border bg-tool-lavender-bg text-tool-lavender-fg",
+    peach: "border-tool-peach-border bg-tool-peach-bg text-tool-peach-fg",
+    blue: "border-tool-blue-border bg-tool-blue-bg text-tool-blue-fg",
+    pink: "border-tool-pink-border bg-tool-pink-bg text-tool-pink-fg",
+    green: "border-tool-green-border bg-tool-green-bg text-tool-green-fg",
+    yellow: "border-tool-yellow-border bg-tool-yellow-bg text-tool-yellow-fg",
   };
 </script>
 
@@ -22,11 +23,11 @@
 >
   <CardContent class="flex flex-col items-center gap-5 px-0">
     <div
-      class="relative grid place-items-center text-[#8270e8]"
+      class="relative grid place-items-center text-tool-icon-accent"
       aria-hidden="true"
     >
       <span
-        class="absolute right-1 top-1 size-3 [clip-path:polygon(50%_0,62%_38%,100%_50%,62%_62%,50%_100%,38%_62%,0_50%,38%_38%)] bg-[#ffa982]"
+        class="absolute right-1 top-1 size-3 [clip-path:polygon(50%_0,62%_38%,100%_50%,62%_62%,50%_100%,38%_62%,0_50%,38%_38%)] bg-tool-sparkle"
       ></span>
       <img
         src={tool.image}
