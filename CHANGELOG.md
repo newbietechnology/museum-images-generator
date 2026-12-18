@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Renamed `docs/prd/08-milestones-tasks.md` → `docs/prd/ROADMAP.md`, `docs/prd/01-product-overview.md` → `docs/prd/product-overview.md`, and `docs/prd/09-risks-dependencies.md` → `docs/prd/risks-dependencies.md` for a clean, numberless structure.
 - Updated and verified all internal relative Markdown links across `docs/` and `.agents/` (zero broken paths).
 - Split monolithic `.agents/rules/project-rules.md` into 6 decision-oriented rule files (`core-workflow.md`, `git.md`, `ui-frontend.md`, `backend.md`, `security-ai.md`, `testing.md`) and updated `.agents/workflows/start-task.md`, `docs/prd/README.md`, and `docs/prd/ROADMAP.md`.
+- Enforced strict `ROADMAP.md` Task-ID branch naming (`<type>/<task-id-lowercase>`) with category-to-prefix mapping (`chore/`, `test/`, `feat/`, `ui/`, `fix/`) and hard-stop mismatch verification in `.agents/rules/git.md` and `.agents/workflows/start-task.md`.
 
 ### Removed
 - Removed redundant numbered PRD files (`02-features.md`, `03-ui-ux.md`, `04-frontend-svelte.md`, `05-backend-rust.md`, `06-ai-models.md`, `07-testing-qa-cicd.md`) after migrating 100% of their content into dedicated subfolders.
