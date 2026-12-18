@@ -25,8 +25,9 @@
 | Paper Artboard (`Page 1`) | Inner Screen Frames | Target Route / Scope | Primary Shared Components |
 | :--- | :--- | :--- | :--- |
 | `Home` | Single desktop frame (`1440×1024`) | `/` | `Navbar`, `LayoutBackground`, `HomeHero`, `ToolCategoryTabs`, `ToolCard`, `ToolPagination` |
-| `Loading` | Single desktop frame (`1440×1024`) | Shared Step 3 (all tools) | `ToolLoadingStep`, `JobProgress` |
-| `Maintanance Page` | Single desktop frame (`1440×1024`) | `/maintenance` | `LayoutBackground`, maintenance status card |
+| `Standard States` | 6 paired Light (`:root`) & Dark (`.dark`) state sections (`Empty`, `Loading`, `Model-Required`, `Error`, `Result`, `Maintenance`) | Shared across all tools & `/maintenance` (`M0-UX-03` source of truth) | `ToolUploadStep`, `Dropzone`, `ToolLoadingStep`, `JobProgress`, `ModelRequiredBanner`, `ErrorBanner`, `ErrorCard`, `ToolResultStep`, `BeforeAfterSlider`, `/maintenance` |
+| `Loading` | Legacy prototype frame (`1440×1024`, superseded by `Standard States`) | Shared Step 3 (all tools) | `ToolLoadingStep`, `JobProgress` |
+| `Maintanance Page` | Single desktop frame (`1440×1024`, primary visual source for `/maintenance` & paired in `Standard States` Light/Dark) | `/maintenance` | `LayoutBackground`, `LayoutDecorations`, 3D maintenance illustration cluster, Back to Home CTA |
 | `Setting` | `Setting General`, `Setting Model`, `Setting About` | `/settings` | `SettingsGeneralTab`, `SettingsModelTab`, `SettingsAboutTab`, `ThemeSwitcher`, `LanguageSwitcher`, `ModelCard` |
 | `Remove BG` | `Home` (Upload), `Process`, `Result` | `/remove-bg` | `ToolUploadStep`, `ToolProcessLayout`, `OptionsSidebar`, `BeforeAfterSlider`, `BatchThumbnailGrid`, `ToolResultStep`, `ModelRequiredBanner` |
 | `Kompress Img` | `Home` (Upload), `Process`, `Result` | `/compress` | `ToolUploadStep`, `ToolProcessLayout`, `OptionsSidebar`, `BeforeAfterSlider`, `BatchThumbnailGrid`, `ToolResultStep` |

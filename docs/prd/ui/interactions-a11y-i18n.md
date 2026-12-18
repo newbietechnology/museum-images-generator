@@ -98,10 +98,13 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | `common_dropzone_pick_folder` | Pick Folder | Pilih Folder | Batch folder picker (`/compress`, `/convert`, `/remove-bg`) |
 | `common_dropzone_formats_hint` | Supported formats: {formats} | Format didukung: {formats} | Accepted extension hint |
 | `common_dropzone_shortcut_hint` | Or press Ctrl+O to browse | Atau tekan Ctrl+O untuk memilih file | Keyboard hint |
+| `common_dropzone_drag_hint` | Drop images to load | Lepaskan gambar untuk memuat | Active OS drag-over dropzone heading |
+| `common_dropzone_skipped_warning` | {count} unsupported file(s) skipped | {count} file tidak didukung dilewati | Non-blocking toast when invalid extensions are dropped |
 | `common_batch_count` | Batch: {count} | Batch: {count} | Zone 1 batch badge |
 | `common_batch_progress` | Item {current} / {total} | Item {current} / {total} | Batch job counter (`tabular-nums`) |
 | `common_status_queued` | Queued | Menunggu | Job / batch item badge |
 | `common_status_processing` | Processing… | Memproses… | Active job / batch item badge |
+| `common_status_cancelling` | Cancelling… | Membatalkan… | Active cancellation transition (`<= 1s`) |
 | `common_status_completed` | Completed | Selesai | Finished job / batch item badge |
 | `common_status_failed` | Failed | Gagal | Failed item badge |
 | `common_status_cancelled` | Cancelled | Dibatalkan | Cancelled job badge |
@@ -119,12 +122,18 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | `common_viewer_zoom_out_aria` | Zoom out | Perkecil | Zoom toolbar icon button |
 | `common_viewer_zoom_fit` | Fit | Sesuaikan | Reset zoom to Fit-to-Screen (`0`) |
 | `common_viewer_checkerboard_aria` | Toggle checkerboard backdrop | Ubah latar kotak-kotak | Alpha preview backdrop toggle |
+| `common_state_loading_elapsed_label` | Elapsed {duration} | Waktu berjalan {duration} | `JobProgress` elapsed timer (`tabular-nums`) |
+| `common_state_loading_cancel_hint` | Press Esc to cancel | Tekan Esc untuk membatalkan | `JobProgress` cancel keyboard hint |
 | `common_state_model_required_title` | AI Model Required | Model AI Diperlukan | `ModelRequiredBanner` title |
 | `common_state_model_required_body` | Download {model} ({size}) once to run this tool 100% offline. | Unduh {model} ({size}) sekali untuk menjalankan fitur ini 100% offline. | `ModelRequiredBanner` description |
 | `common_state_model_download_action` | Download Now | Unduh Sekarang | Inline download trigger |
 | `common_state_model_settings_action` | Open Model Settings | Buka Pengaturan Model | Deep link to `/settings#models` |
-| `common_maintenance_title` | Under Maintenance | Dalam Pemeliharaan | `/maintenance` card title |
-| `common_maintenance_body` | This tool is temporarily unavailable. Please check back soon. | Fitur ini sedang dalam pemeliharaan sementara. Silakan coba lagi nanti. | `/maintenance` card description |
+| `common_state_error_title` | Processing Failed | Proses Gagal | `ErrorBanner` / `ErrorCard` heading |
+| `common_state_error_code_label` | Error code: {code} | Kode galat: {code} | Diagnostic `AppError.code` tag |
+| `common_state_result_batch_summary` | {succeeded} of {total} files completed | {succeeded} dari {total} file selesai | Batch result full-success summary pill |
+| `common_state_result_partial_warning` | {succeeded} completed, {failed} failed | {succeeded} selesai, {failed} gagal | Batch partial-failure / cancelled summary pill |
+| `common_maintenance_title` | This Feature Is Under Development | Fitur Ini Sedang Dalam Tahap Pengembangan | `/maintenance` gradient display headline (from Paper `Maintanance Page`) |
+| `common_maintenance_body` | This tool is temporarily unavailable. Please check back soon for the latest update. | Fitur ini sedang dalam tahap pengembangan. Mohon tunggu pembaruan terbaru dari kami. | `/maintenance` subtitle |
 | `common_maintenance_back_action` | Back to Home | Kembali ke Beranda | `/maintenance` return CTA |
 
 ### 4.3 Tool-Specific Terminology (`tools.json` → `tools_*`)
