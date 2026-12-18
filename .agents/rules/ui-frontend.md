@@ -1,0 +1,56 @@
+---
+trigger: model_decision
+description: Frontend and UI engineering rules for Svelte 5, SvelteKit routes, Tailwind CSS v4, shadcn-svelte, Konva canvas editors, Paraglide i18n, and frontend IPC/stores in src/ and languages/.
+---
+
+# UI & Frontend Rules (Svelte 5, Tailwind v4, shadcn-svelte, Konva)
+
+Apply these rules whenever creating, editing, or reviewing files under `src/`, `languages/`, `project.inlang/`, or `static/`.
+
+**PRD Context**: [frontend/architecture-and-folders.md](../../docs/prd/frontend/architecture-and-folders.md) · [frontend/components-inventory.md](../../docs/prd/frontend/components-inventory.md) · [frontend/state-and-ipc.md](../../docs/prd/frontend/state-and-ipc.md) · [frontend/i18n-and-theming.md](../../docs/prd/frontend/i18n-and-theming.md) · [ui/design-system.md](../../docs/prd/ui/design-system.md) · [ui/canvas-konva-specs.md](../../docs/prd/ui/canvas-konva-specs.md)
+
+---
+
+## 1. Svelte 5, TypeScript & Naming
+
+- **ALWAYS** use Svelte 5 Runes exclusively (`$state`, `$derived`, `$effect`, `$props`) and strict TypeScript.
+- **NEVER** introduce legacy Svelte 4 `writable`/`readable` stores or use TypeScript `any` in IPC payloads, store state, or component props.
+- **ALWAYS** mirror Rust `serde` DTOs cleanly in `src/lib/types/`.
+- **ALWAYS** follow filename conventions: `PascalCase.svelte` (components), `kebab-case` (route folders), `camelCase.ts` (utilities), `*.svelte.ts` (Rune stores).
+
+---
+
+## 2. Frontend Layer Boundaries (Decision Table)
+
+| Folder | Allowed Responsibilities | Forbidden |
+| :--- | :--- | :--- |
+| `src/routes/**/+page.svelte` | Thin route composition, layout wiring, local transient UI state | Raw `invoke()` / `listen()` calls, heavy business logic |
+| `src/lib/components/ui/**` | Domain-agnostic `shadcn-svelte` / `bits-ui` primitives | Feature business logic, store mutations, Tauri IPC |
+| `src/lib/stores/*.svelte.ts` | Global reactive Rune state (`settings`, `jobs`, `models`) synced via `src/lib/ipc/` | Direct raw `invoke()` calls bypassing `src/lib/ipc/client.ts` |
+| `src/lib/ipc/**` | **Sole gateway** calling `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`); catches & maps Rust `AppError.code` | UI rendering or DOM manipulation |
+| `src/lib/paraglide/**` | Auto-generated i18n runtime (read-only import `m.*()`) | Manual edits of any kind |
+
+---
+
+## 3. UI Styling, shadcn-svelte & Accessibility
+
+- **ALWAYS** inspect `src/lib/components/ui/` first and reuse installed `shadcn-svelte` primitives (`Button`, `Card`, `Select`, `Separator`, `Sheet`, `Tabs`, `Pagination`, etc.) with built-in variants and `cn()` before writing custom markup.
+- **ALWAYS** use `flex` + `gap-*` (not `space-y-*`/`space-x-*`), `size-*` for square elements, semantic Tailwind tokens (`bg-background`, `text-muted-foreground`), and neutral mid-gray/checkerboard backdrops for image preview/canvas viewports across both Light and Dark themes.
+- **ALWAYS** preserve WCAG AA contrast (`>= 4.5:1` text), full keyboard reachability (`Tab`, `Esc`, `Ctrl+O/S/Z/Y`), and ARIA semantics (`aria-label` on icon buttons, `role="progressbar"`, `Sheet.Title`/`Dialog.Title`).
+
+---
+
+## 4. Webview Performance & Konva Canvas Rules
+
+- **NEVER** run pixel decoding, compression, resizing, or ONNX/WASM AI inference inside the Svelte webview. All heavy computation stays in Rust.
+- **ALWAYS** render local input/output image previews via Tauri `convertFileSrc` (asset protocol) — **NEVER** pass multi-megabyte Base64 image strings across IPC.
+- **ALWAYS** normalize `devicePixelRatio` when exporting Konva masks (`MaskEditor`) or `1280×720` thumbnails (`ThumbnailComposer`) so outputs align 1:1 with source pixels at 125%/150% Windows DPI scaling.
+
+---
+
+## 5. i18n & Error Mapping (`en` & `id`)
+
+- **NEVER** hardcode user-facing UI text, tooltips, or error strings in `.svelte` files.
+- **ALWAYS** add matching keys to **both** `languages/en/*.json` and `languages/id/*.json` using `<namespace>_<feature>_<element>` naming (`common`, `home`, `settings`, `tools`, `errors`), and map every backend `AppError.code` in `src/lib/ipc/client.ts` to localized error copy with a recovery action.
+
+**Related rules**: [core-workflow.md](./core-workflow.md) · [testing.md](./testing.md)

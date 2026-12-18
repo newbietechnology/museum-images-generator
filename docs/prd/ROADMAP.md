@@ -3,14 +3,14 @@
 | Field | Value |
 | :--- | :--- |
 | **Module** | `ROADMAP` |
-| **Version** | 0.3 |
+| **Version** | 0.4 |
 | **Status** | Active Tracking Checklist |
 | **Owner Role** | Engineering Lead / PM |
 | **Last Updated** | 2026-12-18 |
 
 **Purpose & Audience**: Actionable sprint-by-sprint checklist (`- [ ]`) for building Museum Image Generator v1.0 across 13 weeks (`M0`–`M5`) with a 3–5 person team, plus automated task execution rules, context mappings, exit criteria, P0/P1 schedule cut lines, and the post-v1.0 roadmap.
 
-**Related documents**: [README Index](./README.md) · [Architecture Plan](../ARCHITECTURE.md) · [Agent Rules](../../.agents/rules/project-rules.md) · [Product Overview](./product-overview.md) · [Risks & Dependencies](./risks-dependencies.md) · [CHANGELOG](../../CHANGELOG.md)
+**Related documents**: [README Index](./README.md) · [Architecture Plan](../ARCHITECTURE.md) · [Core Rules](../../.agents/rules/core-workflow.md) · [Git Rules](../../.agents/rules/git.md) · [Testing Rules](../../.agents/rules/testing.md) · [Product Overview](./product-overview.md) · [Risks & Dependencies](./risks-dependencies.md) · [CHANGELOG](../../CHANGELOG.md)
 
 ---
 
@@ -18,13 +18,14 @@
 
 When executing any task from this roadmap (manually or via AI coding agents), follow this exact loop:
 
-1. **Select One Ready Task**: Pick **one** unchecked task (`- [ ]`) whose `dep` tasks are all complete (`- [x]`).
-2. **Load Minimal PRD Context + Rules**:
-   - Read [project-rules.md](../../.agents/rules/project-rules.md).
+1. **Branch Guard ([git.md](../../.agents/rules/git.md))**: Run `git branch --show-current`. Never work directly on `main` or `master`—if on `main`/`master`, stop and confirm a task branch name (`feat/<task-id-lowercase>` or `chore/<task-id-lowercase>`) first.
+2. **Select One Ready Task**: Pick **one** unchecked task (`- [ ]`) whose `dep` tasks are all complete (`- [x]`).
+3. **Load Minimal PRD Context + Rules**:
+   - Follow [core-workflow.md](../../.agents/rules/core-workflow.md) and load **only** the matching domain rule file ([ui-frontend.md](../../.agents/rules/ui-frontend.md), [backend.md](../../.agents/rules/backend.md), [security-ai.md](../../.agents/rules/security-ai.md), or [testing.md](../../.agents/rules/testing.md)).
    - Check the **AI Agent Context Routing** table in [README.md](./README.md) and load **only** the `Context` files listed on that Sprint/track below (never bulk-read unrelated PRD folders).
-3. **Respect Approval Gates**: Follow [project-rules.md](../../.agents/rules/project-rules.md) — pause with a concise plan (`<= 15` lines) before editing if touching `>= 3` files, IPC/DTO contracts, dependencies, or config/security files.
-4. **Implement & Verify**: Follow architecture boundaries, run all applicable `pnpm` and `cargo` verification checks until exit code `0`, and present the concise Final Report for user review.
-5. **Post-Approval Sync (Mandatory)**: Immediately after the user approves the completed task:
+4. **Respect Approval Gates**: Follow [core-workflow.md](../../.agents/rules/core-workflow.md) — pause with a concise plan (`<= 15` lines) before editing if touching `>= 3` files, IPC/DTO contracts, dependencies, or config/security files.
+5. **Implement & Verify**: Follow architecture boundaries, run all applicable checks in [testing.md](../../.agents/rules/testing.md) until exit code `0`, and present the concise Final Report for user review.
+6. **Post-Approval Sync (Mandatory)**: Immediately after the user approves the completed task:
    - Mark the task `- [x]` in this `ROADMAP.md`.
    - **Automatically update [CHANGELOG.md](../../CHANGELOG.md)** under `## [Unreleased]` (`Added` / `Changed` / `Fixed` / `Removed`) with a concise entry referencing the Task ID (e.g., `- M0-BE-01: Removed unused keyring crate and added typed AppError.`).
 

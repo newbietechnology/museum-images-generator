@@ -5,7 +5,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Module** | `README` (Master Index & AI Context Router) |
-| **Version** | 0.6 |
+| **Version** | 0.7 |
 | **Status** | Draft — Context-Scoped Modular PRD |
 | **Owner Role** | Product Lead / Engineering Lead |
 | **Last Updated** | 2026-12-18 |
@@ -13,7 +13,7 @@
 
 **Purpose & Audience**: Entry point, directory index, and **AI Agent Context Router** for the Museum Image Generator PRD. Designed so humans and AI coding agents load only the exact atomic specification files required for a task without wasting tokens.
 
-**Related documents**: [Master PRD Stub](../PRD.md) · [Architecture Plan](../ARCHITECTURE.md) · [Agent Rules](../../.agents/rules/project-rules.md) · [ROADMAP](./ROADMAP.md) · [CHANGELOG](../../CHANGELOG.md)
+**Related documents**: [Master PRD Stub](../PRD.md) · [Architecture Plan](../ARCHITECTURE.md) · [Core Rules](../../.agents/rules/core-workflow.md) · [Git Rules](../../.agents/rules/git.md) · [ROADMAP](./ROADMAP.md) · [CHANGELOG](../../CHANGELOG.md)
 
 ---
 
@@ -27,12 +27,13 @@
 | 0.4 | 2026-12-18 | Architecture / Context Mgr | Removed redundant `02`–`06` wrapper files; updated all internal cross-links to point directly to atomic subfolder specs. |
 | 0.5 | 2026-12-18 | Architecture / Context Mgr | Removed remaining numeric prefixes (`product-overview.md`, `risks-dependencies.md`), split testing/QA/CI-CD into `testing/`, and updated all cross-links. |
 | 0.6 | 2026-12-18 | Engineering / DevOps | Completed `M0-DEVOPS-01` in `ROADMAP.md` (updated `.github/workflows/ci.yml` to `windows-latest` with discrete frontend checks and Rust `fmt`/`clippy`/`test` gates) and synced `CHANGELOG.md`. |
+| 0.7 | 2026-12-18 | Architecture / Context Mgr | Updated agent rulebook references from monolithic `project-rules.md` to context-scoped `.agents/rules/` files (`core-workflow.md`, `git.md`, `ui-frontend.md`, `backend.md`, `security-ai.md`, `testing.md`). |
 
 ---
 
 ## AI Agent Context Routing
 
-> **Vibe-Coding Rule**: Before implementing a task, load **only** the minimal set of files in the matching row below (plus `.agents/rules/project-rules.md`). Do not load unrelated folders.
+> **Vibe-Coding Rule**: Before implementing a task, load **only** the minimal set of files in the matching row below (plus [core-workflow.md](../../.agents/rules/core-workflow.md), [git.md](../../.agents/rules/git.md), and the matching domain rule in `.agents/rules/`). Do not load unrelated folders.
 
 | Feature / Task Type | Minimal Files to Load |
 | :--- | :--- |
