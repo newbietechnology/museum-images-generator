@@ -1,6 +1,6 @@
 ---
 trigger: always_on
-description: Mandatory Git Branch Guard, Git write-command approval gate, and destructive file deletion safety rules.
+description: Mandatory Git Branch Guard, Git write-command approval gate, CHANGELOG entry format, and destructive file deletion safety rules.
 ---
 
 # Git & Destructive-Action Rules
@@ -43,5 +43,17 @@ Always-active safeguards preventing direct edits on `main`/`master`, unapproved 
 - **STOP & ASK** before deleting any user-authored source file, documentation file, `languages/` file, or `static/` asset.
 - **NEVER** run recursive force-deletes (`Remove-Item -Recurse -Force`) on workspace roots or parent directories.
 - **NEVER** create or edit project files outside the repository root (`d:\laragon\www\museum-images-generator`).
+
+---
+
+## 4. Mandatory CHANGELOG Entry Format
+
+- Every approved [ROADMAP.md](../../docs/prd/ROADMAP.md) task logged in [CHANGELOG.md](../../CHANGELOG.md) under `## [Unreleased]` **MUST** use this exact format with a relative link back to `ROADMAP.md`:
+  - ``- **[YYYY-MM-DD] [`TASK-ID`](./docs/prd/ROADMAP.md)** — Concise summary of the approved change.``
+- For non-task maintenance entries (no `ROADMAP.md` Task ID), **ALWAYS** use `CHORE`, `DOCS`, or `SETUP` **without** a link:
+  - ``- **[YYYY-MM-DD] `CHORE`** — Concise summary of the maintenance change.``
+  - ``- **[YYYY-MM-DD] `DOCS`** — Concise summary of the documentation update.``
+  - ``- **[YYYY-MM-DD] `SETUP`** — Concise summary of the setup or tooling change.``
+- `YYYY-MM-DD` is the task approval/completion date, and `./docs/prd/ROADMAP.md` is resolved relative to repo-root `CHANGELOG.md`.
 
 **Related rules**: [core-workflow.md](./core-workflow.md) · [testing.md](./testing.md)
