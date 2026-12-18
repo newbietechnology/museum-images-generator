@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **[2026-12-18] `DOCS`** — Added atomic Paper (`paper.design`) MCP workflow specification in `docs/prd/ui/paper-mcp-workflow.md` (10-artboard route mapping, Tailwind v4 token sync, Design-to-Code & authoring protocols, and mandatory `set_component_link` component linking) and added Sprint 0 task `M0-UX-04` to `docs/prd/ROADMAP.md`.
 - Initial Tauri 2 (Rust) + SvelteKit / Svelte 5 + Tailwind CSS v4 desktop project scaffold with `shadcn-svelte`, `konva`, and Paraglide i18n.
 - Home catalog page (`/`) with hero section, category filter tabs, 6-tool card grid, pagination, navigation, and custom SVG illustrations.
 - GitHub Actions CI workflow (`.github/workflows/ci.yml`) and ESLint configuration for frontend and backend verification.
@@ -21,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Context-scoped AI coding agent rulebook under `.agents/rules/` (`core-workflow.md`, `git.md`, `ui-frontend.md`, `backend.md`, `security-ai.md`, `testing.md`) with Antigravity activation triggers and mandatory Git Branch Guard.
 
 ### Changed
+- **[2026-12-18] `DOCS`** — Integrated Paper (`paper.design`) MCP design-to-code and component-linking rules across `docs/prd/ui/`, `docs/prd/frontend/`, `docs/prd/README.md`, `docs/PRD.md`, `docs/prd/ROADMAP.md`, `docs/ARCHITECTURE.md` (also reconciling legacy `517px` sidebar, `01..09` PRD references, and `localhost` LM Studio drift), `.agents/rules/` (`ui-frontend.md`, `core-workflow.md`, `security-ai.md`), and `.agents/workflows/start-task.md`.
 - **[2026-12-18] [`M0-UX-01`](./docs/prd/ROADMAP.md)** — Adopted semantic Light/Dark tokens in `ToolCard.svelte` and `LayoutBackground.svelte`, and finalized token/font-scale and shared 3-zone/4-step workspace layout specifications in `docs/prd/ui/design-system.md` and `docs/prd/ui/navigation-and-layouts.md`.
 - **[2026-12-18] [`M0-QA-01`](./docs/prd/ROADMAP.md)** — Wired `pnpm run test` into `.github/workflows/ci.yml` (`verify-frontend`), registered `vitest.config.ts` in `eslint.config.js`, and added `pnpm test` to `.agents/rules/testing.md`.
 - **[2026-12-18] [`M0-DEVOPS-01`](./docs/prd/ROADMAP.md)** — Updated `.github/workflows/ci.yml` to run on `windows-latest` with discrete frontend checks (`build`, `lint`, `lint:i18n`, `check`, `check:i18n`) and Rust quality gates (`cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`).

@@ -7,7 +7,7 @@
 | **Version** | 1.0 (Aligned with Modular PRD & Paper UI Prototype) |
 | **Date** | 2026-12-17 |
 
-**Related documents**: [PRD Index](./prd/README.md) · [UI Layouts](./prd/ui/navigation-and-layouts.md) · [Frontend Architecture](./prd/frontend/architecture-and-folders.md) · [Backend Architecture](./prd/backend/architecture-and-modules.md) · [Backend IPC](./prd/backend/ipc-commands-and-events.md) · [AI Model Catalog](./prd/model/catalog-and-licensing.md) · [ROADMAP](./prd/ROADMAP.md)
+**Related documents**: [PRD Index](./prd/README.md) · [UI Layouts](./prd/ui/navigation-and-layouts.md) · [Paper MCP Workflow](./prd/ui/paper-mcp-workflow.md) · [Frontend Architecture](./prd/frontend/architecture-and-folders.md) · [Backend Architecture](./prd/backend/architecture-and-modules.md) · [Backend IPC](./prd/backend/ipc-commands-and-events.md) · [AI Model Catalog](./prd/model/catalog-and-licensing.md) · [ROADMAP](./prd/ROADMAP.md)
 
 ---
 
@@ -94,7 +94,7 @@ museum-images-generator/
 ├── docs/
 │   ├── ARCHITECTURE.md                 [Existing] This architecture plan
 │   ├── PRD.md                          [Existing] Stub pointing to docs/prd/
-│   └── prd/                            [Existing] Modular PRD (01..09 + README)
+│   └── prd/                            [Existing] Modular PRD (29 atomic specs across 6 domains + README)
 ├── languages/
 │   ├── en/                             [Update]   Add common.json, tools.json, errors.json
 │   └── id/                             [Update]   Add common.json, tools.json, errors.json
@@ -162,7 +162,7 @@ museum-images-generator/
 | Folder | Function & Responsibility |
 | :--- | :--- |
 | `.github/workflows/` | Houses GitHub Actions CI/CD pipelines: `ci.yml` (PR quality gates for ESLint, `svelte-check`, Paraglide i18n checks, `cargo fmt`, `clippy`, and unit tests), `build.yml` (Windows installer build & `< 40 MB` size assertion), and `release.yml` (signed release publishing). |
-| `docs/` & `docs/prd/` | Holds project documentation: this architecture plan (`ARCHITECTURE.md`) and the 10-file modular PRD (`01` through `09` + `README.md`). Acts as the single source of truth for PM, Design, Frontend, Backend, AI, and QA. |
+| `docs/` & `docs/prd/` | Holds project documentation: this architecture plan (`ARCHITECTURE.md`) and the modular PRD (`29` atomic specs across `features/`, `ui/`, `frontend/`, `backend/`, `model/`, `testing/` + `README.md`). Acts as the single source of truth for PM, Design, Frontend, Backend, AI, and QA. |
 | `languages/` | Source JSON translation dictionaries organized by locale (`en/`, `id/`). Split by namespace (`home.json`, `settings.json`, `common.json`, `tools.json`, `errors.json`) so multiple developers can add copy without merge conflicts. |
 | `project.inlang/` | Configuration for Paraglide/Inlang i18n compilation (`settings.json`). Maps `languages/{locale}/*.json` into type-safe JS functions inside `src/lib/paraglide/`. *(Must replace `es` with `id`.)* |
 | `static/` | Unprocessed static assets served verbatim by Vite/Tauri: decorative background SVGs (`static/img/bg/`) and the 6 tool card icons (`static/img/icon/card/`). |
@@ -177,7 +177,7 @@ museum-images-generator/
 | `src/lib/components/ui/` | Low-level, domain-agnostic UI primitives installed via `shadcn-svelte` / `bits-ui` (`button`, `card`, `select`, `tabs`, `sheet`, `separator`, `pagination`, plus future `slider`, `dialog`, `progress`). Never put business logic or Tauri IPC calls here. |
 | `src/lib/components/layout/` | Global structural and decorative chrome shared across screens (e.g., `LayoutBackground.svelte` for the pastel blobs/stars seen across Home, Upload, Loading, Result, and Maintenance screens, plus navigation drawer/shell wrappers). |
 | `src/lib/components/home/` | Home catalog domain components: `HomeHero`, `HomeDecorations`, `HomeToolCatalog`, `ToolCategoryTabs`, `ToolCard`, `ToolPagination`, and `tool-catalog.ts` (central metadata registry for routes, colors, categories, and icons). |
-| `src/lib/components/workspace/` | Reusable building blocks implementing the **Paper 4-step tool workflow** shared by Compress, Remove BG, Convert, Upscale, and Erase: <br>• `ToolUploadStep.svelte` (Step 1 dropzone + browse)<br>• `ToolProcessLayout.svelte` (Step 2 split viewport + `517px` right sidebar)<br>• `BeforeAfterSlider.svelte` (zoomable split compare with optional checkerboard & resolution badges)<br>• `BatchThumbnailGrid.svelte` (4-column paginated thumbnail queue from the Paper sidebar)<br>• `ToolLoadingStep.svelte` (Step 3 full-screen circular progress ring + cancel)<br>• `ToolResultStep.svelte` (Step 4 *"Tugas ini telah Berhasil"* save/reveal/reset view)<br>• `ModelRequiredBanner.svelte` (inline prompt when an ONNX/GGUF model is missing). |
+| `src/lib/components/workspace/` | Reusable building blocks implementing the **Paper 4-step tool workflow** shared by Compress, Remove BG, Convert, Upscale, and Erase: <br>• `ToolUploadStep.svelte` (Step 1 dropzone + browse)<br>• `ToolProcessLayout.svelte` (Step 2 split viewport + `21rem` `--workspace-sidebar-w` right sidebar)<br>• `BeforeAfterSlider.svelte` (zoomable split compare with optional checkerboard & resolution badges)<br>• `BatchThumbnailGrid.svelte` (4-column paginated thumbnail queue from the Paper sidebar)<br>• `ToolLoadingStep.svelte` (Step 3 full-screen circular progress ring + cancel)<br>• `ToolResultStep.svelte` (Step 4 *"Tugas ini telah Berhasil"* save/reveal/reset view)<br>• `ModelRequiredBanner.svelte` (inline prompt when an ONNX/GGUF model is missing). |
 | `src/lib/components/editor/` | Specialized `konva` / `svelte-konva` interactive canvas editors: `MaskEditor.svelte` (brush/eraser strokes, circular cursor ring, `[`/`]` brush sizing, `Space+Drag` pan, `Ctrl+Z/Y` undo/redo, 1:1 source-resolution mask export, and the `Hapus | Generate` mode toggle). Reused by `/remove-object` and `/remove-bg` (`P1` manual mask refine). |
 | `src/lib/components/thumbnail/` | Dedicated components for the 6-screen YouTube Thumbnail experience: `ThumbnailStepper.svelte` (linear 1–4 stepper), `StepUrlInput.svelte`, `StepCustomFace.svelte` (optional face photo upload), `StepInstructions.svelte` (count slider + prompt), `StepAnalyzing.svelte`, `ThumbnailResultGrid.svelte` (cards with `Save file` / `Edit`), and `ThumbnailComposer.svelte` (Konva `16:9` / `9:16` editor + `Generate Video Title` + `< 2 MB` export). |
 | `src/lib/components/settings/` | Components for `/settings` matching the 3-tab Paper design: `SettingsGeneralTab.svelte` (Language, Light/Dark/Auto Appearance, Font Size), `SettingsModelTab.svelte` (Performance tiers `Eco Mode` / `Balanced` / `Ultra High` + local Model Manager cards + hardware EP selector), and `SettingsAboutTab.svelte` (version, engine stack, Check for Update, GitHub/Support links). |
@@ -261,9 +261,10 @@ sequenceDiagram
 ```
 
 ### Architecture Note on Paper Prototype Reconciliation
+- **Paper MCP Dev-Time Bridge**: `paper.design` (`Musseum Image Generator`) is the primary visual design source connected strictly at dev-time via Paper MCP (`export_jsx`, `get_computed_styles`, `create_tokens`, `set_component_link`). Every new route and shared component must reference its mapped Paper artboard and link back via `set_component_link`; zero Paper dependencies enter the runtime app. See [Paper MCP Workflow](./prd/ui/paper-mcp-workflow.md).
 - **Performance Tiers (`Eco Mode` / `Balanced` / `Ultra High`)**: Stored in `AppSettings.performance_tier` (`src-tauri/src/model/settings.rs`). Services read this tier to cap working preview/inference dimensions (`1024px` / `2048px` / `Original`) automatically across tools.
-- **Font Size Setting**: Stored in `AppSettings.font_size` (`small | medium | large`) and applied as a root CSS scale variable in `src/routes/+layout.svelte`.
-- **Settings → Model Tab**: Backend architecture supports **100% local ONNX + `llama.cpp` Model Manager** as primary (`services/model_manager.rs`, `ort_runtime.rs`, `vlm_runtime.rs`). If you decide to keep optional local LM Studio (`http://localhost:1234/v1`) connectivity from the Paper prototype, `vlm_runtime.rs` can cleanly abstract behind a `VlmBackend` trait (`EmbeddedLlamaCpp` vs. `LocalOpenAiEndpoint`) without introducing cloud dependencies.
+- **Font Size Setting**: Stored in `AppSettings.font_size` (`sm | md | lg`) and applied as `html[data-font-size]` in `src/app.css` / `src/routes/+layout.svelte`.
+- **Settings → Model Tab**: Backend architecture strictly enforces **100% embedded local ONNX (`ort`) + `llama.cpp` inference** (`services/model_manager.rs`, `ort_runtime.rs`, `vlm_runtime.rs`) with zero external or `localhost` OpenAI-compatible server connectors (reconciling legacy prototype fields per `.agents/rules/security-ai.md`).
 
 ---
 

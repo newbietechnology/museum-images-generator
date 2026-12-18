@@ -14,7 +14,7 @@ Universal operating rules for AI coding agents on `museum-image-generator` (Taur
 | Rule File | Mode | Read When |
 | :--- | :--- | :--- |
 | [git.md](./git.md) | `always_on` | **Every turn** — branch guard (`main`/`master` block), Git write approval, file deletion safety. |
-| [ui-frontend.md](./ui-frontend.md) | `model_decision` | Editing `src/**`, `languages/**`, `project.inlang/**`, Konva editors, or `shadcn-svelte` UI. |
+| [ui-frontend.md](./ui-frontend.md) | `model_decision` | Editing `src/**`, `languages/**`, `project.inlang/**`, Konva editors, `shadcn-svelte` UI, or working with Paper (`paper.design`) MCP design-to-code/authoring. |
 | [backend.md](./backend.md) | `model_decision` | Editing `src-tauri/**` Rust commands, services, models, job queues, image codecs, or sidecars. |
 | [security-ai.md](./security-ai.md) | `model_decision` | Touching AI models (`ort`/`llama.cpp`), `reqwest`, `Cargo.toml`/`package.json`, `capabilities/`, `tauri.conf.json`, or licenses. |
 | [testing.md](./testing.md) | `model_decision` | Writing tests, configuring CI, or running verification gates before completing any task. |

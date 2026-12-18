@@ -5,7 +5,7 @@
 | **Domain** | `frontend/` · [PRD Index](../README.md) |
 | **Scope** | Svelte 5 / SvelteKit SPA stack, target `src/` folder tree, webview performance rules, and coding conventions |
 
-**Related docs**: [Components Inventory](./components-inventory.md) · [State & IPC](./state-and-ipc.md) · [i18n & Theming](./i18n-and-theming.md) · [Architecture Plan](../../ARCHITECTURE.md)
+**Related docs**: [Components Inventory](./components-inventory.md) · [State & IPC](./state-and-ipc.md) · [i18n & Theming](./i18n-and-theming.md) · [Paper MCP Workflow](../ui/paper-mcp-workflow.md) · [Architecture Plan](../../ARCHITECTURE.md)
 
 ---
 
@@ -79,5 +79,13 @@ src/
 - Use Svelte 5 Runes (`$state`, `$derived`, `$props`) consistently—do not mix legacy Svelte 4 `writable` stores with new Runes modules.
 - Filename conventions: `PascalCase.svelte` for components, `kebab-case` for route folders, `camelCase.ts` / `*.svelte.ts` for utilities and Rune stores.
 - Every PR must pass `pnpm lint`, `pnpm check` (`svelte-check`), `pnpm check:i18n`, and `pnpm lint:i18n`.
+
+---
+
+## 5. Paper (`paper.design`) MCP Design-to-Code Integration
+
+- **Dev-Time Only**: Paper MCP is used strictly inside the IDE/agent workflow to inspect artboards, export exact styles (`export_jsx({ styles: "tailwind" })`, `get_computed_styles`, `get_fill_image`), and sync design tokens/component links. Never add Paper runtime dependencies to `package.json` or `src/`.
+- **Mandatory Page & Component Reference**: Every new route (`src/routes/**`) and shared component (`src/lib/components/**`) must reference its corresponding Paper artboard/frame and be linked back to its Paper component via `set_component_link` (`importSource: "$lib/components/..."`) once verified.
+- **Svelte 5 Translation Rules**: Never copy raw React JSX, inline `style={{}}`, raw hex colors, or hardcoded copy from `export_jsx` into `.svelte` files. Translate into Svelte 5 Runes (`$props`, `{@render children()}`), existing `shadcn-svelte` primitives (`src/lib/components/ui/`), semantic Tailwind v4 tokens (`src/app.css`), Paraglide `m.*()` calls, and `convertFileSrc` image previews. Full protocol: [Paper MCP Workflow](../ui/paper-mcp-workflow.md).
 
 [← Back to PRD Index](../README.md)

@@ -1,13 +1,13 @@
 ---
 trigger: model_decision
-description: Frontend and UI engineering rules for Svelte 5, SvelteKit routes, Tailwind CSS v4, shadcn-svelte, Konva canvas editors, Paraglide i18n, and frontend IPC/stores in src/ and languages/.
+description: Frontend and UI engineering rules for Svelte 5, SvelteKit routes, Tailwind CSS v4, shadcn-svelte, Konva canvas editors, Paraglide i18n, frontend IPC/stores, and Paper (paper.design) MCP design-to-code workflows in src/ and languages/.
 ---
 
 # UI & Frontend Rules (Svelte 5, Tailwind v4, shadcn-svelte, Konva)
 
 Apply these rules whenever creating, editing, or reviewing files under `src/`, `languages/`, `project.inlang/`, or `static/`.
 
-**PRD Context**: [frontend/architecture-and-folders.md](../../docs/prd/frontend/architecture-and-folders.md) · [frontend/components-inventory.md](../../docs/prd/frontend/components-inventory.md) · [frontend/state-and-ipc.md](../../docs/prd/frontend/state-and-ipc.md) · [frontend/i18n-and-theming.md](../../docs/prd/frontend/i18n-and-theming.md) · [ui/design-system.md](../../docs/prd/ui/design-system.md) · [ui/canvas-konva-specs.md](../../docs/prd/ui/canvas-konva-specs.md)
+**PRD Context**: [frontend/architecture-and-folders.md](../../docs/prd/frontend/architecture-and-folders.md) · [frontend/components-inventory.md](../../docs/prd/frontend/components-inventory.md) · [frontend/state-and-ipc.md](../../docs/prd/frontend/state-and-ipc.md) · [frontend/i18n-and-theming.md](../../docs/prd/frontend/i18n-and-theming.md) · [ui/design-system.md](../../docs/prd/ui/design-system.md) · [ui/canvas-konva-specs.md](../../docs/prd/ui/canvas-konva-specs.md) · [ui/paper-mcp-workflow.md](../../docs/prd/ui/paper-mcp-workflow.md)
 
 ---
 
@@ -52,5 +52,14 @@ Apply these rules whenever creating, editing, or reviewing files under `src/`, `
 
 - **NEVER** hardcode user-facing UI text, tooltips, or error strings in `.svelte` files.
 - **ALWAYS** add matching keys to **both** `languages/en/*.json` and `languages/id/*.json` using `<namespace>_<feature>_<element>` naming (`common`, `home`, `settings`, `tools`, `errors`), and map every backend `AppError.code` in `src/lib/ipc/client.ts` to localized error copy with a recovery action.
+
+---
+
+## 6. Paper (`paper.design`) MCP Design-to-Code Rules
+
+- **ALWAYS** treat `paper.design` (`Musseum Image Generator`) as the primary visual design source: every new SvelteKit route (`src/routes/**`) or shared component (`src/lib/components/**`) must reference its mapped Paper artboard/frame and be linked back to its Paper component via `set_component_link` (`importSource: "$lib/components/..."`) after verifying the Svelte source and props.
+- **ALWAYS** start a Paper MCP session by calling `get_guide({ topic: "paper-mcp-instructions" })` and `get_basic_info`, and extract exact specs via `export_jsx({ styles: "tailwind" })`, `get_computed_styles`, and `get_fill_image` — **NEVER** eyeball sizes or hex colors from screenshots.
+- **ALWAYS** translate Paper `export_jsx` output into Svelte 5 Runes, existing `shadcn-svelte` primitives, semantic Tailwind v4 tokens (`src/app.css`), Paraglide `m.*()` keys, and `Inter Variable` (`--font-sans`) — **NEVER** copy raw React JSX, inline `style={{}}`, raw hex colors, or hardcoded prototype copy into `.svelte` files.
+- **ALWAYS** run `get_screenshot` visual checkpoints and call `finish_working_on_nodes` when creating or editing nodes in Paper; **NEVER** output raw Paper node IDs to the user or commit them into docs/code.
 
 **Related rules**: [core-workflow.md](./core-workflow.md) · [testing.md](./testing.md)
