@@ -46,6 +46,11 @@ Strict operational rules for AI coding agents working on `museum-image-generator
 
 ## 4. Disciplined Execution, Gates & Verification
 
+### Git Branch Guard
+- **ALWAYS** run `git branch --show-current` (read-only) before planning or modifying any code/docs for a task.
+- **NEVER** work directly on `main` or `master`.
+- **STOP & ASK** immediately before editing any files if the current branch is `main` or `master`: propose a task-named branch (e.g., `git switch -c feat/<task-id-lowercase>` or `git switch -c chore/<task-id-lowercase>`, such as `chore/m0-devops-01`) and ask the user to confirm the branch name before switching (or switch immediately if the user already specified the branch name).
+
 ### One Task at a Time, Approval Gates & Post-Approval Sync
 - **ALWAYS** execute **ONE** task at a time from `docs/prd/ROADMAP.md` (following its **Automated Task Execution Protocol**, loading only the task's `Context` PRD files, and honoring v1.0 batch rules: batch on `/compress`, `/convert`, `/remove-bg`; single-image on `/enhance`, `/remove-object`).
 - **STOP & ASK** with a concise plan (`<= 15` lines: files, contract deltas, verification commands) before editing when a task:
@@ -53,7 +58,7 @@ Strict operational rules for AI coding agents working on `museum-image-generator
   - Changes Tauri IPC commands, event payloads, or Rust–TS DTO contracts.
   - Adds, removes, or upgrades any dependency (`package.json`, `Cargo.toml`) or sidecar.
   - Modifies config or security files (`tauri.conf.json`, `capabilities/*.json`, `project.inlang/settings.json`, `.github/workflows/*`).
-- **STOP & ASK** before running **ANY** Git write command (`commit`, `branch`, `checkout`, `switch`, `merge`, `rebase`, `reset`, `push`, `tag`, `clean`) or deleting user-authored files. Read-only Git (`status`, `diff`, `log`) is allowed.
+- **STOP & ASK** before running **ANY** Git write command (`commit`, `branch`, `checkout`, `switch`, `merge`, `rebase`, `reset`, `push`, `tag`, `clean`) or deleting user-authored files. Read-only Git (`status`, `diff`, `log`, `branch --show-current`) is allowed.
 - **STOP & ASK** immediately after **2 failed attempts** on the same root cause—report exact errors, root-cause hypothesis (with file paths/lines), and 2–3 recovery options. Never force a green build by weakening tests or checks.
 - **ALWAYS** after a completed roadmap task is approved by the user, **automatically** mark it `- [x]` in `docs/prd/ROADMAP.md` and log a concise entry (including the Task ID) under `## [Unreleased]` in `CHANGELOG.md`.
 
