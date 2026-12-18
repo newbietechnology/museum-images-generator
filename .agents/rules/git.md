@@ -11,9 +11,19 @@ Always-active safeguards preventing direct edits on `main`/`master`, unapproved 
 
 ## 1. Mandatory Git Branch Guard
 
-- **ALWAYS** run `git branch --show-current` (read-only) **before** planning or modifying any code or docs for a task.
+- **Branch Naming Formula**: `<type>/<task-id-lowercase>` — derived strictly from the exact Task ID in [ROADMAP.md](../../docs/prd/ROADMAP.md), converted to lowercase.
+
+| Task Category / Intent | `<type>` Prefix | Example (`ROADMAP.md` → Branch) |
+| :--- | :--- | :--- |
+| `DEVOPS` | `chore/` | `M0-DEVOPS-01` → `chore/m0-devops-01` |
+| `QA` | `test/` | `M0-QA-01` → `test/m0-qa-01` |
+| `UX` / `UI` | `feat/` or `ui/` | `M0-UX-01` → `feat/m0-ux-01` |
+| `BE` / `FE` / `AI` / feature tasks | `feat/` | `M0-BE-01` → `feat/m0-be-01` |
+| Bug fixes | `fix/` | Bug fix task → `fix/<task-id-lowercase>` |
+
+- **Strict Verification Before Execution**: **ALWAYS** run `git branch --show-current` (read-only) **before** planning or editing any file, and verify the active branch matches `<type>/<task-id-lowercase>` (or ends with the exact lowercase Task ID from `ROADMAP.md`).
 - **NEVER** edit files directly on `main` or `master`.
-- **STOP & ASK** immediately before editing any files if the current branch is `main` or `master`: propose a task-named branch (`git switch -c feat/<task-id-lowercase>` or `git switch -c chore/<task-id-lowercase>`, e.g., `chore/m0-devops-01`) and ask the user to confirm the branch name before switching (or switch immediately if the user already specified the branch name in the current turn).
+- **Hard Stop on Mismatch**: If the active branch is `main`, `master`, or does not match the current Task ID, **STOP immediately** before touching any files. Propose switching to/creating the exact matching branch (`git switch -c <type>/<task-id-lowercase>` or `git switch <type>/<task-id-lowercase>`) and wait for user confirmation — or switch immediately only if the user already instructed/confirmed it in the current turn.
 
 ---
 
