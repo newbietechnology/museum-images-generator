@@ -32,6 +32,7 @@ export default defineConfig(
             "eslint.config.js",
             "eslint.paraglide.config.mjs",
             "svelte.config.js",
+            "vitest.config.ts",
           ],
         },
       },
