@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to **Museum Image Generator** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Initial Tauri 2 (Rust) + SvelteKit / Svelte 5 + Tailwind CSS v4 desktop project scaffold with `shadcn-svelte`, `konva`, and Paraglide i18n.
+- Home catalog page (`/`) with hero section, category filter tabs, 6-tool card grid, pagination, navigation, and custom SVG illustrations.
+- GitHub Actions CI workflow (`.github/workflows/ci.yml`) and ESLint configuration for frontend and backend verification.
+- Context-scoped modular PRD under `docs/prd/` with 28 atomic specification files organized across `features/`, `ui/`, `frontend/`, `backend/`, `model/`, and `testing/`.
+- AI Agent Context Routing table and directory index in `docs/prd/README.md` (`v0.5`) so agents load only task-specific specification files.
+- Actionable sprint/milestone task checklist in `docs/prd/ROADMAP.md` (`M0`–`M5`, 13-week plan) and synced Notion Sprint Task List (`57` tasks).
+- Project architecture plan and folder-by-folder guide in `docs/ARCHITECTURE.md`.
+- AI coding agent governance ruleset in `.agents/rules/project-rules.md`.
+
+### Changed
+- Split monolithic `docs/PRD.md` into modular context-scoped specifications under `docs/prd/` and updated `docs/PRD.md` to a direct index.
+- Renamed `docs/prd/08-milestones-tasks.md` → `docs/prd/ROADMAP.md`, `docs/prd/01-product-overview.md` → `docs/prd/product-overview.md`, and `docs/prd/09-risks-dependencies.md` → `docs/prd/risks-dependencies.md` for a clean, numberless structure.
+- Updated and verified all internal relative Markdown links across `docs/` and `.agents/` (`362` links, zero broken paths).
+
+### Removed
+- Removed redundant numbered PRD files (`02-features.md`, `03-ui-ux.md`, `04-frontend-svelte.md`, `05-backend-rust.md`, `06-ai-models.md`, `07-testing-qa-cicd.md`) after migrating 100% of their content into dedicated subfolders.
+
+### Fixed
+- Removed unnecessary `eslint-disable` and TypeScript suppression comments in `src/lib/utils.ts` and `HomeToolCatalog.svelte`.

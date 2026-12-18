@@ -1,0 +1,51 @@
+# Backend: Tauri IPC Command Catalog & Event Contracts
+
+| Field | Value |
+| :--- | :--- |
+| **Domain** | `backend/` · [PRD Index](../README.md) |
+| **Scope** | Complete 17-command Tauri IPC surface (`commands/*.rs`) and emitted event payloads (`job://progress`, `model://download-progress`) |
+
+**Related docs**: [Frontend State & IPC](../frontend/state-and-ipc.md) · [Job Queue & Errors](./job-queue-and-errors.md) · [Architecture & Modules](./architecture-and-modules.md)
+
+---
+
+## 1. Tauri IPC Command Catalog
+
+| Command | Parameters | Returns | Emits Events |
+| :--- | :--- | :--- | :--- |
+| `enqueue_job` | `kind: JobKind, payload: JobPayload` | `JobHandle { job_id }` | `job://progress` |
+| `cancel_job` | `job_id: String` | `bool` | `job://progress` (`cancelled`) |
+| `list_jobs` | *(none)* | `Vec<JobSummary>` | — |
+| `get_image_info` | `path: String` | `ImageInfo { width, height, format, size_bytes, has_alpha, preview_path }` | — |
+| `list_models` | *(none)* | `Vec<ModelInfo>` | — |
+| `download_model` | `model_id: String` | `()` | `model://download-progress` |
+| `cancel_model_download` | `model_id: String` | `bool` | `model://download-progress` |
+| `delete_model` | `model_id: String` | `()` | — |
+| `set_default_model` | `feature: String, model_id: String` | `()` | — |
+| `import_model` | `feature: String, source_path: String` | `ModelInfo` | — |
+| `get_settings` | *(none)* | `AppSettings` | — |
+| `update_settings` | `patch: PartialAppSettings` | `AppSettings` | — |
+| `get_hardware_info` | *(none)* | `HardwareInfo { cpu, ram_mb, gpu_name, directml_available, active_ep }` | — |
+| `yt_fetch_metadata` | `url: String` | `YtMetadata { id, title, description, duration_sec, chapters, thumbnails }` | — |
+| `yt_download_official_thumbnail` | `url: String, quality: String, output_dir: String` | `String` (saved path) | — |
+| `clear_cache` | *(none)* | `u64` (bytes freed) | — |
+| `update_ytdlp` | *(none)* | `String` (new version) | — |
+
+---
+
+## 2. Event Contracts
+
+- **`job://progress`**: Emits `JobProgressEvent` (matching [Frontend State & IPC](../frontend/state-and-ipc.md)) on start, per batch item, per upscaling tile, on stage transition (YouTube download → ffmpeg → YuNet → VLM), and on terminal state (`completed` / `failed` / `cancelled`).
+- **`model://download-progress`**:
+  ```json
+  {
+    "model_id": "birefnet-lite",
+    "status": "downloading | verifying | completed | failed | cancelled",
+    "bytes_downloaded": 52428800,
+    "total_bytes": 188743680,
+    "speed_bps": 12500000,
+    "error_code": null
+  }
+  ```
+
+[← Back to PRD Index](../README.md)

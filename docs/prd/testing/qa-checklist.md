@@ -1,0 +1,40 @@
+# Testing: Manual QA Matrix & v1.0 Release Checklist
+
+| Field | Value |
+| :--- | :--- |
+| **Domain** | `testing/` · [PRD Index](../README.md) |
+| **Scope** | Pre-release M5 hardware/DPI/offline/locale QA matrix and final v1.0 release sign-off checklist |
+
+**Related docs**: [Testing Strategy](./testing-strategy.md) · [CI/CD Pipeline & DoD](./cicd-pipeline.md) · [ROADMAP](../ROADMAP.md) · [Risks & Dependencies](../risks-dependencies.md)
+
+---
+
+## 1. Manual QA Matrix (Pre-Release M5)
+
+| Dimension | Coverage Matrix |
+| :--- | :--- |
+| **OS Versions** | Windows 10 (22H2 x64), Windows 11 (23H2/24H2 x64) |
+| **GPU / Hardware** | Intel Integrated (Iris Xe/UHD), AMD Radeon, NVIDIA GeForce (DirectML), + forced CPU-only on 8 GB RAM |
+| **DPI Scaling** | `100%`, `125%`, `150%` (specifically verifying Konva `MaskEditor` & `ThumbnailComposer` 1:1 exports) |
+| **Network States** | Airplane mode / Offline (all tools except `/thumbnail` + Model downloads); mid-download disconnect & resume |
+| **Locales & Themes** | `en` + Light, `en` + Dark, `id` + Light, `id` + Dark (check layout overflow on longer Indonesian strings) |
+
+---
+
+## 2. v1.0 Release Checklist
+
+- [ ] All P0 `FR-*` acceptance criteria verified in M5 QA pass.
+- [ ] Windows `.msi` and `.exe` (NSIS) installers build cleanly and size `< 40 MB`.
+- [ ] Installer signed with valid Windows code-signing certificate (SmartScreen check passed).
+- [ ] Offline test passed for Compress, Convert, Remove BG, Upscale, Erase, and Settings.
+- [ ] `BiRefNet-lite`, `realesr-general-x4v3`, `MI-GAN`, `YuNet`, `SmolVLM-500M` download & SHA-256 verification tested against live CDN/HuggingFace URLs.
+- [ ] LGPL `ffmpeg` notice & third-party licenses visible in Settings → About.
+- [ ] Crash-free rate `>= 99%` across 10–15 beta testers.
+
+---
+
+## Tasks
+
+- QA tasks across `M0`–`M5`: [ROADMAP.md](../ROADMAP.md) (filter `QA` tasks: `M0-QA-01`, `M1-QA-01`..`M1-QA-02`, `M2-QA-01`, `M3-QA-01`, `M4-QA-01`, `M5-QA-01`..`M5-QA-04`).
+
+[← Back to PRD Index](../README.md)

@@ -1,0 +1,250 @@
+# ROADMAP — Milestones, Sprints & Actionable Task Checklist (13 Weeks)
+
+| Field | Value |
+| :--- | :--- |
+| **Module** | `ROADMAP` |
+| **Version** | 0.3 |
+| **Status** | Active Tracking Checklist |
+| **Owner Role** | Engineering Lead / PM |
+| **Last Updated** | 2026-12-18 |
+
+**Purpose & Audience**: Actionable sprint-by-sprint checklist (`- [ ]`) for building Museum Image Generator v1.0 across 13 weeks (`M0`–`M5`) with a 3–5 person team, plus automated task execution rules, context mappings, exit criteria, P0/P1 schedule cut lines, and the post-v1.0 roadmap.
+
+**Related documents**: [README Index](./README.md) · [Architecture Plan](../ARCHITECTURE.md) · [Agent Rules](../../.agents/rules/project-rules.md) · [Product Overview](./product-overview.md) · [Risks & Dependencies](./risks-dependencies.md) · [CHANGELOG](../../CHANGELOG.md)
+
+---
+
+## Automated Task Execution Protocol
+
+When executing any task from this roadmap (manually or via AI coding agents), follow this exact loop:
+
+1. **Select One Ready Task**: Pick **one** unchecked task (`- [ ]`) whose `dep` tasks are all complete (`- [x]`).
+2. **Load Minimal PRD Context + Rules**:
+   - Read [project-rules.md](../../.agents/rules/project-rules.md).
+   - Check the **AI Agent Context Routing** table in [README.md](./README.md) and load **only** the `Context` files listed on that Sprint/track below (never bulk-read unrelated PRD folders).
+3. **Respect Approval Gates**: Follow [project-rules.md](../../.agents/rules/project-rules.md) — pause with a concise plan (`<= 15` lines) before editing if touching `>= 3` files, IPC/DTO contracts, dependencies, or config/security files.
+4. **Implement & Verify**: Follow architecture boundaries, run all applicable `pnpm` and `cargo` verification checks until exit code `0`, and present the concise Final Report for user review.
+5. **Post-Approval Sync (Mandatory)**: Immediately after the user approves the completed task:
+   - Mark the task `- [x]` in this `ROADMAP.md`.
+   - **Automatically update [CHANGELOG.md](../../CHANGELOG.md)** under `## [Unreleased]` (`Added` / `Changed` / `Fixed` / `Removed`) with a concise entry referencing the Task ID (e.g., `- M0-BE-01: Removed unused keyring crate and added typed AppError.`).
+
+---
+
+## Team Roles (3–5 People)
+
+| Role | Count | Primary Ownership |
+| :--- | :---: | :--- |
+| **Rust / AI Engineer** | 1–2 | `ort` (ONNX Runtime + DirectML), `llama.cpp` VLM, image codecs, Model Manager, sidecars (`yt-dlp`, LGPL `ffmpeg`), job queue. |
+| **Frontend Svelte Engineer** | 1 | Svelte 5 tool routes, Konva editors (`MaskEditor`, `ThumbnailComposer`), Before/After slider, Shadcn UI, Theme & Paraglide i18n (`id`/`en`). |
+| **Full-Stack Engineer** | 1 | Tauri IPC bridge, batch file management, Settings persistence, CI/CD, Windows packaging & signing. |
+| **UI/UX & QA (Part-Time)** | 1 | Design tokens, `id`/`en` copy review, usability testing, benchmark & cross-hardware QA matrix. |
+
+## Timeline Overview
+
+```mermaid
+flowchart LR
+    M0["Sprint 0 / M0: Foundation (Wk 1-2)"] --> M1["Sprint 1 / M1: Compress & Convert (Wk 3-4)"]
+    M1 --> M2["Sprint 2 / M2: AI Runtime & Remove BG (Wk 5-6)"]
+    M2 --> M3["Sprint 3 / M3: Upscale & Erase (Wk 7-9)"]
+    M2 --> M4["Sprint 4 / M4: YouTube Thumbnail (Wk 9-11)"]
+    M3 --> M5["Sprint 5 / M5: Hardening & v1.0 (Wk 12-13)"]
+    M4 --> M5
+```
+
+> **Parallel Track (`M3 || M4`)**: After `M2` lands the shared `ort` runtime, Model Manager, and workspace shell, engineers split across `M3` (Wk 7–9) and `M4` (Wk 9–11), converging in `M5` (Wk 12–13).
+
+---
+
+## Sprint 0 / M0 — Foundation (Weeks 1–2)
+
+**Goal**: CI quality gates, bilingual `id`/`en` & theme support, shared 4-step workspace shell, typed IPC + cancellable Rust job queue, and hardened security config.
+
+### DevOps & QA
+> **Context**: [testing/cicd-pipeline.md](./testing/cicd-pipeline.md) · [testing/testing-strategy.md](./testing/testing-strategy.md)
+- [ ] **`M0-DEVOPS-01`** *(Full-Stack · 1.5d)* — Verify/extend `.github/workflows/ci.yml` (`pnpm lint`, `pnpm check`, `pnpm check:i18n`, `pnpm lint:i18n`, `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`).
+- [ ] **`M0-QA-01`** *(Full-Stack/QA · 1.5d · dep: `M0-DEVOPS-01`)* — Add Vitest + `@testing-library/svelte` harness and baseline Rust unit tests. `[FR-CORE-07]`
+
+### UI/UX
+> **Context**: [ui/design-system.md](./ui/design-system.md) · [ui/navigation-and-layouts.md](./ui/navigation-and-layouts.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md)
+- [ ] **`M0-UX-01`** *(UI/UX · 2.0d)* — Finalize Tailwind 4 light/dark tokens, font-size scale, and shared workspace layout specs. `[FR-SET-04]`
+- [ ] **`M0-UX-02`** *(UI/UX · 1.5d)* — Define `id` & `en` copy glossary and Paraglide message key naming guide. `[FR-SET-05]`
+- [ ] **`M0-UX-03`** *(UI/UX · 1.5d · dep: `M0-UX-01`)* — Finalize standard Empty, Loading, Model-Required, Error, Result, and Maintenance states. `[FR-CORE-04]`
+
+### Backend (Rust)
+> **Context**: [features/core-workspace.md](./features/core-workspace.md) · [backend/architecture-and-modules.md](./backend/architecture-and-modules.md) · [backend/job-queue-and-errors.md](./backend/job-queue-and-errors.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md)
+- [ ] **`M0-BE-01`** *(Rust/AI · 1.0d)* — Remove unused `keyring` from `Cargo.toml`, repurpose `model/provider.rs` for `ExecutionProvider`/`HardwareInfo`, and implement typed `AppError`. `[FR-CORE-01]`
+- [ ] **`M0-BE-02`** *(Rust/AI · 2.5d · dep: `M0-BE-01`)* — Implement Tokio/Rayon `services/job_queue.rs` with `CancellationToken` and `job://progress` events. `[FR-CORE-07]`
+- [ ] **`M0-BE-03`** *(Full-Stack · 1.5d · dep: `M0-BE-01`)* — Implement atomic `services/config_store.rs` (`$APPCONFIG/settings.json`) and `get_settings`/`update_settings`. `[FR-SET-06]`
+- [ ] **`M0-BE-04`** *(Rust/AI · 2.0d · dep: `M0-BE-01`)* — Implement `get_image_info`, downscaled preview cache, and `file_ops.rs` naming/overwrite-protection helper. `[FR-CORE-01, FR-CORE-06]`
+- [ ] **`M0-BE-05`** *(Full-Stack · 1.0d)* — Harden `src-tauri/capabilities/default.json` `fs` scopes and replace `"csp": null` with strict CSP in `tauri.conf.json`. `[FR-CORE-06]`
+- [ ] **`M0-BE-06`** *(Full-Stack · 1.0d · dep: `M0-BE-03`)* — Wire Explorer reveal (`tauri-plugin-opener`) and `clear_cache` command. `[FR-CORE-06, FR-SET-06]`
+
+### Frontend (Svelte)
+> **Context**: [features/core-workspace.md](./features/core-workspace.md) · [frontend/architecture-and-folders.md](./frontend/architecture-and-folders.md) · [frontend/components-inventory.md](./frontend/components-inventory.md) · [frontend/state-and-ipc.md](./frontend/state-and-ipc.md) · [frontend/i18n-and-theming.md](./frontend/i18n-and-theming.md)
+- [ ] **`M0-FE-01`** *(Frontend · 1.0d · dep: `M0-UX-02`)* — Switch `project.inlang/settings.json` locales from `["en", "es"]` to `["en", "id"]`; add `common`, `tools`, `errors` JSON namespaces. `[FR-SET-05]`
+- [ ] **`M0-FE-02`** *(Frontend · 1.5d · dep: `M0-FE-01`)* — Build `ThemeSwitcher` (`Light`/`Dark`/`System`), `LanguageSwitcher` (`id`/`en`), and `FontSize` scale sync. `[FR-SET-04, FR-SET-05]`
+- [ ] **`M0-FE-03`** *(Frontend · 2.5d · dep: `M0-UX-01`)* — Build shared `workspace/` components (`ToolUploadStep`, `ToolProcessLayout`, `Dropzone`, `OptionsSidebar`, `ToolResultStep`) and `/maintenance`. `[FR-CORE-04, FR-CORE-06]`
+- [ ] **`M0-FE-04`** *(Frontend · 2.5d · dep: `M0-FE-03`)* — Build `BeforeAfterSlider` (zoom/pan/fit) and `ToolLoadingStep` / `JobProgress` with Cancel. `[FR-CORE-05, FR-CORE-07]`
+- [ ] **`M0-FE-05`** *(Full-Stack · 2.0d · dep: `M0-BE-02`)* — Implement typed `src/lib/ipc/` client, `events.ts`, and Svelte 5 Runes stores (`settings`, `jobs`). `[FR-CORE-07]`
+
+### M0 Exit Criteria
+- [ ] CI passes cleanly on PRs (`pnpm lint`, `pnpm check`, `pnpm check:i18n`, `cargo clippy`, `cargo test`).
+- [ ] Theme (`Light`/`Dark`/`System`) and language (`id`/`en`) switch instantaneously and persist across restarts.
+- [ ] Mock background job runs end-to-end with live progress and instant cancellation.
+
+---
+
+## Sprint 1 / M1 — Core Image Tools: Compress & Convert (Weeks 3–4)
+
+**Goal**: High-efficiency Rust image compression (`mozjpeg`, `oxipng`, `webp`, `ravif`) and 8×8 format conversion with full batch & folder support.
+
+### Backend (Rust)
+> **Context**: [features/compress.md](./features/compress.md) · [features/convert.md](./features/convert.md) · [backend/image-pipeline.md](./backend/image-pipeline.md) · [backend/ipc-commands-and-events.md](./backend/ipc-commands-and-events.md)
+- [ ] **`M1-BE-01`** *(Rust/AI · 3.0d · dep: `M0-BE-04`)* — Implement `services/compress.rs` (`mozjpeg`, `oxipng`, `webp`, `ravif`, quality slider, lossless toggle, EXIF strip, max-dimension resize). `[FR-CMP-01..03]`
+- [ ] **`M1-BE-02`** *(Rust/AI · 2.5d · dep: `M0-BE-04`)* — Implement `services/convert.rs` (8-format matrix, CMYK/16-bit sRGB normalization, transparency fill color, multi-resolution `.ico`). `[FR-CNV-01..02]`
+- [ ] **`M1-BE-03`** *(Full-Stack · 2.0d · dep: `M0-BE-02, M1-BE-01`)* — Add recursive folder traversal, subfolder mirroring, and target-KB binary search (`P1`) to batch worker. `[FR-CMP-05..06, FR-CNV-03]`
+
+### Frontend (Svelte)
+> **Context**: [features/compress.md](./features/compress.md) · [features/convert.md](./features/convert.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
+- [ ] **`M1-FE-01`** *(Frontend · 3.0d · dep: `M0-FE-04, M1-BE-01`)* — Build `/compress` page + `BatchThumbnailGrid` / `BatchQueueList` with live byte & `%` savings readout. `[FR-CMP-01..05]`
+- [ ] **`M1-FE-02`** *(Frontend · 2.5d · dep: `M0-FE-04, M1-BE-02`)* — Build `/convert` page with per-format controls (`.ico` size checkboxes, JPEG fill color, keep folder tree). `[FR-CNV-01..03]`
+
+### QA & Verification
+> **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [backend/image-pipeline.md](./backend/image-pipeline.md)
+- [ ] **`M1-QA-01`** *(Rust/QA · 2.0d · dep: `M1-BE-02`)* — Create `src-tauri/tests/fixtures/` golden images and automated 8×8 format round-trip integration suite. `[FR-CORE-01, FR-CNV-01]`
+- [ ] **`M1-QA-02`** *(QA · 1.5d · dep: `M1-FE-01, M1-FE-02`)* — Verify 50-image batch compress/convert, mid-batch cancel, folder mirroring, and EXIF GPS stripping. `[FR-CMP-03, FR-CORE-07]`
+
+### M1 Exit Criteria
+- [ ] Automated round-trip tests pass for all 8 input/output formats without color inversion.
+- [ ] 50-image batch compress/convert completes reliably with accurate byte savings and instant cancel.
+
+---
+
+## Sprint 2 / M2 — Local AI Runtime, Model Manager & Remove BG (Weeks 5–6)
+
+**Goal**: Embedded ONNX Runtime (`ort`) with DirectML → CPU fallback, SHA-256 Model Manager in `/settings`, and single/batch Remove Background.
+
+### Backend & AI
+> **Context**: [features/settings.md](./features/settings.md) · [features/remove-bg.md](./features/remove-bg.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md) · [model/catalog-and-licensing.md](./model/catalog-and-licensing.md) · [model/inference-pipelines.md](./model/inference-pipelines.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)
+- [ ] **`M2-BE-01`** *(Full-Stack · 3.0d · dep: `M0-BE-03`)* — Build `services/model_manager.rs` (`manifest.json` registry, resumable `reqwest` streaming download, SHA-256 verification, delete, disk space guard). `[FR-SET-01, FR-SET-03]`
+- [ ] **`M2-BE-02`** *(Full-Stack · 1.5d · dep: `M2-BE-01`)* — Implement `get_hardware_info`, custom model storage folder migration, and local `.onnx`/`.gguf` import (`P1`). `[FR-SET-02, FR-SET-03]`
+- [ ] **`M2-AI-01`** *(Rust/AI · 3.0d · dep: `M0-BE-02`)* — Integrate `ort` in `services/ort_runtime.rs` with DirectML → CPU fallback, session cache, and idle memory unloading. `[FR-RB-06, FR-SET-03]`
+- [ ] **`M2-AI-02`** *(Rust/AI · 2.5d · dep: `M2-AI-01`)* — Implement `BiRefNet-lite` (MIT) & `IS-Net` (Apache-2.0) segmentation + transparent, solid-color, and custom-image compositing. `[FR-RB-01..03]`
+- [ ] **`M2-AI-03`** *(Rust/AI · 1.5d · dep: `M2-AI-02`)* — Implement edge feather/decontamination (`P1`) and publish verified SHA-256 manifest entries for Remove BG models. `[FR-RB-04]`
+- [ ] **`M2-BE-03`** *(Rust/AI · 1.0d · dep: `M2-AI-02`)* — Wire single & batch Remove BG job handlers in `commands/ai_ops.rs`. `[FR-RB-03]`
+
+### Frontend (Svelte)
+> **Context**: [features/settings.md](./features/settings.md) · [features/remove-bg.md](./features/remove-bg.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [frontend/state-and-ipc.md](./frontend/state-and-ipc.md)
+- [ ] **`M2-FE-01`** *(Frontend · 3.0d · dep: `M2-BE-01`)* — Build `/settings` 3-tab UI (`General`, `Model` with `Eco/Balanced/Ultra High` + `ModelCard` manager + EP toggle, `About`) and `models.svelte.ts`. `[FR-SET-01, FR-SET-03]`
+- [ ] **`M2-FE-02`** *(Frontend · 2.5d · dep: `M2-FE-01, M2-BE-03`)* — Build `/remove-bg` page (`ModelRequiredBanner`, checkerboard Before/After, background mode picker, batch queue). `[FR-RB-01..03]`
+
+### QA & Verification
+> **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)
+- [ ] **`M2-QA-01`** *(QA · 1.5d · dep: `M2-FE-02`)* — Benchmark 1024px Remove BG (`< 3.0s` CPU), test SHA-256 mismatch rejection, and verify 20-image batch offline. `[FR-RB-06, FR-SET-01]`
+
+### M2 Exit Criteria
+- [ ] Model downloads resume, verify SHA-256, and reject tampered files cleanly.
+- [ ] 1024px Remove BG finishes in `< 3.0s` on reference CPU; 20-image batch completes offline.
+
+---
+
+## Sprint 3 / M3 — Upscale & Erase Object (Weeks 7–9)
+
+**Goal**: Seam-free tiled Real-ESRGAN super-resolution (`/enhance`) and interactive Konva mask inpainting (`/remove-object`).
+
+### UI/UX
+> **Context**: [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md)
+- [ ] **`M3-UX-01`** *(UI/UX · 1.5d · dep: `M0-UX-01`)* — Finalize `MaskEditor` brush/eraser toolbar, cursor ring, and high-res Upscale size-guard modal. `[FR-ER-01, FR-UP-04]`
+
+### Backend & AI
+> **Context**: [features/upscale.md](./features/upscale.md) · [features/erase-object.md](./features/erase-object.md) · [model/inference-pipelines.md](./model/inference-pipelines.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)
+- [ ] **`M3-AI-01`** *(Rust/AI · 3.5d · dep: `M2-AI-01`)* — Implement tiled Real-ESRGAN (`realesr-general-x4v3`, `RealESRGAN_x4plus`, `x4plus_anime` `P1`) with overlap blending. `[FR-UP-01..03]`
+- [ ] **`M3-AI-02`** *(Rust/AI · 1.5d · dep: `M3-AI-01`)* — Add 2x Lanczos3 downsample, alpha-channel upscaling, per-tile progress (`Tile X/Y`), and tile cancellation. `[FR-UP-03, FR-UP-04]`
+- [ ] **`M3-AI-03`** *(Rust/AI · 3.5d · dep: `M2-AI-01`)* — Implement `MI-GAN` (MIT) & `LaMa` (Apache-2.0) ONNX inpainting with crop-context and feathered mask compositing. `[FR-ER-02]`
+- [ ] **`M3-BE-01`** *(Rust/AI · 1.5d · dep: `M3-AI-02, M3-AI-03`)* — Wire `/enhance` & `/remove-object` commands and source-resolution binary mask ingestion. `[FR-UP-04, FR-ER-02]`
+
+### Frontend (Svelte)
+> **Context**: [features/upscale.md](./features/upscale.md) · [features/erase-object.md](./features/erase-object.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
+- [ ] **`M3-FE-01`** *(Frontend · 2.0d · dep: `M3-BE-01`)* — Build `/enhance` page (`2x`/`4x` toggle, model picker, resolution badges, tile progress, size guard, zoom Before/After). `[FR-UP-01..04]`
+- [ ] **`M3-FE-02`** *(Frontend · 4.5d · dep: `M3-UX-01, M3-BE-01`)* — Build `MaskEditor` (`konva`/`svelte-konva`: brush/eraser, `[`/`]`, zoom/pan, `Ctrl+Z/Y`, DPI-normalized 1:1 mask export, multi-pass) & `/remove-object`. `[FR-ER-01, FR-ER-03]`
+
+### QA & Verification
+> **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [testing/qa-checklist.md](./testing/qa-checklist.md)
+- [ ] **`M3-QA-01`** *(QA · 2.0d · dep: `M3-FE-01, M3-FE-02`)* — Verify zero tile seams on 2x/4x upscales, 1:1 mask alignment at 125%/150% DPI, multi-pass undo/redo, and speed KPIs. `[FR-UP-03, FR-ER-01]`
+
+### M3 Exit Criteria
+- [ ] Zero visible tile seams on 2x/4x upscales; memory stays bounded on 8 GB laptops.
+- [ ] Mask coordinates align 1:1 at high DPI and multi-pass erase + undo/redo runs 100% offline.
+
+---
+
+## Sprint 4 / M4 — YouTube Thumbnail Generator (Weeks 9–11 · Parallel with M3)
+
+**Goal**: Local video fetch & frame extraction (`yt-dlp` + LGPL `ffmpeg`), `YuNet` + embedded `llama.cpp` VLM frame ranking & bilingual headlines, and Konva `1280×720` (`< 2 MB`) thumbnail composer.
+
+### UI/UX
+> **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/screen-specs.md](./ui/screen-specs.md)
+- [ ] **`M4-UX-01`** *(UI/UX · 2.0d · dep: `M0-UX-01`)* — Finalize `/thumbnail` stepper flow, ToS creator-use disclaimer, result grid, and `1280×720` composer templates. `[FR-YT-06, FR-YT-08]`
+
+### Backend & AI
+> **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md) · [model/catalog-and-licensing.md](./model/catalog-and-licensing.md) · [model/inference-pipelines.md](./model/inference-pipelines.md)
+- [ ] **`M4-BE-01`** *(Full-Stack · 3.0d · dep: `M0-BE-02`)* — Bundle/configure `yt-dlp` & LGPL `ffmpeg` sidecars (`tauri-plugin-shell`), URL validator, `yt_fetch_metadata`, and official thumbnail quick-download. `[FR-YT-01, FR-YT-08]`
+- [ ] **`M4-BE-02`** *(Rust/AI · 2.5d · dep: `M4-BE-01`)* — Implement `<= 720p` temp stream fetch, `ffmpeg` scene/interval frame extraction, UUID temp auto-cleanup, and `update_ytdlp`. `[FR-YT-02, FR-YT-08]`
+- [ ] **`M4-AI-01`** *(Rust/AI · 2.5d · dep: `M2-AI-01, M4-BE-02`)* — Implement local heuristic scoring (Laplacian sharpness, exposure/contrast, `YuNet` ONNX face detection). `[FR-YT-03]`
+- [ ] **`M4-AI-02`** *(Rust/AI · 4.0d · dep: `M4-AI-01, M2-BE-01`)* — Integrate embedded `llama.cpp` (`services/vlm_runtime.rs`) for `SmolVLM-500M` / `Moondream2` / optional `Qwen2.5-VL-3B` frame ranking & `id`/`en` headline suggestions. `[FR-YT-04]`
+- [ ] **`M4-AI-03`** *(Rust/AI · 1.5d · dep: `M4-AI-02`)* — Implement heuristic-only fallback (when VLM is absent) and optional `whisper.cpp` audio context (`P1`). `[FR-YT-04, FR-YT-05]`
+
+### Frontend (Svelte)
+> **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
+- [ ] **`M4-FE-01`** *(Frontend · 2.5d · dep: `M4-UX-01, M4-BE-01`)* — Build `/thumbnail` URL input, disclaimer, official thumbnail cards, and ranked candidate frame selector. `[FR-YT-01, FR-YT-03]`
+- [ ] **`M4-FE-02`** *(Frontend · 4.0d · dep: `M4-FE-01, M2-AI-02`)* — Build `ThumbnailComposer` (`konva` `1280×720` layouts, styled headlines, 1-click subject cutout via `/remove-bg`, `< 2 MB` export). `[FR-YT-06]`
+
+### QA & Verification
+> **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [testing/testing-strategy.md](./testing/testing-strategy.md)
+- [ ] **`M4-QA-01`** *(QA · 2.0d · dep: `M4-FE-02, M4-AI-03`)* — End-to-end test live YouTube URL (with VLM AND VLM-absent fallback), offline error handling, `< 2 MB` export cap, and zero leftover temp videos. `[FR-YT-04..08]`
+
+### M4 Exit Criteria
+- [ ] End-to-end thumbnail creation works both with local VLM installed and with heuristic-only fallback.
+- [ ] Exported thumbnail is strictly `1280×720` and `< 2 MB`, and temp video files are deleted automatically.
+
+---
+
+## Sprint 5 / M5 — Hardening, Packaging & v1.0 Release (Weeks 12–13)
+
+**Goal**: Cross-hardware stability, 100% `id`/`en` & WCAG AA audit, signed Windows installer (`< 40 MB`), beta test sign-off, and `v1.0.0` tag.
+
+### Backend, Frontend & UX Polish
+> **Context**: [model/hardware-and-budgets.md](./model/hardware-and-budgets.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md) · [frontend/i18n-and-theming.md](./frontend/i18n-and-theming.md)
+- [ ] **`M5-BE-01`** *(Rust/AI · 2.5d · dep: `M3-QA-01, M4-QA-01`)* — Memory/VRAM profiling, idle session unload tuning, DirectML fallback hardening, and Recent History (`P1`). `[FR-CORE-08, FR-SET-03]`
+- [ ] **`M5-FE-01`** *(Frontend · 2.5d · dep: `M3-FE-02, M4-FE-02`)* — 100% `id`/`en` i18n completion (`check:i18n` & `lint:i18n`), WCAG AA contrast/keyboard audit, and About/Third-Party Licenses view. `[FR-SET-05, FR-SET-06]`
+- [ ] **`M5-UX-01`** *(UI/UX · 2.0d · dep: `M5-FE-01`)* — Polish Indonesian & English microcopy, error messages, and onboarding tooltips across all screens. `[FR-SET-05]`
+
+### DevOps & QA Sign-Off
+> **Context**: [testing/cicd-pipeline.md](./testing/cicd-pipeline.md) · [testing/qa-checklist.md](./testing/qa-checklist.md) · [testing/testing-strategy.md](./testing/testing-strategy.md) · [product-overview.md](./product-overview.md)
+- [ ] **`M5-DEVOPS-01`** *(Full-Stack · 2.5d · dep: `M5-BE-01`)* — Configure `.github/workflows/build.yml` & `release.yml`, Windows Authenticode signing, `< 40 MB` size gate, and optional updater (`P1`). `[FR-SET-07]`
+- [ ] **`M5-QA-01`** *(QA · 3.0d · dep: `M5-DEVOPS-01`)* — Execute full Windows 10/11 × Intel/AMD/NVIDIA × DPI × offline manual QA matrix. `[All P0]`
+- [ ] **`M5-QA-02`** *(QA · 1.5d · dep: `M5-DEVOPS-01`)* — Run WebdriverIO + `tauri-driver` E2E regression suite on release candidate installer. `[All P0]`
+- [ ] **`M5-QA-03`** *(PM/QA · 3.0d · dep: `M5-QA-01`)* — Run beta test with 10–15 target users (Indonesian creators & sellers) and triage P0 defects. `[KPI Targets]`
+- [ ] **`M5-QA-04`** *(Whole Team · 1.0d · dep: `M5-QA-02, M5-QA-03`)* — Complete [v1.0 Release Checklist](./testing/qa-checklist.md), promote `[Unreleased]` in [CHANGELOG.md](../../CHANGELOG.md) to `v1.0.0`, and publish release. `[All P0]`
+
+### M5 Exit Criteria
+- [ ] All P0 acceptance criteria pass; CI and i18n checks are green.
+- [ ] Signed Windows NSIS/MSI base installer is `< 40 MB` and achieves `>= 99%` crash-free sessions in beta.
+
+---
+
+## P0 / P1 Schedule Cut Lines
+
+If `M3` or `M4` slips in Weeks 9–11, defer **P1** items cleanly to `v1.1` without delaying `v1.0`:
+- **Deferrable (`P1`)**: `FR-CORE-02` (HEIC), `FR-CORE-08` (Recent History), `FR-RB-04` (Edge Refine), `FR-RB-05` (Manual Remove-BG Brush), `FR-CMP-06` (Target File Size Mode), `FR-UP-02` (`x4plus_anime`), `FR-YT-05` (`whisper.cpp`), `FR-SET-02` (Local Model Import), `FR-SET-07` (App Auto-Updater).
+- **Non-Negotiable (`P0`)**: All 6 tool routes working locally, SHA-256 Model Manager, `id`/`en` parity, Light/Dark/System themes, `< 40 MB` signed Windows installer.
+
+---
+
+## Post-v1.0 Roadmap
+
+- [ ] **v1.1 — Cross-Platform & Deferred P1 Polish**: macOS (Apple Silicon CoreML EP + Universal binary), Linux (AppImage / `.deb` + CPU/Vulkan/CUDA), and deferred P1 features.
+- [ ] **v1.2 — Power Features**: Click-to-select object masking (`MobileSAM` / `SAM-lite`, `FR-ER-04`), HEIC/HEIF input (`FR-CORE-02`), SVG rasterization via `resvg` (`FR-CORE-03`), `whisper.cpp` transcript context (`FR-YT-05`), `tauri-plugin-updater`, Target File Size mode.
+- [ ] **v2.0 — Local Generative AI**: Local prompt-based text-to-image generation & AI-guided editing (quantized SD-Turbo / SDXL-Lightning or FLUX-schnell-class models for 8–16 GB systems) and additional UI languages.
+
+[← Back to index](./README.md)
