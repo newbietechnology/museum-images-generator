@@ -6,7 +6,7 @@
 | **Scope** | Tailwind CSS v4 light/dark tokens, font-size scale (`FR-SET-04`), typography, tool card palette, feedback surfaces, and canvas backdrop rules |
 | **Source of Truth** | [src/app.css](../../../src/app.css) · [tool-catalog.ts](../../../src/lib/components/home/tool-catalog.ts) |
 
-**Related docs**: [Navigation & Layouts](./navigation-and-layouts.md) · [Interactions, A11y & Copy](./interactions-a11y-i18n.md) · [Frontend i18n & Theming](../frontend/i18n-and-theming.md)
+**Related docs**: [Navigation & Layouts](./navigation-and-layouts.md) · [Interactions, A11y & Copy](./interactions-a11y-i18n.md) · [Paper MCP Workflow](./paper-mcp-workflow.md) · [Frontend i18n & Theming](../frontend/i18n-and-theming.md)
 
 ---
 
@@ -105,5 +105,13 @@ Image preview containers, `BeforeAfterSlider`, and Konva stages (`MaskEditor`, `
   - `--workspace-sidebar-w: 21rem` (`336px`)
   - `--workspace-toolbar-h: 2.75rem` (`44px`)
   - `--workspace-strip-h: 5.5rem` (`88px`)
+
+---
+
+## 7. Paper (`paper.design`) Token Synchronization
+
+- **Authoritative Runtime Source**: [src/app.css](../../../src/app.css) (`:root`, `.dark`, `@theme inline`, `html[data-font-size]`) is the single source of truth for shipped CSS tokens.
+- **Sync to Paper (`M0-UX-04`)**: Mirror the Tailwind v4 token set into the `Musseum Image Generator` Paper file using Paper MCP `create_tokens` / `set_tokens` under standard Tailwind v4 namespaces (`--color-*`, `--spacing-*`, `--radius-*`, `--font-*`) so Paper artboards and code share identical token names.
+- **Drift Detection & Typography Normalization**: Check `contentHash.tokens` and `get_tokens({ format: "tailwind" })` before exporting styles from Paper, and normalize legacy prototype fonts (`Open Sans`, `Poppins`, `Roboto`, etc.) to `Inter Variable` (`--font-sans`). Full workflow: [Paper MCP Workflow](./paper-mcp-workflow.md).
 
 [← Back to PRD Index](../README.md)

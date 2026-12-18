@@ -42,7 +42,8 @@
 | **YouTube Thumbnail (`/thumbnail`)** | [features/youtube-thumbnail.md](./features/youtube-thumbnail.md), [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md), [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md), [model/inference-pipelines.md](./model/inference-pipelines.md) |
 | **Settings & Model Manager (`/settings`)** | [features/settings.md](./features/settings.md), [frontend/i18n-and-theming.md](./frontend/i18n-and-theming.md), [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md), [model/catalog-and-licensing.md](./model/catalog-and-licensing.md) |
 | **Tauri IPC / Rust–TS Contracts** | [backend/ipc-commands-and-events.md](./backend/ipc-commands-and-events.md), [backend/job-queue-and-errors.md](./backend/job-queue-and-errors.md), [frontend/state-and-ipc.md](./frontend/state-and-ipc.md) |
-| **UI Styling, Shortcuts, A11y, i18n Copy** | [ui/design-system.md](./ui/design-system.md), [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md), [frontend/i18n-and-theming.md](./frontend/i18n-and-theming.md) |
+| **UI Styling, Shortcuts, A11y, i18n Copy** | [ui/design-system.md](./ui/design-system.md), [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md), [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md), [frontend/i18n-and-theming.md](./frontend/i18n-and-theming.md) |
+| **Paper (`paper.design`) MCP & Design-to-Code Sync** | [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md), [ui/design-system.md](./ui/design-system.md), [ui/screen-specs.md](./ui/screen-specs.md), [frontend/components-inventory.md](./frontend/components-inventory.md) |
 | **Security, Capabilities, Cargo Cleanup** | [backend/architecture-and-modules.md](./backend/architecture-and-modules.md), [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md) |
 | **Unit, Integration, E2E & Benchmarks** | [testing/testing-strategy.md](./testing/testing-strategy.md) |
 | **Manual QA Matrix & Release Sign-Off** | [testing/qa-checklist.md](./testing/qa-checklist.md), [ROADMAP.md](./ROADMAP.md) |
@@ -59,10 +60,10 @@
 | [ROADMAP.md](./ROADMAP.md) | Tracker | Team roles, 13-week timeline (`M0`–`M5`), 73 actionable `- [ ]` tasks, P0/P1 cut lines, post-v1.0 roadmap. |
 | [risks-dependencies.md](./risks-dependencies.md) | Core Spec | Risk register & mitigations, third-party licenses, open questions, glossary. |
 
-### Context-Scoped Subfolders (`28` Atomic Specs)
+### Context-Scoped Subfolders (`29` Atomic Specs)
 
 - **`features/` (8 files)** — [core-workspace.md](./features/core-workspace.md) · [remove-bg.md](./features/remove-bg.md) · [compress.md](./features/compress.md) · [convert.md](./features/convert.md) · [upscale.md](./features/upscale.md) · [erase-object.md](./features/erase-object.md) · [youtube-thumbnail.md](./features/youtube-thumbnail.md) · [settings.md](./features/settings.md)
-- **`ui/` (5 files)** — [navigation-and-layouts.md](./ui/navigation-and-layouts.md) · [screen-specs.md](./ui/screen-specs.md) · [design-system.md](./ui/design-system.md) · [canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md)
+- **`ui/` (6 files)** — [navigation-and-layouts.md](./ui/navigation-and-layouts.md) · [screen-specs.md](./ui/screen-specs.md) · [design-system.md](./ui/design-system.md) · [canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md) · [paper-mcp-workflow.md](./ui/paper-mcp-workflow.md)
 - **`frontend/` (4 files)** — [architecture-and-folders.md](./frontend/architecture-and-folders.md) · [components-inventory.md](./frontend/components-inventory.md) · [state-and-ipc.md](./frontend/state-and-ipc.md) · [i18n-and-theming.md](./frontend/i18n-and-theming.md)
 - **`backend/` (5 files)** — [architecture-and-modules.md](./backend/architecture-and-modules.md) · [ipc-commands-and-events.md](./backend/ipc-commands-and-events.md) · [job-queue-and-errors.md](./backend/job-queue-and-errors.md) · [image-pipeline.md](./backend/image-pipeline.md) · [sidecars-storage-security.md](./backend/sidecars-storage-security.md)
 - **`model/` (3 files)** — [catalog-and-licensing.md](./model/catalog-and-licensing.md) · [inference-pipelines.md](./model/inference-pipelines.md) · [hardware-and-budgets.md](./model/hardware-and-budgets.md)

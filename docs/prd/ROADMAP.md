@@ -66,10 +66,11 @@ flowchart LR
 - [x] **`M0-QA-01`** *(Full-Stack/QA · 1.5d · dep: `M0-DEVOPS-01`)* — Add Vitest + `@testing-library/svelte` harness and baseline Rust unit tests. `[FR-CORE-07]`
 
 ### UI/UX
-> **Context**: [ui/design-system.md](./ui/design-system.md) · [ui/navigation-and-layouts.md](./ui/navigation-and-layouts.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md)
+> **Context**: [ui/design-system.md](./ui/design-system.md) · [ui/navigation-and-layouts.md](./ui/navigation-and-layouts.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md)
 - [x] **`M0-UX-01`** *(UI/UX · 2.0d)* — Finalize Tailwind 4 light/dark tokens, font-size scale, and shared workspace layout specs. `[FR-SET-04]`
 - [ ] **`M0-UX-02`** *(UI/UX · 1.5d)* — Define `id` & `en` copy glossary and Paraglide message key naming guide. `[FR-SET-05]`
 - [ ] **`M0-UX-03`** *(UI/UX · 1.5d · dep: `M0-UX-01`)* — Finalize standard Empty, Loading, Model-Required, Error, Result, and Maintenance states. `[FR-CORE-04]`
+- [ ] **`M0-UX-04`** *(UI/UX · 1.0d · dep: `M0-UX-01`)* — Sync `src/app.css` Tailwind v4 design tokens into Paper via Paper MCP (`create_tokens`) and establish `set_component_link` conventions so every new page/shared component links to its Paper artboard/component. `[FR-SET-04]`
 
 ### Backend (Rust)
 > **Context**: [features/core-workspace.md](./features/core-workspace.md) · [backend/architecture-and-modules.md](./backend/architecture-and-modules.md) · [backend/job-queue-and-errors.md](./backend/job-queue-and-errors.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md)
@@ -81,7 +82,7 @@ flowchart LR
 - [ ] **`M0-BE-06`** *(Full-Stack · 1.0d · dep: `M0-BE-03`)* — Wire Explorer reveal (`tauri-plugin-opener`) and `clear_cache` command. `[FR-CORE-06, FR-SET-06]`
 
 ### Frontend (Svelte)
-> **Context**: [features/core-workspace.md](./features/core-workspace.md) · [frontend/architecture-and-folders.md](./frontend/architecture-and-folders.md) · [frontend/components-inventory.md](./frontend/components-inventory.md) · [frontend/state-and-ipc.md](./frontend/state-and-ipc.md) · [frontend/i18n-and-theming.md](./frontend/i18n-and-theming.md)
+> **Context**: [features/core-workspace.md](./features/core-workspace.md) · [frontend/architecture-and-folders.md](./frontend/architecture-and-folders.md) · [frontend/components-inventory.md](./frontend/components-inventory.md) · [frontend/state-and-ipc.md](./frontend/state-and-ipc.md) · [frontend/i18n-and-theming.md](./frontend/i18n-and-theming.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md)
 - [ ] **`M0-FE-01`** *(Frontend · 1.0d · dep: `M0-UX-02`)* — Switch `project.inlang/settings.json` locales from `["en", "es"]` to `["en", "id"]`; add `common`, `tools`, `errors` JSON namespaces. `[FR-SET-05]`
 - [ ] **`M0-FE-02`** *(Frontend · 1.5d · dep: `M0-FE-01`)* — Build `ThemeSwitcher` (`Light`/`Dark`/`System`), `LanguageSwitcher` (`id`/`en`), and `FontSize` scale sync. `[FR-SET-04, FR-SET-05]`
 - [ ] **`M0-FE-03`** *(Frontend · 2.5d · dep: `M0-UX-01`)* — Build shared `workspace/` components (`ToolUploadStep`, `ToolProcessLayout`, `Dropzone`, `OptionsSidebar`, `ToolResultStep`) and `/maintenance`. `[FR-CORE-04, FR-CORE-06]`
@@ -106,7 +107,7 @@ flowchart LR
 - [ ] **`M1-BE-03`** *(Full-Stack · 2.0d · dep: `M0-BE-02, M1-BE-01`)* — Add recursive folder traversal, subfolder mirroring, and target-KB binary search (`P1`) to batch worker. `[FR-CMP-05..06, FR-CNV-03]`
 
 ### Frontend (Svelte)
-> **Context**: [features/compress.md](./features/compress.md) · [features/convert.md](./features/convert.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
+> **Context**: [features/compress.md](./features/compress.md) · [features/convert.md](./features/convert.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
 - [ ] **`M1-FE-01`** *(Frontend · 3.0d · dep: `M0-FE-04, M1-BE-01`)* — Build `/compress` page + `BatchThumbnailGrid` / `BatchQueueList` with live byte & `%` savings readout. `[FR-CMP-01..05]`
 - [ ] **`M1-FE-02`** *(Frontend · 2.5d · dep: `M0-FE-04, M1-BE-02`)* — Build `/convert` page with per-format controls (`.ico` size checkboxes, JPEG fill color, keep folder tree). `[FR-CNV-01..03]`
 
@@ -135,7 +136,7 @@ flowchart LR
 - [ ] **`M2-BE-03`** *(Rust/AI · 1.0d · dep: `M2-AI-02`)* — Wire single & batch Remove BG job handlers in `commands/ai_ops.rs`. `[FR-RB-03]`
 
 ### Frontend (Svelte)
-> **Context**: [features/settings.md](./features/settings.md) · [features/remove-bg.md](./features/remove-bg.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [frontend/state-and-ipc.md](./frontend/state-and-ipc.md)
+> **Context**: [features/settings.md](./features/settings.md) · [features/remove-bg.md](./features/remove-bg.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/state-and-ipc.md](./frontend/state-and-ipc.md)
 - [ ] **`M2-FE-01`** *(Frontend · 3.0d · dep: `M2-BE-01`)* — Build `/settings` 3-tab UI (`General`, `Model` with `Eco/Balanced/Ultra High` + `ModelCard` manager + EP toggle, `About`) and `models.svelte.ts`. `[FR-SET-01, FR-SET-03]`
 - [ ] **`M2-FE-02`** *(Frontend · 2.5d · dep: `M2-FE-01, M2-BE-03`)* — Build `/remove-bg` page (`ModelRequiredBanner`, checkerboard Before/After, background mode picker, batch queue). `[FR-RB-01..03]`
 
@@ -154,7 +155,7 @@ flowchart LR
 **Goal**: Seam-free tiled Real-ESRGAN super-resolution (`/enhance`) and interactive Konva mask inpainting (`/remove-object`).
 
 ### UI/UX
-> **Context**: [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md)
+> **Context**: [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md)
 - [ ] **`M3-UX-01`** *(UI/UX · 1.5d · dep: `M0-UX-01`)* — Finalize `MaskEditor` brush/eraser toolbar, cursor ring, and high-res Upscale size-guard modal. `[FR-ER-01, FR-UP-04]`
 
 ### Backend & AI
@@ -165,7 +166,7 @@ flowchart LR
 - [ ] **`M3-BE-01`** *(Rust/AI · 1.5d · dep: `M3-AI-02, M3-AI-03`)* — Wire `/enhance` & `/remove-object` commands and source-resolution binary mask ingestion. `[FR-UP-04, FR-ER-02]`
 
 ### Frontend (Svelte)
-> **Context**: [features/upscale.md](./features/upscale.md) · [features/erase-object.md](./features/erase-object.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
+> **Context**: [features/upscale.md](./features/upscale.md) · [features/erase-object.md](./features/erase-object.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
 - [ ] **`M3-FE-01`** *(Frontend · 2.0d · dep: `M3-BE-01`)* — Build `/enhance` page (`2x`/`4x` toggle, model picker, resolution badges, tile progress, size guard, zoom Before/After). `[FR-UP-01..04]`
 - [ ] **`M3-FE-02`** *(Frontend · 4.5d · dep: `M3-UX-01, M3-BE-01`)* — Build `MaskEditor` (`konva`/`svelte-konva`: brush/eraser, `[`/`]`, zoom/pan, `Ctrl+Z/Y`, DPI-normalized 1:1 mask export, multi-pass) & `/remove-object`. `[FR-ER-01, FR-ER-03]`
 
@@ -184,7 +185,7 @@ flowchart LR
 **Goal**: Local video fetch & frame extraction (`yt-dlp` + LGPL `ffmpeg`), `YuNet` + embedded `llama.cpp` VLM frame ranking & bilingual headlines, and Konva `1280×720` (`< 2 MB`) thumbnail composer.
 
 ### UI/UX
-> **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/screen-specs.md](./ui/screen-specs.md)
+> **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md)
 - [ ] **`M4-UX-01`** *(UI/UX · 2.0d · dep: `M0-UX-01`)* — Finalize `/thumbnail` stepper flow, ToS creator-use disclaimer, result grid, and `1280×720` composer templates. `[FR-YT-06, FR-YT-08]`
 
 ### Backend & AI
@@ -196,7 +197,7 @@ flowchart LR
 - [ ] **`M4-AI-03`** *(Rust/AI · 1.5d · dep: `M4-AI-02`)* — Implement heuristic-only fallback (when VLM is absent) and optional `whisper.cpp` audio context (`P1`). `[FR-YT-04, FR-YT-05]`
 
 ### Frontend (Svelte)
-> **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
+> **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
 - [ ] **`M4-FE-01`** *(Frontend · 2.5d · dep: `M4-UX-01, M4-BE-01`)* — Build `/thumbnail` URL input, disclaimer, official thumbnail cards, and ranked candidate frame selector. `[FR-YT-01, FR-YT-03]`
 - [ ] **`M4-FE-02`** *(Frontend · 4.0d · dep: `M4-FE-01, M2-AI-02`)* — Build `ThumbnailComposer` (`konva` `1280×720` layouts, styled headlines, 1-click subject cutout via `/remove-bg`, `< 2 MB` export). `[FR-YT-06]`
 

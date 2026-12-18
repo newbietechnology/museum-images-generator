@@ -17,6 +17,7 @@ Apply these rules whenever adding dependencies, editing `tauri.conf.json` / `cap
 - **ALWAYS** catch DirectML initialization or runtime GPU errors in `ort_runtime.rs`, log a warning, and fall back gracefully to the CPU Execution Provider.
 - **NEVER** add cloud AI SDKs, cloud API keys, or external/HTTP inference connectors (including `localhost` OpenAI-compatible servers such as LM Studio).
 - **NEVER** use or re-add `keyring` in `src-tauri/Cargo.toml` (remove the legacy `keyring` entry during `M0-BE-01`).
+- **NEVER** bundle or call dev-time MCP servers (such as `paper` for `paper.design` UI specs) inside the shipped Tauri desktop runtime — MCP integrations remain strictly dev/design-time IDE tooling.
 
 ---
 

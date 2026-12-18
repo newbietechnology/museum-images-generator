@@ -5,7 +5,7 @@
 | **Domain** | `ui/` · [PRD Index](../README.md) |
 | **Scope** | Information architecture, 3-zone desktop geometry, 4-step shared workspace flow (`M0-FE-03`), responsive rules, and standard UI states |
 
-**Related docs**: [Screen Specs](./screen-specs.md) · [Design System](./design-system.md) · [Core Workspace Feature](../features/core-workspace.md) · [Frontend Components](../frontend/components-inventory.md)
+**Related docs**: [Screen Specs](./screen-specs.md) · [Design System](./design-system.md) · [Paper MCP Workflow](./paper-mcp-workflow.md) · [Core Workspace Feature](../features/core-workspace.md) · [Frontend Components](../frontend/components-inventory.md)
 
 ---
 
@@ -84,7 +84,7 @@ All six tool pages share a locked full-viewport desktop workspace (`h-screen ove
 
 ## 3. Shared 4-Step Workspace Flow (`M0-FE-03` Component Contract)
 
-Every tool route composes the same shared `src/lib/components/workspace/` shell through four deterministic steps (plus the standalone `/maintenance` route):
+Every tool route composes the same shared `src/lib/components/workspace/` shell through four deterministic steps (plus the standalone `/maintenance` route), aligning directly with the `Home` (Upload), `Process`, `Result`, `Loading`, and `Maintanance Page` frames in Paper (while `--workspace-sidebar-w: 21rem` supersedes the wider legacy `517px` prototype sidebar; see [Paper MCP Workflow](./paper-mcp-workflow.md)):
 
 | Step | Primary Workspace Component(s) | Center Viewport Behavior | `OptionsSidebar` Behavior |
 | :--- | :--- | :--- | :--- |
