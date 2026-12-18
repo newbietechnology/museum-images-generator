@@ -74,10 +74,15 @@ Follow this exact sequence whenever building or updating a page or component fro
 
 When designing new states/screens (`M0-UX-03`, `M3-UX-01`, `M4-UX-01`, Dark Mode frames) or syncing tokens (`M0-UX-04`) into Paper:
 
-1. **Sync Tokens First (`M0-UX-04`)**: Define shared tokens in Paper via `create_tokens` / `set_tokens` following Tailwind v4 namespaces (`--color-*`, `--spacing-*`, `--radius-*`, `--font-*`, `--text-*`) matching [src/app.css](../../../src/app.css). Reference tokens in Paper styles via `var(--color-*)`.
-2. **Verify Fonts**: Call `get_font_family_info` before the first typographic edit in a session; use `Inter` (`px` font sizes, `em` letter-spacing, `px` line-height).
+1. **Token Namespace & Light/Dark Parity (`M0-UX-04`)**:
+   - Mirror [src/app.css](../../../src/app.css) into Paper via `create_tokens` / `set_tokens` under Tailwind v4 namespaces (`--color-*`, `--spacing-*`, `--radius-*`, `--font-*`, `--font-weight-*`, `--text-*`, `--leading-*`, `--tracking-*`, `--breakpoint-*`, `--container-*`, `--opacity-*`).
+   - **Light (`:root` / `@theme inline`)** uses the canonical token names directly (e.g., `--color-background`, `--color-primary`, `--color-tool-lavender-bg`, `--spacing-workspace-sidebar`, `--radius-lg`).
+   - **Dark (`.dark`)** uses `--color-dark-*` companion tokens (e.g., `--color-dark-background`, `--color-dark-primary`, `--color-dark-tool-lavender-bg`) because Paper design tokens are single-mode. Components expose a `theme?: 'light' | 'dark'` preview prop mapping cleanly between the two sets.
+   - **Static Binding Rule**: Inside `write_jsx_component`, always write complete CSS variable literals (`"var(--color-primary)"`, `"var(--color-dark-primary)"`) — never dynamic template interpolation — so Paper binds each token statically.
+   - **Drift Check**: Before authoring or exporting, compare `contentHash.tokens` and `get_tokens({ format: "tailwind" })` against [src/app.css](../../../src/app.css). Update drifted values with `set_tokens` rather than creating duplicates.
+2. **Verify Fonts**: Call `get_font_family_info` before the first typographic edit in a session; `--font-sans` resolves to `"Inter"` in Paper (mapping to `'Inter Variable', sans-serif` via `@fontsource-variable/inter` in [src/app.css](../../../src/app.css)), using `px` font sizes, `em` letter-spacing, and `px` line-height.
 3. **Incremental Authoring**: Add one visual group per `write_jsx` call; prefer `duplicate_nodes` + `update_styles` / `set_text_content` over rewriting repeated blocks. Keep existing instance overrides unless explicitly changing them.
-4. **Mandatory Visual Checkpoints**: Call `get_screenshot` after meaningful sections to check spacing, typography, WCAG AA contrast, vertical lane alignment, and artboard fit (use `height: "fit-content"` via `update_styles` if clipped).
+4. **Mandatory Visual Checkpoints**: Call `get_screenshot` after meaningful sections to check spacing, typography, WCAG AA contrast, vertical lane alignment, and artboard fit (use `height: "fit-content"` via `update_styles` if clipped). For new components, verify defaults and Light/Dark variants on a temporary preview instance, then remove the temp instance.
 5. **Finalize Cleanly**: Always call `finish_working_on_nodes` when finished editing. Never include raw Paper node IDs in chat summaries or documentation.
 
 ---
@@ -86,14 +91,18 @@ When designing new states/screens (`M0-UX-03`, `M3-UX-01`, `M4-UX-01`, Dark Mode
 
 Every shared Svelte component extracted in Paper (`write_jsx_component` — read `get_guide({ topic: "components/creating" })` first) must be linked to its verified repository implementation using `set_component_link`:
 
-| Field | Project Convention | Example |
-| :--- | :--- | :--- |
-| `filePath` | Repo-relative path to the Svelte component or primitive barrel | `src/lib/components/workspace/ToolProcessLayout.svelte` |
-| `exportName` | `"default"` for `.svelte` components; named export for barrel modules | `"default"` or `"Button"` |
-| `importSource` | SvelteKit `$lib` alias path usable from any file | `$lib/components/workspace/ToolProcessLayout.svelte` |
-| `repoUrl` | SSH Git remote URL from `git remote get-url origin` | `git@github.com:newbietechnology/museum-images-generator.git` |
-| `commit` | Short 8-char commit hash (`git rev-parse --short=8 HEAD`); omit if uncommitted | `5659ac8` |
+| Field | Project Convention | Standalone `.svelte` Example | `shadcn-svelte` Barrel Example |
+| :--- | :--- | :--- | :--- |
+| `filePath` | Repo-relative path to the implementation file or barrel | `src/lib/components/home/ToolCard.svelte` | `src/lib/components/ui/button/index.ts` |
+| `exportName` | `"default"` for `.svelte` components; named export for barrels | `"default"` | `"Button"` |
+| `importSource` | SvelteKit `$lib` alias usable from any file in `src/` | `$lib/components/home/ToolCard.svelte` | `$lib/components/ui/button` |
+| `repoUrl` | SSH Git remote URL normalized from `git remote get-url origin` | `git@github.com:newbietechnology/museum-images-generator.git` | `git@github.com:newbietechnology/museum-images-generator.git` |
+| `commit` | Short 8-char hash (`git rev-parse --short=8 HEAD`); **omit** while file has uncommitted changes | `b70e1c8d` | `b70e1c8d` |
 
-> **Verification Gate**: Before calling `set_component_link`, inspect the target `.svelte` file and a live call site to confirm its `$props()` contract and styling support the Paper component's states and overrides.
+### Linking & Verification Checklist (For Every `UX` / `FE` Task)
+1. **Verify Code & Call Site First**: Read the target Svelte file (and its `index.ts` barrel if applicable) plus at least one live call site in `src/` to confirm `$props()`, variants, slots/snippets, and semantic Tailwind tokens reproduce the Paper component's states.
+2. **Author Token-Backed Paper Component**: Use synced `var(--color-*)` / `var(--color-dark-*)`, `var(--radius-*)`, and `var(--font-sans)` tokens; expose text labels via explicit props (or typed slots) so contrast stays WCAG AA across Light and Dark variants.
+3. **Link & Record**: Call `set_component_link` with the fields above, confirm via `get_jsx_component`, and update the component's status to `Linked` in [Components Inventory](../frontend/components-inventory.md) (never commit raw Paper component/node IDs).
+4. **Refresh on Breaking Changes**: When a linked Svelte component's path, export name, or prop contract changes in a later milestone, re-verify both sides, update the Paper component (`write_jsx_component` preserving `$id`s), and re-submit the full `set_component_link` payload with the new short commit hash.
 
 [← Back to PRD Index](../README.md)
