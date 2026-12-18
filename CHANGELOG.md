@@ -11,16 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial Tauri 2 (Rust) + SvelteKit / Svelte 5 + Tailwind CSS v4 desktop project scaffold with `shadcn-svelte`, `konva`, and Paraglide i18n.
 - Home catalog page (`/`) with hero section, category filter tabs, 6-tool card grid, pagination, navigation, and custom SVG illustrations.
 - GitHub Actions CI workflow (`.github/workflows/ci.yml`) and ESLint configuration for frontend and backend verification.
+- **[2026-12-17] `DOCS`** — Initial monolithic PRD covering v1.0 scope, offline local AI architecture, 13-week team milestones, and post-v1.0 roadmap.
 - Context-scoped modular PRD under `docs/prd/` with 28 atomic specification files organized across `features/`, `ui/`, `frontend/`, `backend/`, `model/`, and `testing/`.
 - AI Agent Context Routing table and directory index in `docs/prd/README.md` (`v0.5`) so agents load only task-specific specification files.
 - Actionable sprint/milestone task checklist in `docs/prd/ROADMAP.md` (`M0`–`M5`, 13-week plan) and synced Notion Sprint Task List (`57` tasks).
 - Project architecture plan and folder-by-folder guide in `docs/ARCHITECTURE.md`.
-- `M0-QA-01`: Added Vitest + `@testing-library/svelte` + `jsdom` frontend test harness (`vitest.config.ts` with `@lucide/svelte` direct-import plugin and typed Tauri IPC mocks in `src/test/`), baseline frontend unit/component tests (`tool-catalog.test.ts`, `HomeToolCatalog.test.ts`), and baseline Rust unit tests in `src-tauri/src/lib.rs`.
+- **[2026-12-18] [`M0-QA-01`](./docs/prd/ROADMAP.md)** — Added Vitest + `@testing-library/svelte` + `jsdom` frontend test harness (`vitest.config.ts` with `@lucide/svelte` direct-import plugin and typed Tauri IPC mocks in `src/test/`), baseline frontend unit/component tests (`tool-catalog.test.ts`, `HomeToolCatalog.test.ts`), and baseline Rust unit tests in `src-tauri/src/lib.rs`.
 - Context-scoped AI coding agent rulebook under `.agents/rules/` (`core-workflow.md`, `git.md`, `ui-frontend.md`, `backend.md`, `security-ai.md`, `testing.md`) with Antigravity activation triggers and mandatory Git Branch Guard.
 
 ### Changed
-- `M0-QA-01`: Wired `pnpm run test` into `.github/workflows/ci.yml` (`verify-frontend`), registered `vitest.config.ts` in `eslint.config.js`, and added `pnpm test` to `.agents/rules/testing.md`.
-- `M0-DEVOPS-01`: Updated `.github/workflows/ci.yml` to run on `windows-latest` with discrete frontend checks (`build`, `lint`, `lint:i18n`, `check`, `check:i18n`) and Rust quality gates (`cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`).
+- **[2026-12-18] [`M0-QA-01`](./docs/prd/ROADMAP.md)** — Wired `pnpm run test` into `.github/workflows/ci.yml` (`verify-frontend`), registered `vitest.config.ts` in `eslint.config.js`, and added `pnpm test` to `.agents/rules/testing.md`.
+- **[2026-12-18] [`M0-DEVOPS-01`](./docs/prd/ROADMAP.md)** — Updated `.github/workflows/ci.yml` to run on `windows-latest` with discrete frontend checks (`build`, `lint`, `lint:i18n`, `check`, `check:i18n`) and Rust quality gates (`cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`).
 - Split monolithic `docs/PRD.md` into modular context-scoped specifications under `docs/prd/` and updated `docs/PRD.md` to a direct index.
 - Renamed `docs/prd/08-milestones-tasks.md` → `docs/prd/ROADMAP.md`, `docs/prd/01-product-overview.md` → `docs/prd/product-overview.md`, and `docs/prd/09-risks-dependencies.md` → `docs/prd/risks-dependencies.md` for a clean, numberless structure.
 - Updated and verified all internal relative Markdown links across `docs/` and `.agents/` (zero broken paths).
