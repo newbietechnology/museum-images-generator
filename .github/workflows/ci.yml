@@ -58,6 +58,9 @@ jobs:
       - name: Check i18n Keys
         run: pnpm run check:i18n
 
+      - name: Run Frontend Unit Tests
+        run: pnpm run test
+
   verify-rust:
     name: Verify Rust Tauri Backend
     runs-on: windows-latest
