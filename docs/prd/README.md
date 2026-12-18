@@ -5,7 +5,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Module** | `README` (Master Index & AI Context Router) |
-| **Version** | 0.7 |
+| **Version** | 0.8 |
 | **Status** | Draft — Context-Scoped Modular PRD |
 | **Owner Role** | Product Lead / Engineering Lead |
 | **Last Updated** | 2026-12-18 |
@@ -28,6 +28,7 @@
 | 0.5 | 2026-12-18 | Architecture / Context Mgr | Removed remaining numeric prefixes (`product-overview.md`, `risks-dependencies.md`), split testing/QA/CI-CD into `testing/`, and updated all cross-links. |
 | 0.6 | 2026-12-18 | Engineering / DevOps | Completed `M0-DEVOPS-01` in `ROADMAP.md` (updated `.github/workflows/ci.yml` to `windows-latest` with discrete frontend checks and Rust `fmt`/`clippy`/`test` gates) and synced `CHANGELOG.md`. |
 | 0.7 | 2026-12-18 | Architecture / Context Mgr | Updated agent rulebook references from monolithic `project-rules.md` to context-scoped `.agents/rules/` files (`core-workflow.md`, `git.md`, `ui-frontend.md`, `backend.md`, `security-ai.md`, `testing.md`). |
+| 0.8 | 2026-12-18 | Architecture / Context Mgr | Enforced strict `ROADMAP.md` Task-ID branch naming (`<type>/<task-id-lowercase>`) with category prefix mapping and hard-stop mismatch checks in `.agents/rules/git.md` and `.agents/workflows/start-task.md`. |
 
 ---
 
