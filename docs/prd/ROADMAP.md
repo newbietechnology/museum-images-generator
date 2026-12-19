@@ -126,21 +126,28 @@ flowchart LR
 
 ## Sprint 2 / M2 — Local AI Runtime, Model Manager & Remove BG (Weeks 5–6)
 
-**Goal**: Embedded ONNX Runtime (`ort`) with DirectML → CPU fallback, SHA-256 Model Manager in `/settings`, and single/batch Remove Background.
+**Goal**: Embedded ONNX Runtime (`ort`) with DirectML → CPU fallback, 5-tab Settings (`General`, `Hardware`, `Runtime`, `Model`, `About`) with SHA-256 Model & Runtime Extension Pack Managers, canonical `model_storage_dir`, and single/batch Remove Background.
+
+### UI/UX
+> **Context**: [features/settings.md](./features/settings.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md)
+- [ ] **`M2-UX-01`** *(UI/UX · 2.0d · dep: `M0-UX-04`)* — Author Paper Design frames for `Setting Hardware`, `Setting Runtime`, and updated `Setting Model` (canonical `model_storage_dir` folder picker + browsable downloadable models) in Light & Dark modes. `[FR-SET-01, FR-SET-03, FR-SET-08, FR-SET-09]`
 
 ### Backend & AI
-> **Context**: [features/settings.md](./features/settings.md) · [features/remove-bg.md](./features/remove-bg.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md) · [model/catalog-and-licensing.md](./model/catalog-and-licensing.md) · [model/inference-pipelines.md](./model/inference-pipelines.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)
+> **Context**: [features/settings.md](./features/settings.md) · [features/remove-bg.md](./features/remove-bg.md) · [backend/ipc-commands-and-events.md](./backend/ipc-commands-and-events.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md) · [model/catalog-and-licensing.md](./model/catalog-and-licensing.md) · [model/inference-pipelines.md](./model/inference-pipelines.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)
 - [ ] **`M2-BE-01`** *(Full-Stack · 3.0d · dep: `M0-BE-03`)* — Build `services/model_manager.rs` (`manifest.json` registry, resumable `reqwest` streaming download, SHA-256 verification, delete, disk space guard). `[FR-SET-01, FR-SET-03]`
 - [ ] **`M2-BE-02`** *(Full-Stack · 1.5d · dep: `M2-BE-01`)* — Implement `get_hardware_info`, custom model storage folder migration, and local `.onnx`/`.gguf` import (`P1`). `[FR-SET-02, FR-SET-03]`
 - [ ] **`M2-AI-01`** *(Rust/AI · 3.0d · dep: `M0-BE-02`)* — Integrate `ort` in `services/ort_runtime.rs` with DirectML → CPU fallback, session cache, and idle memory unloading. `[FR-RB-06, FR-SET-03]`
 - [ ] **`M2-AI-02`** *(Rust/AI · 2.5d · dep: `M2-AI-01`)* — Implement `BiRefNet-lite` (MIT) & `IS-Net` (Apache-2.0) segmentation + transparent, solid-color, and custom-image compositing. `[FR-RB-01..03]`
 - [ ] **`M2-AI-03`** *(Rust/AI · 1.5d · dep: `M2-AI-02`)* — Implement edge feather/decontamination (`P1`) and publish verified SHA-256 manifest entries for Remove BG models. `[FR-RB-04]`
 - [ ] **`M2-BE-03`** *(Rust/AI · 1.0d · dep: `M2-AI-02`)* — Wire single & batch Remove BG job handlers in `commands/ai_ops.rs`. `[FR-RB-03]`
+- [ ] **`M2-AI-04`** *(Rust/AI · 2.5d · dep: `M2-BE-01`)* — Build `services/runtime_manager.rs` (runtime plugin registry/manifest, resumable third-party downloader with mandatory SHA-256 verification before execution for `CPU`, `ROCm`, `Vulkan`, and `CUDA` `llama.cpp` packs, `Stable`/`Beta` update checker) plus `GPU survey`, RAM/VRAM, and CPU architecture/SIMD (`x86_64`, `AVX`, `AVX2`) compatibility detection. `[FR-SET-08, FR-SET-09]`
+- [ ] **`M2-BE-04`** *(Full-Stack · 1.5d · dep: `M0-BE-03, M2-AI-04`)* — Implement runtime plugin IPC commands & DTOs (`list_runtimes`, `install_runtime`, `set_active_runtime`, `check_runtime_updates`, `runtime://download-progress`, extended `get_hardware_info`) and enforce `model_storage_dir` persistence/sync in `settings.json` as the single canonical base path for AI model storage and rendering lookup. `[FR-SET-03, FR-SET-08, FR-SET-09]`
 
 ### Frontend (Svelte)
 > **Context**: [features/settings.md](./features/settings.md) · [features/remove-bg.md](./features/remove-bg.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/state-and-ipc.md](./frontend/state-and-ipc.md)
-- [ ] **`M2-FE-01`** *(Frontend · 3.0d · dep: `M2-BE-01`)* — Build `/settings` 3-tab UI (`General`, `Model` with `Eco/Balanced/Ultra High` + `ModelCard` manager + EP toggle, `About`) and `models.svelte.ts`. `[FR-SET-01, FR-SET-03]`
+- [ ] **`M2-FE-01`** *(Frontend · 3.0d · dep: `M2-BE-01`)* — Build base `/settings` shell (`General`, `Model` with `Eco/Balanced/Ultra High` + `ModelCard` manager + EP toggle, `About`) and `models.svelte.ts`. `[FR-SET-01, FR-SET-03]`
 - [ ] **`M2-FE-02`** *(Frontend · 2.5d · dep: `M2-FE-01, M2-BE-03`)* — Build `/remove-bg` page (`ModelRequiredBanner`, checkerboard Before/After, background mode picker, batch queue). `[FR-RB-01..03]`
+- [ ] **`M2-FE-03`** *(Frontend · 2.5d · dep: `M2-UX-01, M2-BE-04, M2-FE-01`)* — Expand `/settings` from 3 tabs to 5 tabs (`General`, `Hardware`, `Runtime`, `Model`, `About`), adding `SettingsHardwareTab` (CPU SIMD/compatibility, RAM/VRAM, GPU cards), `SettingsRuntimeTab` (active runtime selector, auto-update toggle, `Stable`/`Beta` channel, searchable/filterable `RuntimeCard` list), and upgrading `Model` tab with canonical `model_storage_dir` folder picker and browsable downloadable models. `[FR-SET-01, FR-SET-03, FR-SET-08, FR-SET-09]`
 
 ### QA & Verification
 > **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)

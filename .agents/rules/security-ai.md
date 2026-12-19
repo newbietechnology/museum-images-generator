@@ -13,7 +13,8 @@ Apply these rules whenever adding dependencies, editing `tauri.conf.json` / `cap
 
 ## 1. Strictly Embedded Local AI Boundary
 
-- **ALWAYS** run all AI inference locally via embedded `ort` (ONNX Runtime: **DirectML GPU → CPU fallback**) and embedded `llama.cpp` (GGUF).
+- **ALWAYS** run all AI inference locally via embedded `ort` (ONNX Runtime: **DirectML GPU → CPU fallback**) and local `llama.cpp` runtime extension packs (GGUF: `CPU`, `ROCm`, `Vulkan`, `CUDA`) verified and managed by `services/runtime_manager.rs`.
+- **ALWAYS** resolve and load local AI model weights strictly from the canonical `model_storage_dir` configured in `$APPCONFIG/settings.json` (never from ad-hoc/untracked paths).
 - **ALWAYS** catch DirectML initialization or runtime GPU errors in `ort_runtime.rs`, log a warning, and fall back gracefully to the CPU Execution Provider.
 - **NEVER** add cloud AI SDKs, cloud API keys, or external/HTTP inference connectors (including `localhost` OpenAI-compatible servers such as LM Studio).
 - **NEVER** use or re-add `keyring` in `src-tauri/Cargo.toml` (remove the legacy `keyring` entry during `M0-BE-01`).
@@ -25,7 +26,8 @@ Apply these rules whenever adding dependencies, editing `tauri.conf.json` / `cap
 
 | Outbound Target | Policy | Mandatory Safeguard |
 | :--- | :--- | :--- |
-| Model Manager downloads (`reqwest`) | **ALLOWED** | Resumable stream to `.part` + mandatory **SHA-256** verification against `manifest.json`; delete immediately on mismatch. |
+| Model Manager downloads (`reqwest`) | **ALLOWED** | Resumable stream to `.part` + mandatory **SHA-256** verification against `manifest.json` before promoting into canonical `model_storage_dir`; delete immediately on mismatch. |
+| Third-party Runtime Extension Packs (`runtime_manager.rs`) | **ALLOWED** | Resumable stream to `.part` + mandatory **SHA-256 verification before archive extraction or binary execution** against pinned `Stable`/`Beta` runtime manifest; delete immediately on mismatch and **NEVER** execute unverified runtime binaries. |
 | YouTube metadata/stream (`yt-dlp`) & `yt-dlp` update | **ALLOWED** | Display ToS creator-use notice; auto-delete temp video streams post-session. |
 | User-initiated support ticket (`submit_support_ticket`) | **ALLOWED (Opt-out default)** | Requires explicit user submit; attaches only sanitized `app.log` tail + zero-secret system diagnostics when `includeLog` is checked; uses `MIG_SUPPORT_ENDPOINT` env var (`MockSupportTransport` when unset) — **NEVER** hardcode SMTP credentials in the client. |
 | User images, prompts, analytics, or telemetry | **NEVER ALLOWED** | Zero background upload of user files; zero telemetry by default (optional screenshot attached only on explicit support submit). |
