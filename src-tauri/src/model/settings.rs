@@ -1,12 +1,8 @@
 use crate::model::error::AppError;
 use crate::model::provider::ExecutionProvider;
+use crate::utils::concurrency::is_valid_concurrent_jobs;
+pub use crate::utils::concurrency::{MAX_CONCURRENT_JOBS, MIN_CONCURRENT_JOBS};
 use serde::{Deserialize, Deserializer, Serialize};
-
-/// Minimum allowed value for `AppSettings::max_concurrent_jobs`.
-pub const MIN_CONCURRENT_JOBS: u8 = 1;
-
-/// Maximum allowed value for `AppSettings::max_concurrent_jobs`.
-pub const MAX_CONCURRENT_JOBS: u8 = 4;
 
 /// Default value for `AppSettings::max_concurrent_jobs`.
 pub const DEFAULT_MAX_CONCURRENT_JOBS: u8 = 2;
@@ -174,7 +170,7 @@ impl AppSettings {
 
     /// Validates all fields against domain invariants.
     pub fn validate(&self) -> Result<(), AppError> {
-        if !(MIN_CONCURRENT_JOBS..=MAX_CONCURRENT_JOBS).contains(&self.max_concurrent_jobs) {
+        if !is_valid_concurrent_jobs(self.max_concurrent_jobs) {
             return Err(AppError::ErrValidation(format!(
                 "max_concurrent_jobs must be between {MIN_CONCURRENT_JOBS} and {MAX_CONCURRENT_JOBS}, got {}",
                 self.max_concurrent_jobs

@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod model;
 pub mod services;
+pub mod utils;
 
 use crate::services::config_store::{ConfigStore, SETTINGS_FILENAME};
 use crate::services::job_queue::JobQueue;
