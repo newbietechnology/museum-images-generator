@@ -1,10 +1,10 @@
 use crate::model::error::AppError;
 use crate::model::settings::{AppSettings, PartialAppSettings};
-use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use crate::services::file_ops::write_bytes_atomically;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use uuid::Uuid;
 
 /// Default filename used inside Tauri's `app_config_dir`.
 pub const SETTINGS_FILENAME: &str = "settings.json";
@@ -73,50 +73,11 @@ impl ConfigStore {
     }
 }
 
-/// Serializes `settings` as pretty JSON and writes it atomically using a sibling `.tmp` file
-/// followed by `sync_all` and `fs::rename`.
+/// Serializes `settings` as pretty JSON and writes it atomically via `file_ops::write_bytes_atomically`.
 fn write_json_atomically(target: &Path, settings: &AppSettings) -> Result<(), AppError> {
-    let parent = target.parent().ok_or_else(|| {
-        AppError::ErrOutputNotWritable("Settings path has no parent directory".to_string())
-    })?;
-
-    if !parent.as_os_str().is_empty() {
-        fs::create_dir_all(parent).map_err(|err| {
-            AppError::ErrOutputNotWritable(format!("Failed to create settings directory: {err}"))
-        })?;
-    }
-
-    let bytes = serde_json::to_vec_pretty(settings).map_err(|err| {
+    let mut bytes = serde_json::to_vec_pretty(settings).map_err(|err| {
         AppError::ErrValidation(format!("Failed to serialize settings JSON: {err}"))
     })?;
-
-    let file_name = target
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(SETTINGS_FILENAME);
-    let tmp_path = parent.join(format!("{file_name}.{}.tmp", Uuid::new_v4()));
-
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp_path)?;
-        file.write_all(&bytes)?;
-        file.write_all(b"\n")?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_result {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AppError::ErrOutputNotWritable(format!(
-            "Failed to write temporary settings file: {err}"
-        )));
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, target) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(AppError::ErrOutputNotWritable(format!(
-            "Failed to atomically commit settings file: {err}"
-        )));
-    }
-
-    Ok(())
+    bytes.push(b'\n');
+    write_bytes_atomically(target, &bytes)
 }
