@@ -13,7 +13,7 @@ Universal operating rules for AI coding agents on `museum-image-generator` (Taur
 
 | Rule File | Mode | Read When |
 | :--- | :--- | :--- |
-| [git.md](./git.md) | `always_on` | **Every turn** — branch guard (`main`/`master` block), Git write approval, file deletion safety. |
+| [git.md](./git.md) | `always_on` | **Every turn** — startup remote sync (`git fetch` + conditional `git pull`), branch guard (`main`/`master` block), Git write approval, file deletion safety. |
 | [ui-frontend.md](./ui-frontend.md) | `model_decision` | Editing `src/**`, `languages/**`, `project.inlang/**`, Konva editors, `shadcn-svelte` UI, or working with Paper (`paper.design`) MCP design-to-code/authoring. |
 | [backend.md](./backend.md) | `model_decision` | Editing `src-tauri/**` Rust commands, services, models, job queues, image codecs, or sidecars. |
 | [security-ai.md](./security-ai.md) | `model_decision` | Touching AI models (`ort`/`llama.cpp`), `reqwest`, `Cargo.toml`/`package.json`, `capabilities/`, `tauri.conf.json`, or licenses. |
@@ -43,6 +43,7 @@ Universal operating rules for AI coding agents on `museum-image-generator` (Taur
 
 ## 4. Approval Gates, Execution Discipline & Escalation
 
+- **ALWAYS** begin `/start-task` with `git fetch` and an upstream check (`git status --porcelain=v2 --branch`): run `git pull --ff-only` **only** if local is behind upstream (`behind > 0`, `ahead == 0`, clean tree); **never** run `git pull` when there are no new remote commits or no upstream (see [git.md](./git.md)).
 - **ALWAYS** execute **ONE** task at a time from [docs/prd/ROADMAP.md](../../docs/prd/ROADMAP.md) (following its **Automated Task Execution Protocol** and loading only that task's `Context` PRD files).
 
 ### Decision Matrix: Proceed vs. Stop & Ask
