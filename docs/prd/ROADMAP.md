@@ -75,7 +75,7 @@ flowchart LR
 ### Backend (Rust)
 > **Context**: [features/core-workspace.md](./features/core-workspace.md) · [backend/architecture-and-modules.md](./backend/architecture-and-modules.md) · [backend/job-queue-and-errors.md](./backend/job-queue-and-errors.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md)
 - [x] **`M0-BE-01`** *(Rust/AI · 1.0d)* — Remove unused `keyring` from `Cargo.toml`, repurpose `model/provider.rs` for `ExecutionProvider`/`HardwareInfo`, and implement typed `AppError`. `[FR-CORE-01]`
-- [ ] **`M0-BE-02`** *(Rust/AI · 2.5d · dep: `M0-BE-01`)* — Implement Tokio/Rayon `services/job_queue.rs` with `CancellationToken` and `job://progress` events. `[FR-CORE-07]`
+- [x] **`M0-BE-02`** *(Rust/AI · 2.5d · dep: `M0-BE-01`)* — Implement Tokio/Rayon `services/job_queue.rs` with `CancellationToken` and `job://progress` events. `[FR-CORE-07]`
 - [ ] **`M0-BE-03`** *(Full-Stack · 1.5d · dep: `M0-BE-01`)* — Implement atomic `services/config_store.rs` (`$APPCONFIG/settings.json`) and `get_settings`/`update_settings`. `[FR-SET-06]`
 - [ ] **`M0-BE-04`** *(Rust/AI · 2.0d · dep: `M0-BE-01`)* — Implement `get_image_info`, downscaled preview cache, and `file_ops.rs` naming/overwrite-protection helper. `[FR-CORE-01, FR-CORE-06]`
 - [ ] **`M0-BE-05`** *(Full-Stack · 1.0d)* — Harden `src-tauri/capabilities/default.json` `fs` scopes and replace `"csp": null` with strict CSP in `tauri.conf.json`. `[FR-CORE-06]`

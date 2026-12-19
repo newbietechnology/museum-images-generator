@@ -24,6 +24,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = "0.25.10"
 thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-util = "0.7"
+rayon = "1"
+uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.13.5", features = ["json", "multipart"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
