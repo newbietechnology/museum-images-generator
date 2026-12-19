@@ -88,8 +88,8 @@ export default defineConfig({
   plugins: [createLucideDirectImportPlugin(), sveltekit(), svelteTesting()],
   test: {
     environment: "jsdom",
-    setupFiles: ["./src/test/setup.ts"],
-    include: ["src/**/*.{test,spec}.{js,ts}"],
+    setupFiles: ["./src/tests/setup.ts"],
+    include: ["src/tests/**/*.{test,spec}.{ts,js}"],
     clearMocks: true,
   },
 });

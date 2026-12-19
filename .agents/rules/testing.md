@@ -20,7 +20,14 @@ Apply these rules before declaring any code, configuration, or i18n task complet
 
 ---
 
-## 2. Change Scope → Required Verification Matrix
+## 2. Dedicated Test Directories (Strict Placement Rule)
+
+- **Frontend (`src/tests/`)**: **ALL** frontend unit/component tests (`*.test.ts`, `*.spec.ts`) and shared test utilities (`setup.ts`, `tauri-mocks.ts`) **MUST** live inside `src/tests/` mirroring source paths (e.g., `src/tests/lib/components/home/HomeToolCatalog.test.ts`). **NEVER** co-locate `*.test.*` or `*.spec.*` files inside `src/lib/` or `src/routes/`, and do **NOT** put frontend tests in a repository-root `tests/` folder.
+- **Backend (`src-tauri/tests/`)**: **ALL** Rust unit and integration tests **MUST** live inside `src-tauri/tests/` (importing `museum_image_generator_lib`), with golden image fixtures in `src-tauri/tests/fixtures/`. **NEVER** add inline `#[cfg(test)]` modules inside production files under `src-tauri/src/`.
+
+---
+
+## 3. Change Scope → Required Verification Matrix
 
 | What You Changed | Mandatory Commands to Run |
 | :--- | :--- |
@@ -33,7 +40,7 @@ Apply these rules before declaring any code, configuration, or i18n task complet
 
 ---
 
-## 3. Not Yet Configured (`TODO` — Do Not Assume Present)
+## 4. Not Yet Configured (`TODO` — Do Not Assume Present)
 
 - `TODO`: Frontend auto-formatter (`pnpm format` via Prettier — pending team adoption).
 - `TODO`: Windows E2E tests (`WebdriverIO` + `tauri-driver` — tracked in `M5-QA-02`).

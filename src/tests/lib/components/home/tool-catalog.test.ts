@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { describe, expect, it, vi } from "vitest";
-import { emitMockTauriEvent, mockInvoke } from "../../../test/tauri-mocks";
-import { categories, toolDefinitions } from "./tool-catalog";
+import { categories, toolDefinitions } from "$lib/components/home/tool-catalog";
+import { emitMockTauriEvent, mockInvoke } from "../../../tauri-mocks";
 
 describe("tool-catalog", () => {
   it("defines all six v1.0 tool routes uniquely", () => {
@@ -35,7 +35,9 @@ describe("tool-catalog", () => {
 
 describe("Tauri IPC test harness", () => {
   it("mocks invoke calls and resolves stubbed payloads", async () => {
-    mockInvoke.mockResolvedValueOnce("Hello, Museum! You've been greeted from Rust!");
+    mockInvoke.mockResolvedValueOnce(
+      "Hello, Museum! You've been greeted from Rust!",
+    );
 
     const result = await invoke<string>("greet", { name: "Museum" });
 
@@ -55,7 +57,10 @@ describe("Tauri IPC test harness", () => {
       received.push(event.payload);
     });
 
-    const unlisten = await listen<JobProgressPayload>("job://progress", onProgress);
+    const unlisten = await listen<JobProgressPayload>(
+      "job://progress",
+      onProgress,
+    );
 
     emitMockTauriEvent<JobProgressPayload>("job://progress", {
       jobId: "job-1",

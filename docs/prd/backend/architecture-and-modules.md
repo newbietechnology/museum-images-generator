@@ -76,6 +76,13 @@ src-tauri/src/
     ├── job.rs                  # JobKind, JobRequest, JobProgressEvent, JobHandle
     ├── settings.rs             # AppSettings, OutputConfig, ThemeMode, Locale
     └── error.rs                # Typed AppError enum with serde error_code mapping
+src-tauri/tests/                # Dedicated Rust unit & integration tests (zero inline #[cfg(test)] in src/)
+├── app_baseline.rs             # Baseline crate & PNG round-trip tests
+├── model_error.rs              # AppError serialization & code mapping tests
+├── model_job.rs                # Job DTO & batch-scope tests
+├── model_provider.rs           # ExecutionProvider & HardwareInfo tests
+├── job_queue.rs                # Tokio/Rayon JobQueue, Semaphore & CancellationToken tests
+└── fixtures/                   # Golden test images for format round-trip regression suites
 ```
 
 ---

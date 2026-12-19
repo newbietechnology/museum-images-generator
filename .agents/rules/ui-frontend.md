@@ -29,6 +29,7 @@ Apply these rules whenever creating, editing, or reviewing files under `src/`, `
 | `src/lib/stores/*.svelte.ts` | Global reactive Rune state (`settings`, `jobs`, `models`) synced via `src/lib/ipc/` | Direct raw `invoke()` calls bypassing `src/lib/ipc/client.ts` |
 | `src/lib/ipc/**` | **Sole gateway** calling `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`); catches & maps Rust `AppError.code` | UI rendering or DOM manipulation |
 | `src/lib/paraglide/**` | Auto-generated i18n runtime (read-only import `m.*()`) | Manual edits of any kind |
+| `src/tests/**` | **Sole location** for all frontend unit/component tests (`*.test.ts`, `*.spec.ts`), Vitest setup, and Tauri mocks | Production app code; co-locating tests in `src/lib/` or `src/routes/` |
 
 ---
 

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/svelte";
 import { describe, expect, it } from "vitest";
-import HomeToolCatalog from "./HomeToolCatalog.svelte";
+import HomeToolCatalog from "$lib/components/home/HomeToolCatalog.svelte";
 
 describe("HomeToolCatalog", () => {
   it("renders all six tools by default with 'Semua' active", () => {
