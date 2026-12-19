@@ -27,7 +27,8 @@ Apply these rules whenever adding dependencies, editing `tauri.conf.json` / `cap
 | :--- | :--- | :--- |
 | Model Manager downloads (`reqwest`) | **ALLOWED** | Resumable stream to `.part` + mandatory **SHA-256** verification against `manifest.json`; delete immediately on mismatch. |
 | YouTube metadata/stream (`yt-dlp`) & `yt-dlp` update | **ALLOWED** | Display ToS creator-use notice; auto-delete temp video streams post-session. |
-| User images, prompts, analytics, or telemetry | **NEVER ALLOWED** | Zero upload of user files; zero telemetry by default. |
+| User-initiated support ticket (`submit_support_ticket`) | **ALLOWED (Opt-out default)** | Requires explicit user submit; attaches only sanitized `app.log` tail + zero-secret system diagnostics when `includeLog` is checked; uses `MIG_SUPPORT_ENDPOINT` env var (`MockSupportTransport` when unset) — **NEVER** hardcode SMTP credentials in the client. |
+| User images, prompts, analytics, or telemetry | **NEVER ALLOWED** | Zero background upload of user files; zero telemetry by default (optional screenshot attached only on explicit support submit). |
 
 ---
 

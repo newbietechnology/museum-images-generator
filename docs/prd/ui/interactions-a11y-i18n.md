@@ -135,6 +135,27 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | `common_maintenance_title` | This Feature Is Under Development | Fitur Ini Sedang Dalam Tahap Pengembangan | `/maintenance` gradient display headline (from Paper `Maintanance Page`) |
 | `common_maintenance_body` | This tool is temporarily unavailable. Please check back soon for the latest update. | Fitur ini sedang dalam tahap pengembangan. Mohon tunggu pembaruan terbaru dari kami. | `/maintenance` subtitle |
 | `common_maintenance_back_action` | Back to Home | Kembali ke Beranda | `/maintenance` return CTA |
+| `common_help_fab_aria` | Open help and support | Buka bantuan dan dukungan | `HelpFab.svelte` floating button `aria-label` |
+| `common_help_fab_tooltip` | Help & Support | Bantuan & Dukungan | `HelpFab.svelte` hover tooltip |
+| `common_help_modal_title` | Report an Issue | Laporkan Masalah | `HelpModal.svelte` `Dialog.Title` |
+| `common_help_modal_description` | Describe what happened and our team will look into it. | Jelaskan kendala yang Anda alami agar tim kami dapat memeriksanya. | `HelpModal.svelte` `Dialog.Description` |
+| `common_help_email_label` | Email Address | Alamat Email | Email input label |
+| `common_help_email_placeholder` | you@example.com | nama@email.com | Email input placeholder |
+| `common_help_email_invalid` | Please enter a valid email address. | Masukkan alamat email yang valid. | Inline client-side validation error |
+| `common_help_description_label` | Issue Description | Deskripsi Masalah | Textarea label |
+| `common_help_description_placeholder` | Tell us what you were doing when the issue occurred… | Ceritakan apa yang sedang Anda lakukan saat masalah terjadi… | Textarea placeholder |
+| `common_help_description_required` | Please describe the issue before submitting. | Mohon jelaskan masalah terlebih dahulu sebelum mengirim. | Inline client-side validation error |
+| `common_help_screenshot_label` | Screenshot (Optional) | Tangkapan Layar (Opsional) | Optional attachment field label |
+| `common_help_screenshot_pick` | Attach Image | Lampirkan Gambar | `@tauri-apps/plugin-dialog` picker button |
+| `common_help_screenshot_clear_aria` | Remove attached screenshot | Hapus lampiran tangkapan layar | Clear button `aria-label` |
+| `common_help_include_log_label` | Include error log & system info automatically | Sertakan log error & info sistem secara otomatis | Default-checked toggle label |
+| `common_help_privacy_note` | Only recent sanitized errors and basic system info are attached. API keys, passwords, and personal files are never sent. | Hanya error terbaru yang sudah disanitasi dan info sistem dasar yang dilampirkan. Kunci API, kata sandi, dan file pribadi tidak pernah dikirim. | Privacy disclaimer under toggle |
+| `common_help_submit_action` | Send Report | Kirim Laporan | Submit button label |
+| `common_help_submitting_status` | Sending… | Mengirim… | Loading state label |
+| `common_help_success_title` | Report Sent | Laporan Terkirim | Success feedback heading |
+| `common_help_success_body` | Thank you! Your ticket ID is {ticketId}. | Terima kasih! ID tiket Anda adalah {ticketId}. | Live submission confirmation |
+| `common_help_success_mock_note` | Saved in local preview mode (support endpoint not configured). | Disimpan dalam mode pratinjau lokal (endpoint dukungan belum dikonfigurasi). | Mock transport indicator |
+| `common_help_error_title` | Could Not Send Report | Gagal Mengirim Laporan | Error feedback heading |
 
 ### 4.3 Tool-Specific Terminology (`tools.json` → `tools_*`)
 
@@ -247,6 +268,8 @@ Every Rust `AppError` variant in [Job Queue & Errors](../backend/job-queue-and-e
 | `ErrYtUnavailable` | `errors_yt_unavailable_message`<br>`errors_yt_unavailable_recovery` | This YouTube video is unavailable, private, or the URL is invalid.<br>**Recovery**: Check URL & Try Again | Video YouTube ini tidak tersedia, bersifat pribadi, atau URL tidak valid.<br>**Recovery**: Periksa URL & Coba Lagi |
 | `ErrNetworkOffline` | `errors_network_offline_message`<br>`errors_network_offline_recovery` | No internet connection detected. Online access is only needed to download models or fetch YouTube videos.<br>**Recovery**: Retry Connection | Koneksi internet tidak terdeteksi. Akses internet hanya diperlukan untuk mengunduh model atau mengambil video YouTube.<br>**Recovery**: Coba Hubungkan Lagi |
 | `ErrCancelled` | `errors_cancelled_message`<br>`errors_cancelled_recovery` | Operation was cancelled.<br>**Recovery**: Dismiss | Proses dibatalkan.<br>**Recovery**: Tutup |
+| `ErrValidation` | `errors_validation_message`<br>`errors_validation_recovery` | Please check the highlighted fields and try again.<br>**Recovery**: Review Input | Mohon periksa kembali kolom yang diisi lalu coba lagi.<br>**Recovery**: Periksa Input |
+| `ErrSupportSubmit` | `errors_support_submit_message`<br>`errors_support_submit_recovery` | Unable to submit your report right now. Please try again later.<br>**Recovery**: Retry | Laporan Anda belum dapat dikirim saat ini. Silakan coba lagi nanti.<br>**Recovery**: Coba Lagi |
 | *(Fallback)* | `errors_unknown_message`<br>`errors_unknown_recovery` | An unexpected error occurred. Please try again.<br>**Recovery**: Retry | Terjadi kesalahan tak terduga. Silakan coba lagi.<br>**Recovery**: Coba Lagi |
 
 ---
@@ -271,11 +294,11 @@ Each namespace prefix **must match its JSON filename** in `languages/{locale}/` 
 - **Format**: Lowercase ASCII `snake_case` matching `^[a-z][a-z0-9_]*$` (valid JavaScript export identifier for Paraglide `m.<key>()`).
 - **Length**: Prefer 3–4 segments (max 5). Never use dots (`.`), hyphens (`-`), spaces, or `camelCase` in key names.
 - **Approved Scope Tokens**:
-  - `common`: `nav`, `action`, `dropzone`, `batch`, `status`, `output`, `viewer`, `state`, `maintenance`
+  - `common`: `nav`, `action`, `dropzone`, `batch`, `status`, `output`, `viewer`, `state`, `maintenance`, `help`
   - `home`: `nav`, `hero`, `category`, `tool`, `pagination`
   - `settings`: `page`, `tab`, `theme`, `language`, `fontsize`, `general`, `model`, `about`
   - `tools`: `compress`, `convert`, `remove_bg`, `enhance`, `erase`, `thumbnail`
-  - `errors`: `image_decode`, `output_not_writable`, `model_missing`, `model_checksum`, `disk_space`, `gpu_execution`, `yt_unavailable`, `network_offline`, `cancelled`, `unknown`
+  - `errors`: `image_decode`, `output_not_writable`, `model_missing`, `model_checksum`, `disk_space`, `gpu_execution`, `yt_unavailable`, `network_offline`, `cancelled`, `validation`, `support_submit`, `unknown`
 
 ### 5.3 Standardized Element Suffixes
 
@@ -331,5 +354,6 @@ Apply the same static-getter pattern for `toolDefinitions` in `src/lib/component
 - **Dual-Locale Commit Rule**: Every PR adding, renaming, or removing a key must update **both** `languages/en/<ns>.json` and `languages/id/<ns>.json` in the same change and pass `pnpm check:i18n` + `pnpm lint:i18n`.
 - **No Machine-Translate Blind Merge**: `pnpm machine-translate` may only be used as a rough draft; all `id` strings must be reviewed against Section 4 before merge.
 - **`M0-FE-01` Scope Handoff**: `M0-FE-01` implements this spec by updating `project.inlang/settings.json` (`locales: ["en", "id"]` + all 5 `pathPattern` files) and seeding `languages/{en,id}/{home,settings,common,tools,errors}.json` using the exact keys in Section 4.
+- **Pre-`M0-FE-01` Namespace Decision (Help / CS & Logging)**: Adding `common.json` and `errors.json` to `project.inlang/settings.json` while keeping `locales: ["en", "es"]` until `M0-FE-01` switches `es` → `id` is the locked approach for `M0-FE-06`.
 
 [← Back to PRD Index](../README.md)

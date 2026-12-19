@@ -80,6 +80,7 @@ flowchart LR
 - [ ] **`M0-BE-04`** *(Rust/AI · 2.0d · dep: `M0-BE-01`)* — Implement `get_image_info`, downscaled preview cache, and `file_ops.rs` naming/overwrite-protection helper. `[FR-CORE-01, FR-CORE-06]`
 - [ ] **`M0-BE-05`** *(Full-Stack · 1.0d)* — Harden `src-tauri/capabilities/default.json` `fs` scopes and replace `"csp": null` with strict CSP in `tauri.conf.json`. `[FR-CORE-06]`
 - [ ] **`M0-BE-06`** *(Full-Stack · 1.0d · dep: `M0-BE-03`)* — Wire Explorer reveal (`tauri-plugin-opener`) and `clear_cache` command. `[FR-CORE-06, FR-SET-06]`
+- [ ] **`M0-BE-07`** *(Rust/Full-Stack · 1.5d · dep: `M0-BE-01`)* — Add unified `services/logger.rs` (`app_local_data_dir()/logs/app.log`, `[BE]`/`[FE]`, secret sanitization, 2 MB / 5,000-line rotation, tail reader), `ErrValidation`/`ErrSupportSubmit`, `log_frontend_error`, and `submit_support_ticket` (`SupportTransport` live `reqwest` via `MIG_SUPPORT_ENDPOINT` / mock fallback, zero-extra-dep diagnostics; `thiserror = "2"`). `[FR-CORE-07]`
 
 ### Frontend (Svelte)
 > **Context**: [features/core-workspace.md](./features/core-workspace.md) · [frontend/architecture-and-folders.md](./frontend/architecture-and-folders.md) · [frontend/components-inventory.md](./frontend/components-inventory.md) · [frontend/state-and-ipc.md](./frontend/state-and-ipc.md) · [frontend/i18n-and-theming.md](./frontend/i18n-and-theming.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md)
@@ -88,6 +89,7 @@ flowchart LR
 - [ ] **`M0-FE-03`** *(Frontend · 2.5d · dep: `M0-UX-01`)* — Build shared `workspace/` components (`ToolUploadStep`, `ToolProcessLayout`, `Dropzone`, `OptionsSidebar`, `ToolResultStep`) and `/maintenance`. `[FR-CORE-04, FR-CORE-06]`
 - [ ] **`M0-FE-04`** *(Frontend · 2.5d · dep: `M0-FE-03`)* — Build `BeforeAfterSlider` (zoom/pan/fit) and `ToolLoadingStep` / `JobProgress` with Cancel. `[FR-CORE-05, FR-CORE-07]`
 - [ ] **`M0-FE-05`** *(Full-Stack · 2.0d · dep: `M0-BE-02`)* — Implement typed `src/lib/ipc/` client, `events.ts`, and Svelte 5 Runes stores (`settings`, `jobs`). `[FR-CORE-07]`
+- [ ] **`M0-FE-06`** *(Frontend · 1.5d · dep: `M0-BE-07`)* — Route `safeInvoke()` failures and global `window` `error`/`unhandledrejection` listeners to `log_frontend_error` (loop-guarded), add minimal `bits-ui` `ui/dialog/` wrapper, build `HelpFab.svelte` + `HelpModal.svelte` mounted in root `+layout.svelte`, and add `common.json`/`errors.json` namespaces (keeping `["en", "es"]` until `M0-FE-01`). `[FR-CORE-07]`
 
 ### M0 Exit Criteria
 - [ ] CI passes cleanly on PRs (`pnpm lint`, `pnpm check`, `pnpm check:i18n`, `cargo clippy`, `cargo test`).
