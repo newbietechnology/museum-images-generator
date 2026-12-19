@@ -1,3 +1,21 @@
 {
-    "$schema": "https://inlang.com/schema/inlang-message-format"
+  "$schema": "https://inlang.com/schema/inlang-message-format",
+  "home_nav_settings_aria": "Buka pengaturan",
+  "home_nav_settings_tooltip": "Pengaturan",
+  "home_hero_title_prefix": "Semua Alat Yang Anda Inginkan Untuk",
+  "home_hero_title_highlight": "Mengedit Gambar Secara Gratis",
+  "home_hero_subtitle": "Editor gambar lokal gratis dengan fitur lengkap dan hasil berkualitas tinggi.",
+  "home_category_all": "Semua",
+  "home_category_edit": "Edit",
+  "home_category_convert": "Konversi",
+  "home_category_create": "Buat",
+  "home_category_ai": "AI",
+  "home_tool_compress_title": "Kompres Gambar",
+  "home_tool_remove_bg_title": "Hapus Latar Belakang",
+  "home_tool_convert_title": "Konversi Format",
+  "home_tool_thumbnail_title": "Thumbnail Generator",
+  "home_tool_enhance_title": "Tingkatkan Gambar",
+  "home_tool_erase_title": "Hapus Objek",
+  "home_pagination_prev": "Sebelumnya",
+  "home_pagination_next": "Berikutnya"
 }
