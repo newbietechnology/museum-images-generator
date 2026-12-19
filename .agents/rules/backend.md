@@ -16,8 +16,8 @@ Apply these rules whenever creating, editing, or reviewing Rust code or configur
 | Module (`src-tauri/src/`) | Responsibility | Forbidden |
 | :--- | :--- | :--- |
 | `commands/` | Thin `#[tauri::command]` controllers: validate args, grab `tauri::State`, call `services/`, return `Result<T, AppError>` | Heavy codec/AI logic, direct raw file mutation loops |
-| `services/` | Pure, window-independent domain engines (`job_queue`, `compress`, `convert`, `ort_runtime`, `vlm_runtime`, `sidecar_yt`, `model_manager`, `config_store`, `file_ops`) | Tight coupling to Tauri Webview DOM or hardcoded UI strings |
-| `model/` | Shared `serde` DTOs (`job`, `settings`, `catalog`, `provider`), `ExecutionProvider`, and `AppError` | Side effects, I/O, or network calls |
+| `services/` | Pure, window-independent domain engines (`job_queue`, `compress`, `convert`, `ort_runtime`, `vlm_runtime`, `sidecar_yt`, `model_manager`, `runtime_manager`, `config_store`, `file_ops`) | Tight coupling to Tauri Webview DOM or hardcoded UI strings |
+| `model/` | Shared `serde` DTOs (`job`, `settings`, `catalog`, `runtime`, `provider`), `ExecutionProvider`, and `AppError` | Side effects, I/O, or network calls |
 
 ---
 
@@ -46,7 +46,8 @@ Apply these rules whenever creating, editing, or reviewing Rust code or configur
 
 - **ALWAYS** write processed image files and `$APPCONFIG/settings.json` atomically (`<target>.tmp` → rename) while honoring the configured conflict policy (`Auto-rename (1)` default). **NEVER** silently overwrite original source images.
 - **ALWAYS** isolate downloaded YouTube temp videos in `$APPCACHE/yt_sessions/<uuid>/` with a `Drop` guard / cleanup hook that deletes temp video streams immediately on completion, cancel, error, or shutdown.
-- **ALWAYS** block `delete_model` while any active job holds a session on that model.
+- **ALWAYS** treat `model_storage_dir` in `$APPCONFIG/settings.json` as the **single canonical base path** for storing downloaded AI models and resolving model files during rendering across `config_store.rs`, `model_manager.rs`, `ort_runtime.rs`, and `vlm_runtime.rs` (defaulting to `$APPDATA/models/` only when unset).
+- **ALWAYS** block `delete_model` (and active runtime pack removal/replacement) while any active job holds a session on that model or runtime.
 - **ALWAYS** unload idle ONNX sessions (`120s` default) and release `llama.cpp` VLM context immediately after `/thumbnail` analysis so peak RAM stays safe on 8 GB laptops.
 
 **Related rules**: [security-ai.md](./security-ai.md) · [testing.md](./testing.md) · [core-workflow.md](./core-workflow.md)

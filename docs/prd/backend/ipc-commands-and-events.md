@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Domain** | `backend/` · [PRD Index](../README.md) |
-| **Scope** | Complete 17-command Tauri IPC surface (`commands/*.rs`) and emitted event payloads (`job://progress`, `model://download-progress`) |
+| **Scope** | Complete 21-command Tauri IPC surface (`commands/*.rs`) and emitted event payloads (`job://progress`, `model://download-progress`, `runtime://download-progress`) |
 
 **Related docs**: [Frontend State & IPC](../frontend/state-and-ipc.md) · [Job Queue & Errors](./job-queue-and-errors.md) · [Architecture & Modules](./architecture-and-modules.md)
 
@@ -25,7 +25,11 @@
 | `import_model` | `feature: String, source_path: String` | `ModelInfo` | — |
 | `get_settings` | *(none)* | `AppSettings` | — |
 | `update_settings` | `patch: PartialAppSettings` | `AppSettings` | — |
-| `get_hardware_info` | *(none)* | `HardwareInfo { cpu, ram_mb, gpu_name, directml_available, active_ep }` | — |
+| `get_hardware_info` | *(none)* | `HardwareInfo { cpu: { name, arch, simd_features, compatible }, ram_mb, vram_mb, gpus: Vec<GpuInfo>, directml_available, active_ep }` | — |
+| `list_runtimes` | `channel: Option<RuntimeChannel>` | `Vec<RuntimePackInfo>` *(version, installed_version, description, release_notes, compatibility, size_bytes, backend_type)* | — |
+| `install_runtime` | `runtime_id: String, channel: Option<RuntimeChannel>` | `RuntimePackInfo` *(resumable download + SHA-256 verify before extract)* | `runtime://download-progress` |
+| `set_active_runtime` | `runtime_format: String, runtime_id: String` | `AppSettings` | — |
+| `check_runtime_updates` | `channel: RuntimeChannel` | `Vec<RuntimeUpdateInfo>` | — |
 | `yt_fetch_metadata` | `url: String` | `YtMetadata { id, title, description, duration_sec, chapters, thumbnails }` | — |
 | `yt_download_official_thumbnail` | `url: String, quality: String, output_dir: String` | `String` (saved path) | — |
 | `clear_cache` | *(none)* | `u64` (bytes freed) | — |
@@ -44,6 +48,19 @@
     "bytes_downloaded": 52428800,
     "total_bytes": 188743680,
     "speed_bps": 12500000,
+    "error_code": null
+  }
+  ```
+
+- **`runtime://download-progress`**:
+  ```json
+  {
+    "runtime_id": "llama-cpp-rocm-win-x64",
+    "version": "b5420",
+    "status": "downloading | verifying | extracting | completed | failed | cancelled",
+    "bytes_downloaded": 41943040,
+    "total_bytes": 125829120,
+    "speed_bps": 14200000,
     "error_code": null
   }
   ```

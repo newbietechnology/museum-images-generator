@@ -58,6 +58,7 @@ src-tauri/src/
 │   ├── ai_ops.rs               # Direct AI capability checks / hardware probe
 │   ├── thumbnail.rs            # yt_fetch_metadata, yt_download_official_thumbnail
 │   ├── models.rs               # list_models, download_model, cancel_model_download, delete_model, set_default_model, import_model
+│   ├── runtimes.rs             # list_runtimes, install_runtime, set_active_runtime, check_runtime_updates
 │   └── settings.rs             # get_settings, update_settings, get_hardware_info, clear_cache, update_ytdlp
 ├── services/
 │   ├── mod.rs
@@ -67,14 +68,16 @@ src-tauri/src/
 │   ├── ort_runtime.rs          # ONNX Runtime session cache, DirectML -> CPU fallback, idle unload
 │   ├── vlm_runtime.rs          # llama.cpp GGUF VLM inference for frame ranking & headlines
 │   ├── sidecar_yt.rs           # yt-dlp & LGPL ffmpeg wrappers + temp video hygiene
-│   ├── model_manager.rs        # Manifest registry, resumable reqwest download, SHA-256 verify
-│   └── config_store.rs         # Atomic JSON config read/write in app_config_dir
+│   ├── model_manager.rs        # Manifest registry, resumable reqwest download, SHA-256 verify (canonical model_storage_dir)
+│   ├── runtime_manager.rs      # Runtime pack manifest, SHA-256 verify before extract/exec, GPU survey & CPU SIMD probe
+│   └── config_store.rs         # Atomic JSON config read/write in app_config_dir (locks model_storage_dir & runtime config)
 └── model/
     ├── mod.rs
-    ├── provider.rs             # Repurposed from cloud provider stub -> ExecutionProvider & HardwareInfo structs
+    ├── provider.rs             # Repurposed from cloud provider stub -> ExecutionProvider & HardwareInfo (CPU SIMD, RAM/VRAM, GPUs)
     ├── catalog.rs              # ModelManifest, ModelEntry, ModelStatus DTOs
+    ├── runtime.rs              # RuntimePackInfo, RuntimeChannel (Stable/Beta), RuntimeCompatibility, RuntimeProgressEvent
     ├── job.rs                  # JobKind, JobRequest, JobProgressEvent, JobHandle
-    ├── settings.rs             # AppSettings, OutputConfig, ThemeMode, Locale
+    ├── settings.rs             # AppSettings, OutputConfig, ThemeMode, Locale, model_storage_dir, active runtime config
     └── error.rs                # Typed AppError enum with serde error_code mapping
 src-tauri/tests/                # Dedicated Rust unit & integration tests (zero inline #[cfg(test)] in src/)
 ├── app_baseline.rs             # Baseline crate & PNG round-trip tests

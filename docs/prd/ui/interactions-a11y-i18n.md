@@ -43,7 +43,7 @@
   - **Bahasa Indonesia (`id`)**: Natural, familiar Indonesian creator/UMKM phrasing — clear and direct, avoiding stiff word-for-word machine translations (e.g., use *"Tampilkan di Explorer"* instead of *"Ungkapkan di Penjelajah"*). Standardize spelling to proper Indonesian (**"Hapus Objek"**, replacing the legacy mixed *"Hapus Object"* in `tool-catalog.ts`).
 - **Untranslated Technical Terms (Keep Identical in `en` & `id`)**:
   - Formats & standards: `PNG`, `JPEG`, `WebP`, `AVIF`, `BMP`, `TIFF`, `ICO`, `GIF`, `EXIF`, `GPS`, `sRGB`, `CMYK`, `SHA-256`.
-  - Hardware & runtime: `DirectML`, `ONNX`, `CPU`, `GPU`, `VRAM`, `RAM`, `Explorer`, `YouTube`, `yt-dlp`, `FFmpeg`.
+  - Hardware & runtime: `DirectML`, `ONNX`, `CPU`, `GPU`, `VRAM`, `RAM`, `x86_64`, `AVX`, `AVX2`, `GGUF`, `llama.cpp`, `ROCm`, `Vulkan`, `CUDA`, `Explorer`, `YouTube`, `yt-dlp`, `FFmpeg`.
   - Model IDs & units: `BiRefNet-lite`, `IS-Net`, `realesr-general-x4v3`, `RealESRGAN_x4plus`, `MI-GAN`, `LaMa`, `YuNet`, `SmolVLM-500M`, `Moondream2`, `Qwen2.5-VL-3B`; units `KB`, `MB`, `GB`, `px`, `2x`, `4x`, `1280×720`; keyboard shortcuts (`Ctrl+O`, `Esc`, etc.).
 - **Punctuation & Numeric Formatting**:
   - Use a single ellipsis character (`…`) on active/in-progress labels (*"Processing…"* / *"Memproses…"*).
@@ -212,8 +212,35 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | :--- | :--- | :--- | :--- |
 | `settings_page_title` | Settings | Pengaturan | `/settings` header |
 | `settings_tab_general` | General | Umum | Tab 1 (`Setting General`) |
-| `settings_tab_model` | Model | Model | Tab 2 (`Setting Model`) |
-| `settings_tab_about` | About | Tentang | Tab 3 (`Setting About`) |
+| `settings_tab_hardware` | Hardware | Perangkat Keras | Tab 2 (`Setting Hardware`) |
+| `settings_tab_runtime` | Runtime | Runtime | Tab 3 (`Setting Runtime`) |
+| `settings_tab_model` | Model | Model | Tab 4 (`Setting Model`) |
+| `settings_tab_about` | About | Tentang | Tab 5 (`Setting About`) |
+| `settings_hardware_cpu_title` | CPU | CPU | Hardware tab CPU card heading |
+| `settings_hardware_compatible_badge` | Compatible | Kompatibel | CPU compatibility status badge (`✓ Compatible`) |
+| `settings_hardware_incompatible_badge` | Not Compatible | Tidak Kompatibel | Incompatible hardware badge |
+| `settings_hardware_cpu_name_label` | Name | Nama | Processor model label |
+| `settings_hardware_cpu_arch_label` | Architecture | Arsitektur | CPU architecture & SIMD badges (`x86_64`, `AVX`, `AVX2`) |
+| `settings_hardware_memory_title` | Memory Capacity | Kapasitas Memori | Hardware tab memory card heading |
+| `settings_hardware_ram_label` | RAM | RAM | Total system memory label |
+| `settings_hardware_vram_label` | VRAM | VRAM | Total dedicated GPU memory label |
+| `settings_hardware_gpu_title` | GPU | GPU | Hardware tab GPU card heading |
+| `settings_hardware_gpu_accel_label` | Hardware Acceleration | Akselerasi Perangkat Keras | GPU acceleration readiness label |
+| `settings_runtime_selections_title` | Runtime Selections | Pilihan Runtime | Runtime tab top config section |
+| `settings_runtime_active_label` | Active Runtime | Runtime Aktif | Active runtime pack dropdown (e.g., `GGUF` → `ROCm llama.cpp`) |
+| `settings_runtime_autoupdate_label` | Auto-update selected Runtime Extension Packs | Perbarui otomatis Paket Ekstensi Runtime terpilih | Auto-update toggle |
+| `settings_runtime_channel_label` | Runtime Updates Channel | Saluran Pembaruan Runtime | `Stable` / `Beta` channel selector |
+| `settings_runtime_channel_stable` | Stable | Stabil | Stable channel option |
+| `settings_runtime_channel_beta` | Beta | Beta | Beta channel option |
+| `settings_runtime_check_updates_action` | Check for Updates | Periksa Pembaruan | Manual runtime update check button |
+| `settings_runtime_engines_title` | Engines & Frameworks | Mesin & Framework | Third-party runtime catalog heading |
+| `settings_runtime_search_placeholder` | Search runtimes… | Cari runtime… | Runtime catalog search input |
+| `settings_runtime_filter_compatible` | Compatible only | Hanya yang kompatibel | Compatibility filter toggle |
+| `settings_runtime_filter_all` | All types | Semua tipe | Engine type filter dropdown |
+| `settings_runtime_status_latest` | Latest version | Versi terbaru | Up-to-date runtime card badge |
+| `settings_runtime_status_non_compatible` | Non Compatible | Tidak Kompatibel | Incompatible GPU/CPU runtime card badge |
+| `settings_runtime_action_update` | Update | Perbarui | Update installed runtime pack button |
+| `settings_runtime_release_notes_label` | Release Notes | Catatan Rilis | Runtime card release notes link/accordion |
 | `settings_theme_label` | Theme | Tema | `ThemeSwitcher` label |
 | `settings_theme_light` | Light | Terang | Theme option |
 | `settings_theme_dark` | Dark | Gelap | Theme option |
@@ -236,7 +263,9 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | `settings_model_ep_auto` | Auto | Otomatis | DirectML → CPU auto fallback |
 | `settings_model_ep_directml` | DirectML (GPU) | DirectML (GPU) | Windows GPU EP |
 | `settings_model_ep_cpu` | CPU Only | CPU Saja | Force CPU fallback |
-| `settings_model_storage_label` | Model Storage Folder | Folder Penyimpanan Model | Custom model dir selector |
+| `settings_model_storage_label` | Model Storage Directory | Direktori Penyimpanan Model | Canonical `model_storage_dir` display label |
+| `settings_model_storage_change_action` | Change Folder | Ubah Folder | Native folder picker button updating `model_storage_dir` |
+| `settings_model_catalog_title` | AI Provider & Local Models | Penyedia AI & Model Lokal | Browsable downloadable model list heading |
 | `settings_model_import_action` | Import Local Model | Impor Model Lokal | `FR-SET-02` (`P1`) |
 | `settings_model_status_not_installed` | Not Installed | Belum Terpasang | `ModelCard` status badge |
 | `settings_model_status_downloading` | Downloading ({percent}%) | Mengunduh ({percent}%) | Active download badge |
@@ -296,7 +325,7 @@ Each namespace prefix **must match its JSON filename** in `languages/{locale}/` 
 - **Approved Scope Tokens**:
   - `common`: `nav`, `action`, `dropzone`, `batch`, `status`, `output`, `viewer`, `state`, `maintenance`, `help`
   - `home`: `nav`, `hero`, `category`, `tool`, `pagination`
-  - `settings`: `page`, `tab`, `theme`, `language`, `fontsize`, `general`, `model`, `about`
+  - `settings`: `page`, `tab`, `theme`, `language`, `fontsize`, `general`, `hardware`, `runtime`, `model`, `about`
   - `tools`: `compress`, `convert`, `remove_bg`, `enhance`, `erase`, `thumbnail`
   - `errors`: `image_decode`, `output_not_writable`, `model_missing`, `model_checksum`, `disk_space`, `gpu_execution`, `yt_unavailable`, `network_offline`, `cancelled`, `validation`, `support_submit`, `unknown`
 
