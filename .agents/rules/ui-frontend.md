@@ -52,6 +52,7 @@ Apply these rules whenever creating, editing, or reviewing files under `src/`, `
 
 - **NEVER** hardcode user-facing UI text, tooltips, or error strings in `.svelte` files.
 - **ALWAYS** add matching keys to **both** `languages/en/*.json` and `languages/id/*.json` using `<namespace>_<feature>_<element>` naming (`common`, `home`, `settings`, `tools`, `errors`), and map every backend `AppError.code` in `src/lib/ipc/client.ts` to localized error copy with a recovery action.
+- **ALWAYS** route `safeInvoke()` failures and global `window` `error` / `unhandledrejection` listeners (in `src/routes/+layout.svelte`) to `log_frontend_error` (`[FE]` tag in `app.log`), calling raw `invoke()` inside `try/catch` with an `isLogging` re-entrancy guard to prevent infinite error loops.
 
 ---
 

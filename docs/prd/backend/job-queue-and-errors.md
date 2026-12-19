@@ -55,9 +55,54 @@ pub enum AppError {
     ErrNetworkOffline,
     #[error("Operation cancelled")]
     ErrCancelled,
+    #[error("Validation failed: {0}")]
+    ErrValidation(String),
+    #[error("Failed to submit support ticket: {0}")]
+    ErrSupportSubmit(String),
 }
 ```
 
-Frontend maps each `code` directly to localized Paraglide strings in `languages/{locale}/errors.json`.
+> **Crate & Error-Logging Policy**: `thiserror = "2"` (MIT OR Apache-2.0) is the planned crate for `AppError` in the code phase. All backend `AppError` events must expose `code(&self) -> &'static str` and route through `services/logger.rs` via explicit `.logged(source)` / `log_with_context(source, route)` hooks in `commands/` and `services/` (avoiding duplicate logging inside `Serialize::serialize`).
+
+Frontend maps each `code` directly to localized Paraglide strings in `languages/{locale}/errors.json` using static `m.*()` lookups.
+
+---
+
+## 3. Unified File-Based Error Logging (`services/logger.rs`)
+
+Both backend (`[BE]`) and frontend (`[FE]`) errors are persisted to a single local log file so support tickets can attach recent diagnostics without asking the user to browse for logs.
+
+- **Log Path**: `app_local_data_dir()/logs/app.log` (initialized once in `lib.rs` `.setup()` via `OnceLock<PathBuf>`).
+- **Zero-Panic & Thread Safety**: Writes and rotations are serialized by `Mutex<()>` (poison-recovered with `unwrap_or_else(|e| e.into_inner())`). Never panics or calls `.unwrap()`/`.expect()` on runtime paths.
+- **Line Format** (single line, UTC ISO-8601 via pure-Rust `std::time::SystemTime`, no `chrono` dependency):
+  - `2026-12-19T04:10:00.123Z [BE] [ERROR] [ErrImageDecode] route=/compress msg=Failed to decode...`
+  - `2026-12-19T04:10:01.456Z [FE] [ERROR] [window.error] route=/ msg=TypeError: ...`
+- **Sanitization (`sanitize_message`)**:
+  - Replaces `\r` and `\n` with spaces to prevent multi-line log injection.
+  - Redacts sensitive values case-insensitively (`bearer <token>`, `sk-...`, `api_key=...`, `apikey=...`, `password=...`, `secret=...`, `token=...`, `cookie=...`, `authorization=...`) with `[REDACTED]`.
+  - Truncates messages exceeding `2048` characters along UTF-8 char boundaries.
+- **Rotation**: Before appending, if `app.log` exceeds **2 MB** (`2 * 1024 * 1024` bytes) or **5,000 lines**, rename `app.log` → `app.log.1` (single backup file; ~4 MB maximum disk footprint).
+- **Tail Reader (`read_log_tail`)**: Safely reads up to the latest **500 lines / 100 KB** from `app.log` for support tickets; returns an empty string if the file does not exist yet.
+
+---
+
+## 4. Support & Logging IPC Commands (`commands/support.rs`)
+
+### `log_frontend_error(level, source, route, message) -> Result<(), AppError>`
+- Appends a sanitized `[FE]` entry to `app.log`.
+- Normalizes `level` to `ERROR`, `WARN`, or `INFO`.
+- Frontend callers (`src/lib/ipc/client.ts`) must invoke this command **directly** (bypassing `safeInvoke()`) inside `try/catch` with an `isLogging` re-entrancy guard to prevent infinite error loops.
+
+### `submit_support_ticket(request: SupportTicketRequest) -> Result<SupportTicketResponse, AppError>`
+- **Request DTO (`camelCase`)**: `{ email, description, imagePath?, activeRoute, includeLog, activeLanguage?, activeTheme?, activeProfile? }`.
+- **Response DTO**: `{ ticketId: string, mode: "live" | "mock" }`.
+- **Validation**:
+  - `email`: non-empty, valid basic format (`@`, domain contains `.`), max `254` chars (`ErrValidation`).
+  - `description`: non-empty trimmed, max `4,000` chars (`ErrValidation`).
+  - `imagePath` *(optional)*: must exist, be a regular file, have extension `png` / `jpg` / `jpeg` / `webp`, and be `<= 10 MB` (`ErrValidation`).
+- **Automatic Attachment (`includeLog: true`)**: Attaches the sanitized `app.log` tail (`read_log_tail`) plus zero-extra-dependency diagnostics (`app_version`, `os` and `arch` via `std::env::consts`, logical CPU count via `std::thread::available_parallelism()`, safe fallbacks for RAM/GPU without adding `sysinfo`, plus active profile/language/theme). Never attaches API keys, passwords, cookies, or unrelated user files.
+- **Transport Contract (`SupportTransport` trait)**:
+  - **Live (`ReqwestSupportTransport`)**: Enabled when runtime env var `MIG_SUPPORT_ENDPOINT` is set to a valid `https://` (or `http://localhost`) URL. Sends `multipart/form-data` via `reqwest`. **Never hardcode SMTP credentials, API keys, or secret tokens in the desktop client.**
+  - **Mock (`MockSupportTransport`)**: Clean fallback when `MIG_SUPPORT_ENDPOINT` is unset. Logs a sanitized `[BE] [INFO] [support.mock]` summary (ticket ID, route, whether log/image were attached — never raw user email/description) and returns `{ ticketId, mode: "mock" }`.
 
 [← Back to PRD Index](../README.md)
