@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { paraglideVitePlugin } from "@inlang/paraglide-js";
 import { sveltekit } from "@sveltejs/kit/vite";
 import { svelteTesting } from "@testing-library/svelte/vite";
 import type { Plugin } from "vite";
@@ -85,7 +86,17 @@ function createLucideDirectImportPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [createLucideDirectImportPlugin(), sveltekit(), svelteTesting()],
+  plugins: [
+    createLucideDirectImportPlugin(),
+    sveltekit(),
+    paraglideVitePlugin({
+      project: "./project.inlang",
+      outdir: "./src/lib/paraglide",
+      strategy: ["url", "cookie", "baseLocale"],
+      emitTsDeclarations: true,
+    }),
+    svelteTesting(),
+  ],
   test: {
     environment: "jsdom",
     setupFiles: ["./src/tests/setup.ts"],

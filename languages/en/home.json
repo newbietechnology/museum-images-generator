@@ -1,3 +1,21 @@
 {
-    "$schema": "https://inlang.com/schema/inlang-message-format"
+  "$schema": "https://inlang.com/schema/inlang-message-format",
+  "home_nav_settings_aria": "Open settings",
+  "home_nav_settings_tooltip": "Settings",
+  "home_hero_title_prefix": "Every Tool You Need to",
+  "home_hero_title_highlight": "Edit Images for Free",
+  "home_hero_subtitle": "Fast, private, offline image editor with high-quality results.",
+  "home_category_all": "All",
+  "home_category_edit": "Edit",
+  "home_category_convert": "Convert",
+  "home_category_create": "Create",
+  "home_category_ai": "AI",
+  "home_tool_compress_title": "Compress Image",
+  "home_tool_remove_bg_title": "Remove Background",
+  "home_tool_convert_title": "Convert Format",
+  "home_tool_thumbnail_title": "Thumbnail Generator",
+  "home_tool_enhance_title": "Upscale Image",
+  "home_tool_erase_title": "Erase Object",
+  "home_pagination_prev": "Previous",
+  "home_pagination_next": "Next"
 }

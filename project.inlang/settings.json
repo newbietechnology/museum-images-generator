@@ -7,12 +7,15 @@
 	"plugin.inlang.messageFormat": {
 		"pathPattern": [
 			"./languages/{locale}/home.json",
-			"./languages/{locale}/settings.json"
+			"./languages/{locale}/settings.json",
+			"./languages/{locale}/common.json",
+			"./languages/{locale}/tools.json",
+			"./languages/{locale}/errors.json"
 		]
 	},
 	"baseLocale": "en",
 	"locales": [
 		"en",
-		"es"
+		"id"
 	]
 }
