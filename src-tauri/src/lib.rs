@@ -4,6 +4,7 @@ pub mod services;
 pub mod utils;
 
 use crate::services::config_store::{ConfigStore, SETTINGS_FILENAME};
+use crate::services::image_ops::{PREVIEW_CACHE_SUBDIR, PreviewCache};
 use crate::services::job_queue::JobQueue;
 use tauri::Manager;
 
@@ -28,6 +29,9 @@ pub fn run() {
             let store = ConfigStore::load_or_default(settings_path.clone())
                 .unwrap_or_else(|_| ConfigStore::with_defaults(settings_path));
             app.manage(store);
+
+            let preview_cache_dir = app.path().app_cache_dir()?.join(PREVIEW_CACHE_SUBDIR);
+            app.manage(PreviewCache::new(preview_cache_dir));
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
@@ -35,6 +39,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             greet,
+            commands::image_ops::get_image_info,
             commands::jobs::enqueue_job,
             commands::jobs::cancel_job,
             commands::jobs::list_jobs,

@@ -2,6 +2,7 @@ use crate::model::error::AppError;
 use crate::model::provider::ExecutionProvider;
 use crate::utils::concurrency::is_valid_concurrent_jobs;
 pub use crate::utils::concurrency::{MAX_CONCURRENT_JOBS, MIN_CONCURRENT_JOBS};
+use crate::utils::path::{MAX_FILENAME_SUFFIX_LEN, is_invalid_filename_char};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Default value for `AppSettings::max_concurrent_jobs`.
@@ -9,9 +10,6 @@ pub const DEFAULT_MAX_CONCURRENT_JOBS: u8 = 2;
 
 /// Default filename suffix appended to processed outputs.
 pub const DEFAULT_FILENAME_SUFFIX: &str = "_processed";
-
-/// Maximum allowed length for `OutputConfig::filename_suffix`.
-const MAX_SUFFIX_LEN: usize = 64;
 
 /// Supported UI theme modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -205,9 +203,9 @@ fn validate_optional_dir(field: &str, value: Option<&str>) -> Result<(), AppErro
 }
 
 fn validate_filename_suffix(suffix: &str) -> Result<(), AppError> {
-    if suffix.len() > MAX_SUFFIX_LEN {
+    if suffix.len() > MAX_FILENAME_SUFFIX_LEN {
         return Err(AppError::ErrValidation(format!(
-            "output.filename_suffix must be at most {MAX_SUFFIX_LEN} characters"
+            "output.filename_suffix must be at most {MAX_FILENAME_SUFFIX_LEN} characters"
         )));
     }
     if suffix.chars().any(is_invalid_filename_char) {
@@ -216,10 +214,6 @@ fn validate_filename_suffix(suffix: &str) -> Result<(), AppError> {
         ));
     }
     Ok(())
-}
-
-fn is_invalid_filename_char(ch: char) -> bool {
-    ch.is_control() || matches!(ch, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
 }
 
 /// Distinguishes omitted JSON keys (`None`) from explicit `null` (`Some(None)`)
