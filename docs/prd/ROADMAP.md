@@ -84,7 +84,7 @@ flowchart LR
 
 ### Frontend (Svelte)
 > **Context**: [features/core-workspace.md](./features/core-workspace.md) · [frontend/architecture-and-folders.md](./frontend/architecture-and-folders.md) · [frontend/components-inventory.md](./frontend/components-inventory.md) · [frontend/state-and-ipc.md](./frontend/state-and-ipc.md) · [frontend/i18n-and-theming.md](./frontend/i18n-and-theming.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md)
-- [ ] **`M0-FE-01`** *(Frontend · 1.0d · dep: `M0-UX-02`)* — Switch `project.inlang/settings.json` locales from `["en", "es"]` to `["en", "id"]`; add `common`, `tools`, `errors` JSON namespaces. `[FR-SET-05]`
+- [x] **`M0-FE-01`** *(Frontend · 1.0d · dep: `M0-UX-02`)* — Switch `project.inlang/settings.json` locales from `["en", "es"]` to `["en", "id"]`; add `common`, `tools`, `errors` JSON namespaces. `[FR-SET-05]`
 - [ ] **`M0-FE-02`** *(Frontend · 1.5d · dep: `M0-FE-01`)* — Build `ThemeSwitcher` (`Light`/`Dark`/`System`), `LanguageSwitcher` (`id`/`en`), and `FontSize` scale sync. `[FR-SET-04, FR-SET-05]`
 - [ ] **`M0-FE-03`** *(Frontend · 2.5d · dep: `M0-UX-01`)* — Build shared `workspace/` components (`ToolUploadStep`, `ToolProcessLayout`, `Dropzone`, `OptionsSidebar`, `ToolResultStep`) and `/maintenance`. `[FR-CORE-04, FR-CORE-06]`
 - [ ] **`M0-FE-04`** *(Frontend · 2.5d · dep: `M0-FE-03`)* — Build `BeforeAfterSlider` (zoom/pan/fit) and `ToolLoadingStep` / `JobProgress` with Cancel. `[FR-CORE-05, FR-CORE-07]`
