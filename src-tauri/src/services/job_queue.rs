@@ -3,6 +3,10 @@ use crate::model::job::{
     JOB_PROGRESS_EVENT, JobHandle, JobKind, JobPayload, JobProgressEvent, JobStatus, JobSummary,
     MessageParam,
 };
+use crate::utils::concurrency::{
+    MAX_CONCURRENT_JOBS as SHARED_MAX_CONCURRENT_JOBS,
+    MIN_CONCURRENT_JOBS as SHARED_MIN_CONCURRENT_JOBS, clamp_concurrent_jobs,
+};
 use rayon::prelude::*;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -14,9 +18,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// Minimum allowed concurrent jobs.
-pub const MIN_CONCURRENT_JOBS: usize = 1;
+pub const MIN_CONCURRENT_JOBS: usize = SHARED_MIN_CONCURRENT_JOBS as usize;
 /// Maximum allowed concurrent jobs (`settings.max_concurrent_jobs` upper bound).
-pub const MAX_CONCURRENT_JOBS: usize = 4;
+pub const MAX_CONCURRENT_JOBS: usize = SHARED_MAX_CONCURRENT_JOBS as usize;
 /// Default concurrent job limit (safe for 8 GB laptops / AI VRAM contention).
 pub const DEFAULT_CONCURRENT_JOBS: usize = 1;
 
@@ -219,7 +223,7 @@ impl Default for JobQueue {
 impl JobQueue {
     /// Creates a new queue bounded to `max_concurrent_jobs` clamped within `1..=4`.
     pub fn new(max_concurrent_jobs: usize) -> Self {
-        let bounded = max_concurrent_jobs.clamp(MIN_CONCURRENT_JOBS, MAX_CONCURRENT_JOBS);
+        let bounded = clamp_concurrent_jobs(max_concurrent_jobs);
         Self {
             semaphore: Arc::new(Semaphore::new(bounded)),
             max_concurrent_jobs: bounded,

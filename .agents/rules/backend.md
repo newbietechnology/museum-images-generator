@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: Rust and Tauri 2 backend rules for src-tauri/ covering 3-layer architecture, async Tokio/Rayon job queues, typed AppError handling, atomic file writes, batch scope, and sidecar temp hygiene.
+description: Rust and Tauri 2 backend rules for src-tauri/ covering strict module boundaries (commands, services, model, utils), async Tokio/Rayon job queues, typed AppError handling, atomic file writes, batch scope, and sidecar temp hygiene.
 ---
 
 # Backend Rules (Tauri 2 & Rust)
@@ -11,13 +11,16 @@ Apply these rules whenever creating, editing, or reviewing Rust code or configur
 
 ---
 
-## 1. Strict 3-Layer Rust Boundaries
+## 1. Strict Rust Module Boundaries (`commands` / `services` / `model` / `utils`)
 
 | Module (`src-tauri/src/`) | Responsibility | Forbidden |
 | :--- | :--- | :--- |
 | `commands/` | Thin `#[tauri::command]` controllers: validate args, grab `tauri::State`, call `services/`, return `Result<T, AppError>` | Heavy codec/AI logic, direct raw file mutation loops |
-| `services/` | Pure, window-independent domain engines (`job_queue`, `compress`, `convert`, `ort_runtime`, `vlm_runtime`, `sidecar_yt`, `model_manager`, `runtime_manager`, `config_store`, `file_ops`) | Tight coupling to Tauri Webview DOM or hardcoded UI strings |
+| `services/` | Window-independent domain engines & stateful orchestration (`job_queue`, `compress`, `convert`, `ort_runtime`, `vlm_runtime`, `sidecar_yt`, `model_manager`, `runtime_manager`, `config_store`, `file_ops`, `logger`) | Tight coupling to Tauri Webview DOM or hardcoded UI strings |
 | `model/` | Shared `serde` DTOs (`job`, `settings`, `catalog`, `runtime`, `provider`), `ExecutionProvider`, and `AppError` | Side effects, I/O, or network calls |
+| `utils/` | Pure, stateless helper functions reused by **2 or more Rust files** (e.g., filename/path sanitization, hashing, byte/string formatting, pure math) | Business state, `tauri::State`, IPC commands, heavy domain orchestration, or `.unwrap()`/`.expect()`/`panic!()` |
+
+- **ALWAYS** extract pure, stateless Rust helpers used across **2 or more files** into `src-tauri/src/utils/` instead of duplicating helper logic across `commands/` or `services/`. Keep unit tests for `utils/` in `src-tauri/tests/` (zero inline `#[cfg(test)]`).
 
 ---
 
