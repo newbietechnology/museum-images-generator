@@ -133,8 +133,9 @@ museum-images-generator/
 │       ├── ipc/                        [Update]   Typed invoke() wrappers & event listeners
 │       ├── stores/                     [Update]   Svelte 5 Runes stores (.svelte.ts)
 │       ├── hooks/                      [Update]   Keyboard shortcuts, drag-drop, media queries
-│       ├── types/                      [Planned]  Shared TypeScript DTOs matching Rust models
-│       ├── utils.ts                    [Existing] cn() class helper & formatting utilities
+│       ├── types/                      [Planned]  Mandatory centralized TS types & DTOs matching Rust models
+│       ├── utils/                      [Planned]  Pure stateless helpers reused by 2+ files (<domain>.ts; no index.ts)
+│       ├── utils.ts                    [Existing] shadcn-svelte cn() & element-type shim only (keep intact)
 │       └── paraglide/                  [Existing] Auto-generated i18n runtime (read-only)
 │   └── tests/                          [Existing] Dedicated Vitest tests, setup.ts & Tauri IPC mocks (mirrors src/)
 └── src-tauri/                          [Existing] Tauri 2 Rust backend root
@@ -151,7 +152,8 @@ museum-images-generator/
         ├── lib.rs                      [Update]   Register plugins, managed state, & commands
         ├── commands/                   [Update]   Thin Tauri command handlers
         ├── services/                   [Update]   Core image, AI, sidecar, queue & config services
-        └── model/                      [Update]   DTO structs, manifest catalog, AppError
+        ├── model/                      [Update]   DTO structs, manifest catalog, AppError
+        └── utils/                      [Planned]  Pure stateless Rust helpers reused by 2+ files
 ```
 
 ---
@@ -185,9 +187,11 @@ museum-images-generator/
 | `src/lib/ipc/` | **Single gateway to Rust**. Wraps `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`) into strongly typed TypeScript functions (`client.ts`, `jobs.ts`, `models.ts`, `settings.ts`, `thumbnail.ts`, `events.ts`). Automatically parses Rust `AppError` codes into UI-friendly error objects. UI components should never call `invoke()` directly. |
 | `src/lib/stores/` | Reactive global state built with **Svelte 5 Runes** (`*.svelte.ts`):<br>• `settings.svelte.ts` — synced with Rust `settings.json` (theme, locale, font size, performance tier, output defaults).<br>• `jobs.svelte.ts` — live job map driven by `job://progress` events.<br>• `models.svelte.ts` — installed model registry & download progress (`model://download-progress`).<br>• `workspace.svelte.ts` — transient active tool step (`upload | process | loading | result`) and batch selection state. |
 | `src/lib/hooks/` | Reusable reactive browser/desktop behaviors: `useShortcuts.svelte.ts` (`Ctrl+O`, `Ctrl+S`, `Ctrl+Z/Y`, `Esc`), `useDropzone.svelte.ts` (Tauri native file-drop events), and `useSystemTheme.svelte.ts` (`prefers-color-scheme` listener). |
-| `src/lib/types/` | Pure TypeScript interfaces and enums (`ipc.ts`, `models.ts`, `editor.ts`, `thumbnail.ts`) that mirror Rust `serde` structs in `src-tauri/src/model/`. |
+| `src/lib/types/` | **Mandatory sole home** for shared TypeScript interfaces, enums, domain types, and IPC DTOs (`ipc.ts`, `models.ts`, `settings.ts`, `editor.ts`, `thumbnail.ts`) mirroring Rust `serde` structs in `src-tauri/src/model/`. Never duplicate shared types inline across `.svelte`, `stores/`, or `ipc/` files. |
+| `src/lib/utils.ts` | Compatibility shim for `shadcn-svelte` (`cn()` + `WithoutChild*`/`WithElementRef` helper types) so `"$lib/utils.js"` imports in `ui/` never break. Do not place project domain helpers here. |
+| `src/lib/utils/` | Pure, stateless helper modules (`<domain>.ts`, e.g., `format.ts`, `mask.ts`, `validation.ts`) extracted whenever logic is reused by **2 or more files**. Import by explicit path (`$lib/utils/format`) and **never** add `utils/index.ts` (prevents shadowing against `src/lib/utils.ts`). Zero IPC calls, Svelte stores, or DOM side effects. |
 | `src/lib/paraglide/` | Auto-generated output from Paraglide compiler. Imported as `m.some_key()` in `.svelte` files. **Never edit manually.** |
-| `src/tests/` | **Dedicated frontend test root** (Vitest + `@testing-library/svelte` + `jsdom`). Houses `setup.ts`, `tauri-mocks.ts`, and all `*.test.ts` / `*.spec.ts` files mirroring `src/` paths. Never co-locate tests in `src/lib/` or `src/routes/`. |
+| `src/tests/` | **Dedicated frontend test root** (Vitest + `@testing-library/svelte` + `jsdom`). Houses `setup.ts`, `tauri-mocks.ts`, and all `*.test.ts` / `*.spec.ts` files mirroring `src/` paths (including `src/tests/lib/utils/`). Never co-locate tests in `src/lib/` or `src/routes/`. |
 
 ---
 
@@ -200,7 +204,8 @@ museum-images-generator/
 | `src-tauri/src/commands/` | **Thin IPC controller layer**. Every file exposes `#[tauri::command]` functions that validate inputs, grab managed `tauri::State`, delegate work to `services/`, and return `Result<T, AppError>`:<br>• `jobs.rs` (`enqueue_job`, `cancel_job`, `list_jobs`)<br>• `image_ops.rs` (`get_image_info`, `create_preview`)<br>• `ai_ops.rs` (`get_hardware_info`, `check_model_ready`)<br>• `thumbnail.rs` (`yt_fetch_metadata`, `yt_download_official_thumbnail`, `update_ytdlp`)<br>• `models.rs` (`list_models`, `download_model`, `cancel_model_download`, `delete_model`, `set_default_model`, `import_model`)<br>• `settings.rs` (`get_settings`, `update_settings`, `clear_cache`). |
 | `src-tauri/src/services/` | **Core business logic & processing engines** (pure Rust, unit-testable independently of Tauri window state):<br>• `job_queue.rs` — Tokio `Semaphore` + Rayon blocking worker pool + `CancellationToken` registry emitting `job://progress`.<br>• `compress.rs` — Dedicated high-efficiency encoders (`mozjpeg`, `oxipng`, `webp`, `ravif`), EXIF stripping, max-dimension scaling, and target-KB binary search.<br>• `convert.rs` — 8×8 format matrix, CMYK/16-bit sRGB normalization, alpha background fill, and multi-size `.ico` builder.<br>• `ort_runtime.rs` — ONNX Runtime (`ort`) session cache, **DirectML GPU → CPU fallback**, idle session unloading, and pipelines for `BiRefNet-lite`/`IS-Net` (Remove BG), tiled `Real-ESRGAN` (Upscale), `MI-GAN`/`LaMa` (Erase), and `YuNet` (Face scoring).<br>• `vlm_runtime.rs` — Local `llama.cpp` GGUF Vision-Language Model runner (`SmolVLM-500M` / `Moondream2` / optional `Qwen2.5-VL-3B`) for video frame ranking, headline generation, and title ideas.<br>• `sidecar_yt.rs` — Spawns and monitors `yt-dlp` & LGPL `ffmpeg`, manages isolated UUID session temp folders, and enforces automatic temp video deletion.<br>• `model_manager.rs` — Reads `manifest.json`, performs resumable `reqwest` streaming downloads with `model://download-progress`, verifies SHA-256 (`sha2`), and handles storage folder migration.<br>• `config_store.rs` — Atomic read/write of `settings.json` in `$APPCONFIG`.<br>• `file_ops.rs` — Output path resolution, filename suffix templates (`{name}_nobg`), overwrite conflict protection (`Auto-rename (1)`), and recursive folder traversal. |
 | `src-tauri/src/model/` | Shared domain types & serialization contracts (`serde::Serialize`/`Deserialize`):<br>• `job.rs` — `JobKind`, `JobPayload`, `JobStatus`, `JobProgressEvent`, `JobHandle`.<br>• `settings.rs` — `AppSettings` (theme, locale, font size, performance tier `Eco/Balanced/UltraHigh`, execution provider, output config).<br>• `catalog.rs` — `ModelManifest`, `ModelEntry`, `ModelStatus`.<br>• `provider.rs` — Repurposed from empty stub into `ExecutionProvider` (`Auto`, `DirectML`, `Cpu`) and `HardwareInfo` structs.<br>• `error.rs` — Typed `AppError` enum (`thiserror`) mapping every failure to a stable `error_code` for frontend i18n lookup. |
-| `src-tauri/tests/` | **Dedicated Rust test root** for all unit and integration tests (importing `museum_image_generator_lib`; zero inline `#[cfg(test)]` blocks in `src-tauri/src/`) plus `fixtures/` containing canonical golden sample images (`RGB`, `Alpha PNG`, `CMYK`, `GIF`, `WebP`, `AVIF`, `BMP`, `TIFF`, `ICO`) for format round-trip and codec regression testing. |
+| `src-tauri/src/utils/` | Pure, stateless Rust helper functions reused by **2 or more files** (e.g., filename/path sanitization, hashing, byte/string formatting, pure math) with zero business state, IPC coupling, or panics. Domain orchestration and stateful I/O stay in `services/`. |
+| `src-tauri/tests/` | **Dedicated Rust test root** for all unit and integration tests — including tests for `src-tauri/src/utils/` helpers (importing `museum_image_generator_lib`; zero inline `#[cfg(test)]` blocks in `src-tauri/src/`) — plus `fixtures/` containing canonical golden sample images (`RGB`, `Alpha PNG`, `CMYK`, `GIF`, `WebP`, `AVIF`, `BMP`, `TIFF`, `ICO`) for format round-trip and codec regression testing. |
 | `src-tauri/benches/` | `criterion` micro-benchmarks measuring Remove BG, Upscale, Inpaint, and Compression latency against the PRD KPIs. |
 
 ---
@@ -276,7 +281,7 @@ Follow this exact scaffolding order so frontend and backend engineers can work i
 
 1. **Phase 0 — Foundation & Cleanup (M0, Weeks 1–2)**
    - Fix `project.inlang/settings.json` (`es` → `id`), add `common`/`tools`/`errors` JSONs in `languages/{en,id}/`, remove unused `keyring` from `Cargo.toml`, and harden `capabilities/default.json` + CSP in `tauri.conf.json`.
-   - Scaffold `src-tauri/src/model/{error,job,settings,catalog,provider}.rs`, `services/{job_queue,config_store,file_ops}.rs`, and matching `src/lib/{types,ipc,stores}/`.
+   - Scaffold `src-tauri/src/model/{error,job,settings,catalog,provider}.rs`, `services/{job_queue,config_store,file_ops}.rs`, `utils/`, and matching `src/lib/{types,utils,ipc,stores}/`.
    - Build shared `src/lib/components/workspace/` (`ToolUploadStep`, `ToolProcessLayout`, `BeforeAfterSlider`, `BatchThumbnailGrid`, `ToolLoadingStep`, `ToolResultStep`) and `/maintenance`.
 2. **Phase 1 — Native Image Pipeline (M1, Weeks 3–4)**
    - Implement `services/{compress,convert}.rs` with `mozjpeg`, `oxipng`, `webp`, `ravif` + `src-tauri/tests/fixtures/` golden tests.

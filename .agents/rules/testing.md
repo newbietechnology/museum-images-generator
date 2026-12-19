@@ -22,8 +22,8 @@ Apply these rules before declaring any code, configuration, or i18n task complet
 
 ## 2. Dedicated Test Directories (Strict Placement Rule)
 
-- **Frontend (`src/tests/`)**: **ALL** frontend unit/component tests (`*.test.ts`, `*.spec.ts`) and shared test utilities (`setup.ts`, `tauri-mocks.ts`) **MUST** live inside `src/tests/` mirroring source paths (e.g., `src/tests/lib/components/home/HomeToolCatalog.test.ts`). **NEVER** co-locate `*.test.*` or `*.spec.*` files inside `src/lib/` or `src/routes/`, and do **NOT** put frontend tests in a repository-root `tests/` folder.
-- **Backend (`src-tauri/tests/`)**: **ALL** Rust unit and integration tests **MUST** live inside `src-tauri/tests/` (importing `museum_image_generator_lib`), with golden image fixtures in `src-tauri/tests/fixtures/`. **NEVER** add inline `#[cfg(test)]` modules inside production files under `src-tauri/src/`.
+- **Frontend (`src/tests/`)**: **ALL** frontend unit/component tests (`*.test.ts`, `*.spec.ts`) and shared test utilities (`setup.ts`, `tauri-mocks.ts`) **MUST** live inside `src/tests/` mirroring source paths — including pure helper tests under `src/tests/lib/utils/` (e.g., `src/tests/lib/utils/format.test.ts`, `src/tests/lib/components/home/HomeToolCatalog.test.ts`). **NEVER** co-locate `*.test.*` or `*.spec.*` files inside `src/lib/` or `src/routes/`, and do **NOT** put frontend tests in a repository-root `tests/` folder.
+- **Backend (`src-tauri/tests/`)**: **ALL** Rust unit and integration tests — including unit tests for `src-tauri/src/utils/` helpers — **MUST** live inside `src-tauri/tests/` (importing `museum_image_generator_lib`), with golden image fixtures in `src-tauri/tests/fixtures/`. **NEVER** add inline `#[cfg(test)]` modules inside production files under `src-tauri/src/`.
 
 ---
 

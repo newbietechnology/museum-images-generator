@@ -71,14 +71,16 @@ src-tauri/src/
 │   ├── model_manager.rs        # Manifest registry, resumable reqwest download, SHA-256 verify (canonical model_storage_dir)
 │   ├── runtime_manager.rs      # Runtime pack manifest, SHA-256 verify before extract/exec, GPU survey & CPU SIMD probe
 │   └── config_store.rs         # Atomic JSON config read/write in app_config_dir (locks model_storage_dir & runtime config)
-└── model/
-    ├── mod.rs
-    ├── provider.rs             # Repurposed from cloud provider stub -> ExecutionProvider & HardwareInfo (CPU SIMD, RAM/VRAM, GPUs)
-    ├── catalog.rs              # ModelManifest, ModelEntry, ModelStatus DTOs
-    ├── runtime.rs              # RuntimePackInfo, RuntimeChannel (Stable/Beta), RuntimeCompatibility, RuntimeProgressEvent
-    ├── job.rs                  # JobKind, JobRequest, JobProgressEvent, JobHandle
-    ├── settings.rs             # AppSettings, OutputConfig, ThemeMode, Locale, model_storage_dir, active runtime config
-    └── error.rs                # Typed AppError enum with serde error_code mapping
+├── model/
+│   ├── mod.rs
+│   ├── provider.rs             # Repurposed from cloud provider stub -> ExecutionProvider & HardwareInfo (CPU SIMD, RAM/VRAM, GPUs)
+│   ├── catalog.rs              # ModelManifest, ModelEntry, ModelStatus DTOs
+│   ├── runtime.rs              # RuntimePackInfo, RuntimeChannel (Stable/Beta), RuntimeCompatibility, RuntimeProgressEvent
+│   ├── job.rs                  # JobKind, JobRequest, JobProgressEvent, JobHandle
+│   ├── settings.rs             # AppSettings, OutputConfig, ThemeMode, Locale, model_storage_dir, active runtime config
+│   └── error.rs                # Typed AppError enum with serde error_code mapping
+└── utils/
+    └── mod.rs                  # Pure, stateless helpers reused by 2+ Rust files (path/filename helpers, hashing, formatting)
 src-tauri/tests/                # Dedicated Rust unit & integration tests (zero inline #[cfg(test)] in src/)
 ├── app_baseline.rs             # Baseline crate & PNG round-trip tests
 ├── model_error.rs              # AppError serialization & code mapping tests
@@ -87,6 +89,8 @@ src-tauri/tests/                # Dedicated Rust unit & integration tests (zero 
 ├── job_queue.rs                # Tokio/Rayon JobQueue, Semaphore & CancellationToken tests
 └── fixtures/                   # Golden test images for format round-trip regression suites
 ```
+
+> **Boundary (`services/` vs `utils/`)**: Keep stateful domain orchestration, Tauri state access, and filesystem/network/inference pipelines in `services/`. Extract pure, stateless helper functions reused across **2 or more Rust files** (with zero business state or IPC coupling) into `src-tauri/src/utils/`, and test them in `src-tauri/tests/` (zero inline `#[cfg(test)]`).
 
 ---
 

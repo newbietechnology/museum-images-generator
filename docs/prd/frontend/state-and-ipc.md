@@ -24,7 +24,7 @@
 
 ### TypeScript Event Contract (`src/lib/types/ipc.ts`)
 
-Mirrors the Rust `job://progress` event payload:
+All shared IPC DTOs, command payloads, and store contracts **must** be centralized in `src/lib/types/` (never redefined inline across `.svelte`, `stores/`, or `ipc/` files). Mirrors the Rust `job://progress` event payload:
 
 ```ts
 export type JobKind =

@@ -22,7 +22,7 @@
 
 ## 2. Target Folder Structure
 
-Building directly on the existing `src/` directories (`lib/{components,hooks,ipc,stores,paraglide}`, `routes/{+page,settings}`):
+Building directly on the existing `src/` directories (`lib/{components,hooks,ipc,stores,types,utils,paraglide}`, `lib/utils.ts`, `routes/{+page,settings}`):
 
 ```text
 src/
@@ -56,14 +56,20 @@ src/
     │   ├── settings.svelte.ts      # Theme, locale, output prefs (synced with Rust config)
     │   ├── jobs.svelte.ts          # Active/recent job map updated from job://progress events
     │   └── models.svelte.ts        # Model catalog status + active download percentages
-    ├── types/
-    │   ├── ipc.ts                  # DTOs mirroring src-tauri/src/model/*.rs
+    ├── types/                      # Mandatory centralized TS interfaces, domain types & Rust-mirroring DTOs
+    │   ├── ipc.ts                  # DTOs mirroring src-tauri/src/model/*.rs (never duplicated inline)
+    │   ├── models.ts               # Model & runtime catalog types
+    │   ├── settings.ts             # Settings & hardware info types
     │   └── editor.ts               # Mask stroke, history stack, thumbnail layer types
+    ├── utils.ts                    # shadcn-svelte cn() & element-type shim only (do not add domain helpers)
+    ├── utils/                      # Pure stateless helpers reused by 2+ files (explicit imports; no index.ts)
+    │   ├── format.ts               # Byte size, duration, percent & dimension formatting
+    │   └── mask.ts                 # DPI/coordinate & canvas mask helper math
     └── paraglide/                  # Generated Paraglide output (do not edit manually)
 └── tests/                          # Dedicated Vitest unit/component tests & Tauri mocks (mirrors src/)
     ├── setup.ts                    # Vitest jsdom & Tauri IPC mock bootstrap
     ├── tauri-mocks.ts              # Shared invoke/listen mock helpers
-    └── lib/                        # Mirrors src/lib/** (e.g., lib/components/home/*.test.ts)
+    └── lib/                        # Mirrors src/lib/** (e.g., lib/utils/*.test.ts, lib/components/home/*.test.ts)
 ```
 
 ---
@@ -80,9 +86,11 @@ src/
 ## 4. Coding Conventions
 
 - Use TypeScript strict typing; avoid `any` in IPC payloads.
+- **Centralized Types (`src/lib/types/`)**: Define all shared TypeScript interfaces, enums, domain types, and Rust-mirroring DTOs in `src/lib/types/` — never duplicate shared types inline across `.svelte`, `stores/`, or `ipc/` files.
+- **Pure Reusable Helpers (`src/lib/utils/`)**: Whenever a pure, stateless helper is reused by **2 or more files**, extract it into `src/lib/utils/<domain>.ts` (imported explicitly as `$lib/utils/<domain>`). Keep `src/lib/utils.ts` strictly as the `shadcn-svelte` shim (`cn` + `WithoutChild*`/`WithElementRef`) so `"$lib/utils.js"` imports remain intact, and **never** create `src/lib/utils/index.ts`. Keep `utils/` free of IPC calls, Svelte stores, and DOM side effects.
 - Use Svelte 5 Runes (`$state`, `$derived`, `$props`) consistently—do not mix legacy Svelte 4 `writable` stores with new Runes modules.
-- Filename conventions: `PascalCase.svelte` for components, `kebab-case` for route folders, `camelCase.ts` / `*.svelte.ts` for utilities and Rune stores.
-- Place all frontend test files (`*.test.ts`, `*.spec.ts`) and test helpers inside `src/tests/` mirroring source paths—never co-locate tests in `src/lib/` or `src/routes/`.
+- Filename conventions: `PascalCase.svelte` for components, `kebab-case` for route folders, `camelCase.ts` / `*.svelte.ts` for utilities, types, and Rune stores.
+- Place all frontend test files (`*.test.ts`, `*.spec.ts` — including unit tests for `src/lib/utils/` under `src/tests/lib/utils/`) and test helpers inside `src/tests/` mirroring source paths—never co-locate tests in `src/lib/` or `src/routes/`.
 - Every PR must pass `pnpm lint`, `pnpm check` (`svelte-check`), `pnpm check:i18n`, `pnpm lint:i18n`, and `pnpm test`.
 
 ---
