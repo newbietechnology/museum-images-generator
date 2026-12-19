@@ -60,6 +60,10 @@ src/
     │   ├── ipc.ts                  # DTOs mirroring src-tauri/src/model/*.rs
     │   └── editor.ts               # Mask stroke, history stack, thumbnail layer types
     └── paraglide/                  # Generated Paraglide output (do not edit manually)
+└── tests/                          # Dedicated Vitest unit/component tests & Tauri mocks (mirrors src/)
+    ├── setup.ts                    # Vitest jsdom & Tauri IPC mock bootstrap
+    ├── tauri-mocks.ts              # Shared invoke/listen mock helpers
+    └── lib/                        # Mirrors src/lib/** (e.g., lib/components/home/*.test.ts)
 ```
 
 ---
@@ -78,7 +82,8 @@ src/
 - Use TypeScript strict typing; avoid `any` in IPC payloads.
 - Use Svelte 5 Runes (`$state`, `$derived`, `$props`) consistently—do not mix legacy Svelte 4 `writable` stores with new Runes modules.
 - Filename conventions: `PascalCase.svelte` for components, `kebab-case` for route folders, `camelCase.ts` / `*.svelte.ts` for utilities and Rune stores.
-- Every PR must pass `pnpm lint`, `pnpm check` (`svelte-check`), `pnpm check:i18n`, and `pnpm lint:i18n`.
+- Place all frontend test files (`*.test.ts`, `*.spec.ts`) and test helpers inside `src/tests/` mirroring source paths—never co-locate tests in `src/lib/` or `src/routes/`.
+- Every PR must pass `pnpm lint`, `pnpm check` (`svelte-check`), `pnpm check:i18n`, `pnpm lint:i18n`, and `pnpm test`.
 
 ---
 

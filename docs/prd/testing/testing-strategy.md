@@ -27,15 +27,18 @@ flowchart TD
 
 ## 2. Unit & Integration Testing
 
-### Rust Unit & Integration Tests (`cargo test`)
-- **Unit Tests**: Output filename conflict resolution (`Auto-rename (1)`), EXIF stripping verification, model manifest JSON parsing & SHA-256 checksum validation, `CancellationToken` state transitions, and `AppError` serialization.
+> **Dedicated Test Directory Rule**: Never co-locate tests with production code. All frontend tests live in `src/tests/` (never in `src/lib/`, `src/routes/`, or a repository-root `tests/`), and all Rust unit & integration tests live in `src-tauri/tests/` (zero inline `#[cfg(test)]` modules inside `src-tauri/src/`).
+
+### Rust Unit & Integration Tests (`src-tauri/tests/`, `cargo test`)
+- **Dedicated Test Suites (`src-tauri/tests/*.rs`)**: Output filename conflict resolution (`Auto-rename (1)`), EXIF stripping verification, model manifest JSON parsing & SHA-256 checksum validation, `CancellationToken` state transitions, `JobQueue` concurrency/progress, and `AppError`/`HardwareInfo` serialization—importing the library crate (`museum_image_generator_lib`).
 - **Golden-Image Integration Tests (`src-tauri/tests/fixtures/`)**:
   - Store small canonical test images (`sample_rgb.jpg`, `sample_alpha.png`, `sample_anim.gif`, `sample_cmyk.jpg`, `sample_webp.webp`, `sample_avif.avif`, `sample.bmp`, `sample.tiff`, `sample.ico`).
   - **Format Round-Trip Matrix**: Verify all 8 supported input formats decode and convert cleanly to all 8 target formats (`FR-CNV-01`), including multi-size `.ico` header checks and alpha-to-JPEG fill verification.
   - **AI Pipeline Smoke Tests**: Run `ort_runtime` inference on tiny fixture images (cached in CI or mocked in PRs, full weights in nightly/manual benchmark runs).
 
-### Frontend Unit & Component Tests (`Vitest`)
-- **New `devDependencies` to add**: `vitest`, `@testing-library/svelte`, `jsdom` (mocking `@tauri-apps/api/core` `invoke` and `listen`).
+### Frontend Unit & Component Tests (`src/tests/`, `Vitest`)
+- **Test Harness (`src/tests/setup.ts`, `src/tests/tauri-mocks.ts`)**: `vitest`, `@testing-library/svelte`, and `jsdom` mocking `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`).
+- **Structure**: Mirror `src/` paths inside `src/tests/` (e.g., `src/tests/lib/components/home/HomeToolCatalog.test.ts`).
 - **Coverage Targets**:
   - Runes stores (`settings.svelte.ts`, `jobs.svelte.ts`, `models.svelte.ts`).
   - Pure UI components (`BeforeAfterSlider`, `Dropzone` extension filter, `JobProgress`, `ModelRequiredBanner`, `ThemeSwitcher`, `LanguageSwitcher`).

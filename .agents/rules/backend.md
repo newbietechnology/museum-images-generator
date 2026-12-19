@@ -24,7 +24,8 @@ Apply these rules whenever creating, editing, or reviewing Rust code or configur
 ## 2. Typed Error Handling & Zero Runtime Panics
 
 - **ALWAYS** return `Result<T, AppError>` (`thiserror` + `serde::Serialize` with stable machine-readable `code`) from every Tauri command.
-- **NEVER** use `.unwrap()`, `.expect()`, `panic!()`, or `todo!()` anywhere under `src-tauri/src/**` runtime paths (allowed **only** inside `#[cfg(test)]` tests). *Reason: An unhandled Rust panic terminates the entire desktop process.*
+- **NEVER** use `.unwrap()`, `.expect()`, `panic!()`, or `todo!()` anywhere under `src-tauri/src/**` runtime paths (allowed **only** inside dedicated test files under `src-tauri/tests/`). *Reason: An unhandled Rust panic terminates the entire desktop process.*
+- **NEVER** place inline `#[cfg(test)]` modules inside `src-tauri/src/**`; put all Rust unit and integration tests in `src-tauri/tests/` (see [testing.md](./testing.md)).
 - **NEVER** swallow `Result` errors silently or log raw image contents, personal directory listings, or session cookies; log only error codes, job IDs, timings, and sanitized paths.
 - **ALWAYS** route backend `AppError` events through the unified `services/logger.rs` file logger (`app_local_data_dir()/logs/app.log`, `[BE]` tag) via explicit `.logged(source)` / `log_with_context(source, route)` hooks with secret sanitization, CR/LF stripping, and size/line rotation.
 - **NEVER** hardcode SMTP credentials, API keys, or support secrets in client code; outbound support reporting must use the `SupportTransport` trait (`MIG_SUPPORT_ENDPOINT` env var for live `reqwest`, mock fallback when unset).
