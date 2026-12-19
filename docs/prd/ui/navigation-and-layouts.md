@@ -25,16 +25,16 @@ flowchart TD
     HOME --> T5["Erase Object (/remove-object)"]
     HOME --> T6["YouTube Thumbnail (/thumbnail)"]
 
-    T2 -. "If Model Missing" .-> SET_MOD["Settings: Models Tab (#models)"]
+    T2 -. "If Model Missing" .-> SET_MOD["Settings: Model Tab (#models)"]
     T4 -. "If Model Missing" .-> SET_MOD
     T5 -. "If Model Missing" .-> SET_MOD
     T6 -. "If VLM Missing (Optional)" .-> SET_MOD
 
+    SET --> SET_GEN["General Tab (Theme, Language, Font, Output & Cache)"]
+    SET --> SET_HW["Hardware Tab (CPU SIMD, RAM/VRAM, GPU Status)"]
+    SET --> SET_RT["Runtime Tab (Active Engine, Channels, Plugins)"]
     SET --> SET_MOD
-    SET --> SET_APP["Appearance Tab (Theme)"]
-    SET --> SET_LANG["Language Tab (id / en)"]
-    SET --> SET_GEN["General & Sidecars Tab"]
-    SET --> SET_ABT["About & Licenses Tab"]
+    SET --> SET_ABT["About Tab (Version & Licenses)"]
 ```
 
 ---

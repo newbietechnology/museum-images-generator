@@ -26,7 +26,7 @@ Apply these rules whenever creating, editing, or reviewing files under `src/`, `
 | :--- | :--- | :--- |
 | `src/routes/**/+page.svelte` | Thin route composition, layout wiring, local transient UI state | Raw `invoke()` / `listen()` calls, heavy business logic |
 | `src/lib/components/ui/**` | Domain-agnostic `shadcn-svelte` / `bits-ui` primitives | Feature business logic, store mutations, Tauri IPC |
-| `src/lib/stores/*.svelte.ts` | Global reactive Rune state (`settings`, `jobs`, `models`) synced via `src/lib/ipc/` | Direct raw `invoke()` calls bypassing `src/lib/ipc/client.ts` |
+| `src/lib/stores/*.svelte.ts` | Global reactive Rune state (`settings`, `jobs`, `models`, `runtimes`) synced via `src/lib/ipc/` | Direct raw `invoke()` calls bypassing `src/lib/ipc/client.ts` |
 | `src/lib/ipc/**` | **Sole gateway** calling `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`); catches & maps Rust `AppError.code` | UI rendering or DOM manipulation |
 | `src/lib/paraglide/**` | Auto-generated i18n runtime (read-only import `m.*()`) | Manual edits of any kind |
 | `src/tests/**` | **Sole location** for all frontend unit/component tests (`*.test.ts`, `*.spec.ts`), Vitest setup, and Tauri mocks | Production app code; co-locating tests in `src/lib/` or `src/routes/` |
@@ -38,6 +38,7 @@ Apply these rules whenever creating, editing, or reviewing files under `src/`, `
 - **ALWAYS** inspect `src/lib/components/ui/` first and reuse installed `shadcn-svelte` primitives (`Button`, `Card`, `Select`, `Separator`, `Sheet`, `Tabs`, `Pagination`, etc.) with built-in variants and `cn()` before writing custom markup.
 - **ALWAYS** use `flex` + `gap-*` (not `space-y-*`/`space-x-*`), `size-*` for square elements, semantic Tailwind tokens (`bg-background`, `text-muted-foreground`), and neutral mid-gray/checkerboard backdrops for image preview/canvas viewports across both Light and Dark themes.
 - **ALWAYS** preserve WCAG AA contrast (`>= 4.5:1` text), full keyboard reachability (`Tab`, `Esc`, `Ctrl+O/S/Z/Y`), and ARIA semantics (`aria-label` on icon buttons, `role="progressbar"`, `Sheet.Title`/`Dialog.Title`).
+- **ALWAYS** structure `/settings` around the canonical **5-tab Settings architecture** (`General`, `Hardware`, `Runtime`, `Model`, `About`): `Hardware` displays live CPU SIMD/compatibility, RAM/VRAM, and GPU cards; `Runtime` manages active runtime selection, auto-update, `Stable`/`Beta` update channels, and searchable/filterable third-party engine packs; `Model` manages browsable downloadable models and the canonical `model_storage_dir` folder picker (`settings.json`).
 
 ---
 
