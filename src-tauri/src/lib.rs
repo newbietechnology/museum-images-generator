@@ -2,7 +2,9 @@ pub mod commands;
 pub mod model;
 pub mod services;
 
+use crate::services::config_store::{ConfigStore, SETTINGS_FILENAME};
 use crate::services::job_queue::JobQueue;
+use tauri::Manager;
 
 /// Formats the baseline greeting response returned by the `greet` command.
 pub fn format_greeting(name: &str) -> String {
@@ -19,6 +21,14 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .manage(JobQueue::default())
+        .setup(|app| {
+            let config_dir = app.path().app_config_dir()?;
+            let settings_path = config_dir.join(SETTINGS_FILENAME);
+            let store = ConfigStore::load_or_default(settings_path.clone())
+                .unwrap_or_else(|_| ConfigStore::with_defaults(settings_path));
+            app.manage(store);
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
@@ -26,7 +36,9 @@ pub fn run() {
             greet,
             commands::jobs::enqueue_job,
             commands::jobs::cancel_job,
-            commands::jobs::list_jobs
+            commands::jobs::list_jobs,
+            commands::settings::get_settings,
+            commands::settings::update_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
