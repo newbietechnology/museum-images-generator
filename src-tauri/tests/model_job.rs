@@ -58,4 +58,3 @@ fn job_status_terminal_flags_match_state_machine() {
     assert!(JobStatus::Failed.is_terminal());
     assert!(JobStatus::Cancelled.is_terminal());
 }
-

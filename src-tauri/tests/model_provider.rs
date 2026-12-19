@@ -27,4 +27,3 @@ fn hardware_info_serde_roundtrip_uses_camel_case() {
         serde_json::from_value(json).expect("HardwareInfo should deserialize");
     assert_eq!(decoded, info);
 }
-

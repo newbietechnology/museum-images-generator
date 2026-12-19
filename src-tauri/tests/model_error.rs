@@ -72,4 +72,3 @@ fn display_formats_messages() {
     );
     assert_eq!(AppError::ErrCancelled.to_string(), "Operation cancelled");
 }
-
