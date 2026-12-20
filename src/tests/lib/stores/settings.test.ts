@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as m from "$lib/paraglide/messages";
 import { deLocalizeUrl, getLocale, strategy } from "$lib/paraglide/runtime";
 import { createSettingsStore } from "$lib/stores/settings.svelte";
 import { DEFAULT_APP_SETTINGS, type AppSettings } from "$lib/types/settings";
@@ -188,7 +189,7 @@ describe("settingsStore (Svelte 5 Runes)", () => {
     expect(await store.setTheme("light")).toBe(false);
     expect(store.theme).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
-    expect(store.error).toBe("disk read-only");
+    expect(store.error).toBe(m.errors_unknown_message());
   });
 
   it("persists browser fallback settings outside Tauri without calling invoke", async () => {
