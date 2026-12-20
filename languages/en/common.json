@@ -42,6 +42,7 @@
   "common_viewer_zoom_out_aria": "Zoom out",
   "common_viewer_zoom_fit": "Fit",
   "common_viewer_checkerboard_aria": "Toggle checkerboard backdrop",
+  "common_viewer_slider_aria": "Compare before and after position",
   "common_state_loading_elapsed_label": "Elapsed {duration}",
   "common_state_loading_cancel_hint": "Press Esc to cancel",
   "common_state_model_required_title": "AI Model Required",
