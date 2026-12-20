@@ -19,6 +19,7 @@ type ListenFn = <T>(
   handler: EventCallback<T>,
   options?: Options,
 ) => Promise<UnlistenFn>;
+type RevealItemInDirFn = (path: string | string[]) => Promise<void>;
 
 const eventListeners = new Map<string, Set<StoredCallback>>();
 let nextEventId = 1;
@@ -82,12 +83,15 @@ function defaultEmit<T>(event: string, payload?: T): Promise<void> {
   return Promise.resolve();
 }
 
+const defaultRevealItemInDir: RevealItemInDirFn = () => Promise.resolve();
+
 export const mockInvoke = vi.fn(defaultInvoke);
 export const mockConvertFileSrc = vi.fn(defaultConvertFileSrc);
 export const mockIsTauri = vi.fn(defaultIsTauri);
 export const mockListen = vi.fn(defaultListen);
 export const mockOnce = vi.fn(defaultOnce);
 export const mockEmit = vi.fn(defaultEmit);
+export const mockRevealItemInDir = vi.fn(defaultRevealItemInDir);
 
 /**
  * Dispatches a synthetic Tauri event (e.g., `job://progress`) to all currently
@@ -135,4 +139,7 @@ export function resetTauriMocks(): void {
 
   mockEmit.mockReset();
   mockEmit.mockImplementation(defaultEmit);
+
+  mockRevealItemInDir.mockReset();
+  mockRevealItemInDir.mockImplementation(defaultRevealItemInDir);
 }

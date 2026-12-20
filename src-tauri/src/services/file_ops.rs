@@ -5,12 +5,35 @@ use crate::utils::path::{
     is_invalid_filename_char, is_valid_filename_suffix, normalize_extension,
 };
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
 /// Upper bound on `Auto-rename (N)` collision attempts to guarantee termination.
 pub const MAX_AUTO_RENAME_ATTEMPTS: u32 = 10_000;
+
+/// Managed root directory handle for `$APPCACHE` temporary files (previews, session media, etc.).
+#[derive(Debug, Clone)]
+pub struct AppCacheDir {
+    cache_dir: PathBuf,
+}
+
+impl AppCacheDir {
+    /// Creates a cache directory handle rooted at `cache_dir`.
+    pub fn new(cache_dir: PathBuf) -> Self {
+        Self { cache_dir }
+    }
+
+    /// Returns the `$APPCACHE` root directory path.
+    pub fn path(&self) -> &Path {
+        &self.cache_dir
+    }
+
+    /// Deletes all cached entries inside `$APPCACHE` while preserving the root directory.
+    pub fn clear(&self) -> Result<u64, AppError> {
+        clear_cache_dir(&self.cache_dir)
+    }
+}
 
 /// Options controlling output directory, filename suffix/pattern, target extension,
 /// and collision handling when resolving processed image output paths.
@@ -197,6 +220,153 @@ pub fn write_bytes_atomically(target: &Path, bytes: &[u8]) -> Result<(), AppErro
     }
 
     Ok(())
+}
+
+/// Clears all files and subdirectories inside `cache_dir` while preserving `cache_dir` itself,
+/// returning the total number of bytes freed from deleted regular files.
+///
+/// Safety guarantees:
+/// - Returns `Ok(0)` if `cache_dir` does not exist yet.
+/// - Refuses to traverse a symlink/reparse-point root or non-directory path.
+/// - Removes symlinks/junctions inside `cache_dir` as link entries without deleting their targets.
+pub fn clear_cache_dir(cache_dir: &Path) -> Result<u64, AppError> {
+    let raw = cache_dir.as_os_str().to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err(AppError::ErrValidation(
+            "Cache directory path must not be empty".to_string(),
+        ));
+    }
+    if raw.contains('\0') {
+        return Err(AppError::ErrValidation(
+            "Cache directory path contains an invalid null byte".to_string(),
+        ));
+    }
+
+    let root_meta = match fs::symlink_metadata(cache_dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => {
+            return Err(AppError::ErrOutputNotWritable(format!(
+                "Failed to inspect cache directory '{}': {err}",
+                cache_dir.display()
+            )));
+        }
+    };
+
+    if is_symlink_or_reparse_point(&root_meta) || !root_meta.is_dir() {
+        return Err(AppError::ErrOutputNotWritable(format!(
+            "Cache path is not a regular directory: {}",
+            cache_dir.display()
+        )));
+    }
+
+    remove_dir_contents_safe(cache_dir)
+}
+
+fn remove_dir_contents_safe(dir: &Path) -> Result<u64, AppError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => {
+            return Err(AppError::ErrOutputNotWritable(format!(
+                "Failed to read cache directory '{}': {err}",
+                dir.display()
+            )));
+        }
+    };
+
+    let mut bytes_freed: u64 = 0;
+
+    for entry_result in entries {
+        let entry = match entry_result {
+            Ok(entry) => entry,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(AppError::ErrOutputNotWritable(format!(
+                    "Failed to enumerate cache directory '{}': {err}",
+                    dir.display()
+                )));
+            }
+        };
+
+        let entry_path = entry.path();
+        let meta = match fs::symlink_metadata(&entry_path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(AppError::ErrOutputNotWritable(format!(
+                    "Failed to inspect cache entry '{}': {err}",
+                    entry_path.display()
+                )));
+            }
+        };
+
+        if is_symlink_or_reparse_point(&meta) {
+            remove_symlink_entry(&entry_path)?;
+        } else if meta.is_dir() {
+            let nested_freed = remove_dir_contents_safe(&entry_path)?;
+            bytes_freed = bytes_freed.saturating_add(nested_freed);
+            match fs::remove_dir(&entry_path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(AppError::ErrOutputNotWritable(format!(
+                        "Failed to remove cache subdirectory '{}': {err}",
+                        entry_path.display()
+                    )));
+                }
+            }
+        } else {
+            let file_len = meta.len();
+            match fs::remove_file(&entry_path) {
+                Ok(()) => {
+                    bytes_freed = bytes_freed.saturating_add(file_len);
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(AppError::ErrOutputNotWritable(format!(
+                        "Failed to remove cache file '{}': {err}",
+                        entry_path.display()
+                    )));
+                }
+            }
+        }
+    }
+
+    Ok(bytes_freed)
+}
+
+fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn remove_symlink_entry(path: &Path) -> Result<(), AppError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(file_err) => match fs::remove_dir(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(AppError::ErrOutputNotWritable(format!(
+                "Failed to remove cache symlink '{}': {file_err}",
+                path.display()
+            ))),
+        },
+    }
 }
 
 fn resolve_target_dir(source_path: &Path, output_dir: Option<&Path>) -> Result<PathBuf, AppError> {
