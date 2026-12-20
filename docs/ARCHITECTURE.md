@@ -128,11 +128,12 @@ museum-images-generator/
 │       │   ├── editor/                 [Planned]  Konva MaskEditor (Erase tool & Remove-BG brush)
 │       │   ├── thumbnail/              [Planned]  YouTube 4-step wizard, ResultGrid, ThumbnailComposer
 │       │   ├── settings/               [Planned]  GeneralTab, ModelTab (Performance + ModelManager), AboutTab
+│       │   ├── <route-name>/           [Pattern]  Focused, reusable route UI blocks split from src/routes/<route-name>/+page.svelte
 │       │   ├── Navbar.svelte           [Update]   Hamburger drawer menu + quick navigation
 │       │   └── card/                   [Update]   Empty folder — remove or consolidate into ui/card
 │       ├── ipc/                        [Update]   Typed invoke() wrappers & event listeners
 │       ├── stores/                     [Update]   Svelte 5 Runes stores (.svelte.ts)
-│       ├── hooks/                      [Update]   Keyboard shortcuts, drag-drop, media queries
+│       ├── hooks/                      [Update]   Reusable route UI hooks/composables (*.svelte.ts Runes; never inline in src/routes/)
 │       ├── types/                      [Planned]  Mandatory centralized TS types & DTOs matching Rust models
 │       ├── utils/                      [Planned]  Pure stateless helpers reused by 2+ files (<domain>.ts; no index.ts)
 │       ├── utils.ts                    [Existing] shadcn-svelte cn() & element-type shim only (keep intact)
@@ -176,7 +177,7 @@ museum-images-generator/
 
 | Folder | Function & Responsibility |
 | :--- | :--- |
-| `src/routes/` | SvelteKit file-based routing (SPA mode via `+layout.ts`). Each folder maps to a top-level desktop view: `/` (Home catalog), `/compress`, `/remove-bg`, `/convert`, `/enhance`, `/remove-object`, `/thumbnail`, `/settings`, and `/maintenance` (for upcoming tools shown in Paper's pagination). Keep `+page.svelte` files thin—compose components from `src/lib/components/` and delegate state/calls to `stores/` and `ipc/`. |
+| `src/routes/` | SvelteKit file-based routing (SPA mode via `+layout.ts`). Each folder maps to a top-level desktop view: `/` (Home catalog), `/compress`, `/remove-bg`, `/convert`, `/enhance`, `/remove-object`, `/thumbnail`, `/settings`, and `/maintenance` (for upcoming tools shown in Paper's pagination). Follow **component-blocking**: keep `+page.svelte` files thin rather than holding large monolithic blocks—split distinct or growing UI sections into focused, reusable `.svelte` components under `src/lib/components/<route-name>/<ComponentName>.svelte` (e.g., `home/`, `settings/`), extract reusable UI hooks into `src/lib/hooks/*.svelte.ts`, and delegate state/calls to `stores/` and `ipc/`. |
 | `src/lib/components/ui/` | Low-level, domain-agnostic UI primitives installed via `shadcn-svelte` / `bits-ui` (`button`, `card`, `select`, `tabs`, `sheet`, `separator`, `pagination`, plus future `slider`, `dialog`, `progress`). Never put business logic or Tauri IPC calls here. |
 | `src/lib/components/layout/` | Global structural and decorative chrome shared across screens (e.g., `LayoutBackground.svelte` for the pastel blobs/stars seen across Home, Upload, Loading, Result, and Maintenance screens, plus navigation drawer/shell wrappers). |
 | `src/lib/components/home/` | Home catalog domain components: `HomeHero`, `HomeDecorations`, `HomeToolCatalog`, `ToolCategoryTabs`, `ToolCard`, `ToolPagination`, and `tool-catalog.ts` (central metadata registry for routes, colors, categories, and icons). |
@@ -186,12 +187,12 @@ museum-images-generator/
 | `src/lib/components/settings/` | Components for `/settings` matching the 3-tab Paper design: `SettingsGeneralTab.svelte` (Language, Light/Dark/Auto Appearance, Font Size), `SettingsModelTab.svelte` (Performance tiers `Eco Mode` / `Balanced` / `Ultra High` + local Model Manager cards + hardware EP selector), and `SettingsAboutTab.svelte` (version, engine stack, Check for Update, GitHub/Support links). |
 | `src/lib/ipc/` | **Single gateway to Rust**. Wraps `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`) into strongly typed TypeScript functions (`client.ts`, `jobs.ts`, `models.ts`, `settings.ts`, `thumbnail.ts`, `events.ts`). Automatically parses Rust `AppError` codes into UI-friendly error objects. UI components should never call `invoke()` directly. |
 | `src/lib/stores/` | Reactive global state built with **Svelte 5 Runes** (`*.svelte.ts`):<br>• `settings.svelte.ts` — synced with Rust `settings.json` (theme, locale, font size, performance tier, output defaults).<br>• `jobs.svelte.ts` — live job map driven by `job://progress` events.<br>• `models.svelte.ts` — installed model registry & download progress (`model://download-progress`).<br>• `workspace.svelte.ts` — transient active tool step (`upload | process | loading | result`) and batch selection state. |
-| `src/lib/hooks/` | Reusable reactive browser/desktop behaviors: `useShortcuts.svelte.ts` (`Ctrl+O`, `Ctrl+S`, `Ctrl+Z/Y`, `Esc`), `useDropzone.svelte.ts` (Tauri native file-drop events), and `useSystemTheme.svelte.ts` (`prefers-color-scheme` listener). |
+| `src/lib/hooks/` | **Mandatory home** for reusable reactive UI hooks/composables used within routes (using `*.svelte.ts` for Svelte 5 Runes, e.g., `useShortcuts.svelte.ts`, `useDropzone.svelte.ts`, `useSystemTheme.svelte.ts`). Never write reusable hook/composable logic inline inside `src/routes/`. |
 | `src/lib/types/` | **Mandatory sole home** for shared TypeScript interfaces, enums, domain types, and IPC DTOs (`ipc.ts`, `models.ts`, `settings.ts`, `editor.ts`, `thumbnail.ts`) mirroring Rust `serde` structs in `src-tauri/src/model/`. Never duplicate shared types inline across `.svelte`, `stores/`, or `ipc/` files. |
 | `src/lib/utils.ts` | Compatibility shim for `shadcn-svelte` (`cn()` + `WithoutChild*`/`WithElementRef` helper types) so `"$lib/utils.js"` imports in `ui/` never break. Do not place project domain helpers here. |
 | `src/lib/utils/` | Pure, stateless helper modules (`<domain>.ts`, e.g., `format.ts`, `mask.ts`, `validation.ts`) extracted whenever logic is reused by **2 or more files**. Import by explicit path (`$lib/utils/format`) and **never** add `utils/index.ts` (prevents shadowing against `src/lib/utils.ts`). Zero IPC calls, Svelte stores, or DOM side effects. |
 | `src/lib/paraglide/` | Auto-generated output from Paraglide compiler. Imported as `m.some_key()` in `.svelte` files. **Never edit manually.** |
-| `src/tests/` | **Dedicated frontend test root** (Vitest + `@testing-library/svelte` + `jsdom`). Houses `setup.ts`, `tauri-mocks.ts`, and all `*.test.ts` / `*.spec.ts` files mirroring `src/` paths (including `src/tests/lib/utils/`). Never co-locate tests in `src/lib/` or `src/routes/`. |
+| `src/tests/` | **Dedicated frontend test root** (Vitest + `@testing-library/svelte` + `jsdom`). Houses `setup.ts`, `tauri-mocks.ts`, and all `*.test.ts` / `*.spec.ts` files mirroring `src/` paths (including `src/tests/lib/utils/` and `src/tests/lib/hooks/`). Never co-locate tests in `src/lib/` or `src/routes/`. |
 
 ---
 

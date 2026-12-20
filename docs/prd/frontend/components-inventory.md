@@ -23,6 +23,8 @@ Verified repository components currently authored and linked in Paper (`Musseum 
 
 ## Shared Component Inventory (Planned `M0`–`M4`)
 
+> **Route Component-Blocking & Hooks Placement**: Keep `src/routes/**/+page.svelte` thin rather than holding monolithic UI blocks. Decompose distinct or growing route UI sections into focused, reusable `.svelte` components under `src/lib/components/<route-name>/<ComponentName>.svelte` (e.g., `home/`, `settings/`, `thumbnail/`), while cross-route shared building blocks live in `ui/`, `workspace/`, `editor/`, `layout/`, and `support/`. Extract any reusable route UI hook/composable logic into `src/lib/hooks/*.svelte.ts` (Svelte 5 Runes) instead of writing it inline in `src/routes/`.
+>
 > **Mandatory Paper Sync Policy**: Every new shared component below must reference its corresponding Paper (`paper.design`) artboard/frame during implementation and be linked to its Paper component via `set_component_link` (`importSource: "$lib/components/..."`) once verified. Never commit raw Paper node/component IDs. See [Paper MCP Workflow](../ui/paper-mcp-workflow.md).
 
 | Component | Purpose | Key Props | Used By | Target `importSource` (`exportName`) | Paper Sync Target & Status |

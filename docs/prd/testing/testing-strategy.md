@@ -38,11 +38,12 @@ flowchart TD
 
 ### Frontend Unit & Component Tests (`src/tests/`, `Vitest`)
 - **Test Harness (`src/tests/setup.ts`, `src/tests/tauri-mocks.ts`)**: `vitest`, `@testing-library/svelte`, and `jsdom` mocking `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`).
-- **Structure**: Mirror `src/` paths inside `src/tests/` (e.g., `src/tests/lib/utils/format.test.ts`, `src/tests/lib/components/home/HomeToolCatalog.test.ts`).
+- **Structure**: Mirror `src/` paths inside `src/tests/` (e.g., `src/tests/lib/utils/format.test.ts`, `src/tests/lib/hooks/useShortcuts.test.ts`, `src/tests/lib/components/home/HomeToolCatalog.test.ts`).
 - **Coverage Targets**:
   - Pure reusable helpers (`src/lib/utils/*.ts` tested under `src/tests/lib/utils/`).
+  - Reusable route UI hooks/composables (`src/lib/hooks/*.svelte.ts` tested under `src/tests/lib/hooks/`).
   - Runes stores (`settings.svelte.ts`, `jobs.svelte.ts`, `models.svelte.ts`).
-  - Pure UI components (`BeforeAfterSlider`, `Dropzone` extension filter, `JobProgress`, `ModelRequiredBanner`, `ThemeSwitcher`, `LanguageSwitcher`).
+  - Shared UI and route-scoped component blocks (`src/lib/components/<route-name>/<ComponentName>.svelte`, plus `BeforeAfterSlider`, `Dropzone` extension filter, `JobProgress`, `ModelRequiredBanner`, `ThemeSwitcher`, `LanguageSwitcher`).
 
 ---
 

@@ -14,7 +14,8 @@
 - **Settings Store (`settings.svelte.ts`)**: Hydrated on app startup via `get_settings` IPC command. Mutations optimistically update reactive `$state` and persist via `update_settings`.
 - **Jobs Store (`jobs.svelte.ts`)**: Subscribes once at root `+layout.svelte` to `job://progress` events, updating an internal `$state<Record<string, JobProgressEvent>>` map and exposing `$derived` selectors per tool route.
 - **Models Store (`models.svelte.ts`)**: Caches `list_models` and listens to `model://download-progress`. Provides helper `isFeatureReady(feature)` so tools know immediately whether to render `ModelRequiredBanner`.
-- **Local Route State**: Transient canvas zoom, selected presets, and undo/redo stacks live inside the tool page or editor component rather than global stores.
+- **Local Route State**: Minimal, non-reusable transient UI state (such as canvas zoom, selected presets, and undo/redo stacks) lives inside the tool page or its decomposed component block (`src/lib/components/<route-name>/<ComponentName>.svelte`) rather than global stores.
+- **Route Hooks (`src/lib/hooks/*.svelte.ts`)**: Any reusable reactive UI hook or composable logic used within a route (e.g., keyboard shortcuts, file dropzones, media queries, shared route interaction controllers) **must** be extracted into `src/lib/hooks/` using `.svelte.ts` (Svelte 5 Runes) instead of being written inline inside `src/routes/`.
 
 ---
 
@@ -24,7 +25,7 @@
 
 ### TypeScript Event Contract (`src/lib/types/ipc.ts`)
 
-All shared IPC DTOs, command payloads, and store contracts **must** be centralized in `src/lib/types/` (never redefined inline across `.svelte`, `stores/`, or `ipc/` files). Mirrors the Rust `job://progress` event payload:
+All shared IPC DTOs, command payloads, and store contracts **must** be centralized in `src/lib/types/` (never redefined inline across `.svelte`, `stores/`, `hooks/`, or `ipc/` files). Mirrors the Rust `job://progress` event payload:
 
 ```ts
 export type JobKind =

@@ -62,6 +62,7 @@ Follow this exact sequence whenever building or updating a page or component fro
 3. **Extract Exact Values (No Eyeballing)**: Call `export_jsx({ styles: "tailwind" })`, `get_computed_styles`, and `get_fill_image` (for asset fills) to retrieve exact layout, typography, spacing, and radii. **Never** read sizes or colors from screenshots.
 4. **Translate to Project Conventions**:
    - Convert React/JSX output into **Svelte 5 Runes** (`$props`, `$state`, `$derived`, `{@render children()}`).
+   - Follow **Route Component Decomposition (Component Blocking)**: keep `src/routes/**/+page.svelte` thin by splitting distinct or growing Paper screen sections into focused, reusable `.svelte` components under `src/lib/components/<route-name>/<ComponentName>.svelte` (e.g., `home/`, `settings/`, `thumbnail/`), and extract reusable route UI hooks/composables into `src/lib/hooks/*.svelte.ts` rather than writing them inline in `src/routes/`.
    - Reuse existing `shadcn-svelte` primitives in `src/lib/components/ui/` before authoring new markup.
    - Replace raw hex/px values with semantic Tailwind v4 tokens (`bg-background`, `text-muted-foreground`, `bg-viewport`, `h-workspace-header`, `w-workspace-sidebar`) and `flex` + `gap-*` / `size-*`.
    - Replace static strings with Paraglide `m.*()` functions and local image fills with Tauri `convertFileSrc` or `static/img/` assets.
