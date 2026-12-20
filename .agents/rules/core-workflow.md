@@ -32,7 +32,8 @@ Universal operating rules for AI coding agents on `museum-image-generator` (Taur
 
 ## 3. Anti-Slop, Reuse First & Scoped Refactoring
 
-- **ALWAYS** inspect existing files in the target folder (`src/lib/`, `src/lib/components/ui/`, `src-tauri/src/`) **before** creating anything new; reuse existing helpers, `shadcn-svelte` primitives, Rune stores, DTOs, and Rust services.
+- **ALWAYS** inspect existing files in the target folder (`src/lib/`, `src/lib/components/`, `src/lib/hooks/`, `src-tauri/src/`) **before** creating anything new; reuse existing helpers, hooks, `shadcn-svelte` primitives, Rune stores, DTOs, and Rust services.
+- **ALWAYS** keep `src/routes/**/+page.svelte` modular via **component-blocking** (split large or distinct UI sections into `src/lib/components/<route-name>/<ComponentName>.svelte`, e.g., `home/`, `settings/`), and extract reusable route UI hooks/composables into `src/lib/hooks/*.svelte.ts` (Svelte 5 Runes) instead of writing them inline in `src/routes/`.
 - **ALWAYS** extract pure, stateless helper functions reused by **2 or more files** into `src/lib/utils/<domain>.ts` (FE — keeping `src/lib/utils.ts` strictly as the `shadcn-svelte` `cn` shim with no `utils/index.ts`) or `src-tauri/src/utils/` (BE), and centralize all shared frontend TypeScript types/DTOs in `src/lib/types/` (never duplicated inline).
 - **ALWAYS** keep changes minimal and behavior-preserving: refactor messy or overly long code **ONLY** inside the files directly touched by the current task.
 - **NEVER** write placeholder code, empty stubs, `todo!()`, `TODO` filler implementations, fake/mock functions (unless explicitly approved), unused imports, dead variables, or stray `console.log` statements.

@@ -15,9 +15,11 @@ Apply these rules whenever creating, editing, or reviewing files under `src/`, `
 
 - **ALWAYS** use Svelte 5 Runes exclusively (`$state`, `$derived`, `$effect`, `$props`) and strict TypeScript.
 - **NEVER** introduce legacy Svelte 4 `writable`/`readable` stores or use TypeScript `any` in IPC payloads, store state, or component props.
-- **ALWAYS** centralize all shared TypeScript interfaces, types, enums, and Rust-mirroring `serde` DTOs in `src/lib/types/` — **NEVER** redefine shared DTOs or domain types inline across `.svelte`, `stores/`, or `ipc/` files.
+- **ALWAYS** apply modular **Route Component Decomposition (Component Blocking)** inside `src/routes/`: keep `+page.svelte` files thin and focused on route orchestration — **NEVER** hold large monolithic UI blocks in a single `+page.svelte`. Whenever a route grows large or contains distinct UI sections, split them into focused, reusable `.svelte` components under `src/lib/components/<route-name>/<ComponentName>.svelte` (e.g., `src/lib/components/home/`, `src/lib/components/settings/`).
+- **ALWAYS** extract reusable UI hook/composable logic used within a route into `src/lib/hooks/` (using `*.svelte.ts` for Svelte 5 Runes, e.g., `use*.svelte.ts`) — **NEVER** write reusable hook/composable logic inline inside `src/routes/`.
+- **ALWAYS** centralize all shared TypeScript interfaces, types, enums, and Rust-mirroring `serde` DTOs in `src/lib/types/` — **NEVER** redefine shared DTOs or domain types inline across `.svelte`, `stores/`, `hooks/`, or `ipc/` files.
 - **ALWAYS** extract pure, stateless helper functions reused by **2 or more files** into `src/lib/utils/<domain>.ts` (e.g., `format.ts`, `mask.ts`, `validation.ts`) imported by explicit module path (`$lib/utils/format`). Keep `src/lib/utils.ts` strictly as the `shadcn-svelte` shim (`cn` + `WithoutChild*`/`WithElementRef`) so `"$lib/utils.js"` imports never break, and **NEVER** create `src/lib/utils/index.ts` (avoids bundler resolution shadowing against `src/lib/utils.ts`).
-- **ALWAYS** follow filename conventions: `PascalCase.svelte` (components), `kebab-case` (route folders), `camelCase.ts` (utilities & types), `*.svelte.ts` (Rune stores).
+- **ALWAYS** follow filename conventions: `PascalCase.svelte` (components), `kebab-case` (route folders & route component folders), `camelCase.ts` (utilities & types), `*.svelte.ts` (Rune stores & hooks, e.g., `use*.svelte.ts`).
 
 ---
 
@@ -25,15 +27,17 @@ Apply these rules whenever creating, editing, or reviewing files under `src/`, `
 
 | Folder | Allowed Responsibilities | Forbidden |
 | :--- | :--- | :--- |
-| `src/routes/**/+page.svelte` | Thin route composition, layout wiring, local transient UI state | Raw `invoke()` / `listen()` calls, heavy business logic |
+| `src/routes/**/+page.svelte` | Thin route composition (component-blocking orchestration), layout wiring, minimal local transient UI state | Large monolithic UI blocks, inline reusable hook/composable logic, raw `invoke()` / `listen()` calls, heavy business logic |
+| `src/lib/components/<route-name>/**` | Focused, reusable route-scoped UI section components decomposed from `src/routes/<route-name>/+page.svelte` (e.g., `home/`, `settings/`, `thumbnail/`) | Direct raw `invoke()` / `listen()` calls bypassing `src/lib/ipc/`, duplicated inline shared DTOs |
 | `src/lib/components/ui/**` | Domain-agnostic `shadcn-svelte` / `bits-ui` primitives | Feature business logic, store mutations, Tauri IPC |
+| `src/lib/hooks/*.svelte.ts` | Reusable reactive UI hooks/composables (Svelte 5 Runes) extracted from routes (e.g., shortcuts, dropzone, media queries, reusable route UI controllers) | UI markup rendering, direct raw `invoke()` / `listen()` calls bypassing `src/lib/ipc/`, duplicated inline shared DTOs |
 | `src/lib/stores/*.svelte.ts` | Global reactive Rune state (`settings`, `jobs`, `models`, `runtimes`) synced via `src/lib/ipc/` | Direct raw `invoke()` calls bypassing `src/lib/ipc/client.ts` |
 | `src/lib/ipc/**` | **Sole gateway** calling `@tauri-apps/api/core` (`invoke`) and `@tauri-apps/api/event` (`listen`); catches & maps Rust `AppError.code` | UI rendering, DOM manipulation, or inline DTO redefinitions |
 | `src/lib/types/**` | **Sole home** for shared TypeScript interfaces, enums, domain types, and IPC DTOs mirroring `src-tauri/src/model/*.rs` | Runtime logic, side effects, or duplicated inline types elsewhere |
 | `src/lib/utils.ts` | `shadcn-svelte` compatibility shim (`cn` + element ref/child helper types) for `"$lib/utils.js"` imports | Project domain helpers or business logic |
 | `src/lib/utils/*.ts` | Pure, stateless reusable helpers used by **2+ files** (formatting, mask math, path/extension parsing, validation) | `index.ts` barrel (shadowed by `utils.ts`), IPC calls, Svelte stores, DOM mutations, or heavy pixel/AI work |
 | `src/lib/paraglide/**` | Auto-generated i18n runtime (read-only import `m.*()`) | Manual edits of any kind |
-| `src/tests/**` | **Sole location** for all frontend unit/component tests (`*.test.ts`, `*.spec.ts`, including `src/tests/lib/utils/`), Vitest setup, and Tauri mocks | Production app code; co-locating tests in `src/lib/` or `src/routes/` |
+| `src/tests/**` | **Sole location** for all frontend unit/component tests (`*.test.ts`, `*.spec.ts`, including `src/tests/lib/utils/` and `src/tests/lib/hooks/`), Vitest setup, and Tauri mocks | Production app code; co-locating tests in `src/lib/` or `src/routes/` |
 
 ---
 

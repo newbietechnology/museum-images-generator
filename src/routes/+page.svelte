@@ -2,14 +2,12 @@
   import LayoutBackground from "$lib/components/layout/LayoutBackground.svelte";
   import HomeHero from "$lib/components/home/HomeHero.svelte";
   import HomeToolCatalog from "$lib/components/home/HomeToolCatalog.svelte";
+  import * as m from "$lib/paraglide/messages";
 </script>
 
 <svelte:head>
-  <title>Museum Image Generator — Editor Gambar Gratis</title>
-  <meta
-    name="description"
-    content="Temukan alat gratis untuk mengedit, mengonversi, dan membuat gambar."
-  />
+  <title>{m.common_head_title()}</title>
+  <meta name="description" content={m.common_head_description()} />
 </svelte:head>
 
 <LayoutBackground>

@@ -1,5 +1,7 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
+  "common_head_title": "Museum Image Generator — Free Image Editor",
+  "common_head_description": "Find out free tools to edit, convert, and create images.out",
   "common_nav_back_home": "Home",
   "common_action_process": "Process",
   "common_action_export": "Export",

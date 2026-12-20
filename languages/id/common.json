@@ -1,5 +1,7 @@
 {
   "$schema": "https://inlang.com/schema/inlang-message-format",
+  "common_head_title": "Museum Image Generator — Editor Gambar Gratis",
+  "common_head_description": "Temukan alat gratis untuk mengedit, mengonversi, dan membuat gambar.",
   "common_nav_back_home": "Beranda",
   "common_action_process": "Proses",
   "common_action_export": "Ekspor",

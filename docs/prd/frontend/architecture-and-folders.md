@@ -39,14 +39,19 @@ src/
 │   └── settings/+page.svelte       # Settings & Model Manager (/settings)
 └── lib/
     ├── components/
-    │   ├── home/                   # Existing HomeHero, HomeToolCatalog, ToolCard, etc.
+    │   ├── home/                   # Route-scoped home blocks: HomeHero, HomeToolCatalog, ToolCard, etc.
     │   ├── ui/                     # Existing shadcn-svelte primitives
     │   ├── workspace/              # ToolLayout, Dropzone, BeforeAfterSlider, OptionsSidebar,
     │   │                           # JobProgress, BatchQueueList, ModelRequiredBanner
     │   ├── editor/                 # MaskEditor (Konva brush/eraser/zoom/pan/undo)
-    │   ├── thumbnail/              # YouTubeUrlForm, OfficialThumbGrid, FrameCandidateStrip,
-    │   │                           # ThumbnailComposer (Konva 1280x720)
-    │   └── settings/               # ModelCard, ThemeSwitcher, LanguageSwitcher, HardwareStatus
+    │   ├── thumbnail/              # Route-scoped /thumbnail blocks: YouTubeUrlForm, OfficialThumbGrid,
+    │   │                           # FrameCandidateStrip, ThumbnailComposer (Konva 1280x720)
+    │   ├── settings/               # Route-scoped /settings blocks: ModelCard, ThemeSwitcher, LanguageSwitcher, HardwareStatus
+    │   └── <route-name>/           # Focused, reusable UI section blocks decomposed from src/routes/<route-name>/+page.svelte
+    ├── hooks/                      # Reusable route UI hooks/composables (*.svelte.ts Runes; never inline in src/routes/)
+    │   ├── useShortcuts.svelte.ts  # Global/route keyboard shortcuts (Ctrl+O, Ctrl+S, Ctrl+Z/Y, Esc)
+    │   ├── useDropzone.svelte.ts   # Tauri native file-drop reactive hook
+    │   └── useSystemTheme.svelte.ts # OS prefers-color-scheme reactive listener
     ├── ipc/
     │   ├── client.ts               # Safe invoke() wrapper mapping Rust AppError -> typed error
     │   ├── jobs.ts                 # enqueueJob, cancelJob, listJobs, getImageInfo
@@ -69,7 +74,7 @@ src/
 └── tests/                          # Dedicated Vitest unit/component tests & Tauri mocks (mirrors src/)
     ├── setup.ts                    # Vitest jsdom & Tauri IPC mock bootstrap
     ├── tauri-mocks.ts              # Shared invoke/listen mock helpers
-    └── lib/                        # Mirrors src/lib/** (e.g., lib/utils/*.test.ts, lib/components/home/*.test.ts)
+    └── lib/                        # Mirrors src/lib/** (e.g., lib/utils/*.test.ts, lib/hooks/*.test.ts, lib/components/home/*.test.ts)
 ```
 
 ---
@@ -86,11 +91,13 @@ src/
 ## 4. Coding Conventions
 
 - Use TypeScript strict typing; avoid `any` in IPC payloads.
-- **Centralized Types (`src/lib/types/`)**: Define all shared TypeScript interfaces, enums, domain types, and Rust-mirroring DTOs in `src/lib/types/` — never duplicate shared types inline across `.svelte`, `stores/`, or `ipc/` files.
+- **Route Component Decomposition (Component Blocking)**: Keep files inside `src/routes/` thin and modular rather than holding large monolithic blocks of code in a single `+page.svelte` file. Whenever a route grows large or contains distinct UI sections, split them into focused, reusable `.svelte` components under `src/lib/components/<route-name>/<ComponentName>.svelte` (e.g., `home` components inside `src/lib/components/home/`, `settings` components inside `src/lib/components/settings/`).
+- **Route Hooks Placement (`src/lib/hooks/`)**: Extract any reusable UI hook/composable logic used within a route into `src/lib/hooks/` (using `*.svelte.ts` for Svelte 5 Runes, e.g., `use*.svelte.ts`) instead of writing it inline inside `src/routes/`.
+- **Centralized Types (`src/lib/types/`)**: Define all shared TypeScript interfaces, enums, domain types, and Rust-mirroring DTOs in `src/lib/types/` — never duplicate shared types inline across `.svelte`, `stores/`, `hooks/`, or `ipc/` files.
 - **Pure Reusable Helpers (`src/lib/utils/`)**: Whenever a pure, stateless helper is reused by **2 or more files**, extract it into `src/lib/utils/<domain>.ts` (imported explicitly as `$lib/utils/<domain>`). Keep `src/lib/utils.ts` strictly as the `shadcn-svelte` shim (`cn` + `WithoutChild*`/`WithElementRef`) so `"$lib/utils.js"` imports remain intact, and **never** create `src/lib/utils/index.ts`. Keep `utils/` free of IPC calls, Svelte stores, and DOM side effects.
 - Use Svelte 5 Runes (`$state`, `$derived`, `$props`) consistently—do not mix legacy Svelte 4 `writable` stores with new Runes modules.
-- Filename conventions: `PascalCase.svelte` for components, `kebab-case` for route folders, `camelCase.ts` / `*.svelte.ts` for utilities, types, and Rune stores.
-- Place all frontend test files (`*.test.ts`, `*.spec.ts` — including unit tests for `src/lib/utils/` under `src/tests/lib/utils/`) and test helpers inside `src/tests/` mirroring source paths—never co-locate tests in `src/lib/` or `src/routes/`.
+- Filename conventions: `PascalCase.svelte` for components, `kebab-case` for route folders and route component folders, `camelCase.ts` / `*.svelte.ts` for utilities, types, Rune stores, and hooks (`use*.svelte.ts`).
+- Place all frontend test files (`*.test.ts`, `*.spec.ts` — including unit tests for `src/lib/utils/` under `src/tests/lib/utils/` and `src/lib/hooks/` under `src/tests/lib/hooks/`) and test helpers inside `src/tests/` mirroring source paths—never co-locate tests in `src/lib/` or `src/routes/`.
 - Every PR must pass `pnpm lint`, `pnpm check` (`svelte-check`), `pnpm check:i18n`, `pnpm lint:i18n`, and `pnpm test`.
 
 ---
