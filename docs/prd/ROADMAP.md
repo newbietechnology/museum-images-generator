@@ -87,7 +87,7 @@ flowchart LR
 - [x] **`M0-FE-01`** *(Frontend · 1.0d · dep: `M0-UX-02`)* — Switch `project.inlang/settings.json` locales from `["en", "es"]` to `["en", "id"]`; add `common`, `tools`, `errors` JSON namespaces. `[FR-SET-05]`
 - [x] **`M0-FE-02`** *(Frontend · 1.5d · dep: `M0-FE-01`)* — Build `ThemeSwitcher` (`Light`/`Dark`/`System`), `LanguageSwitcher` (`id`/`en`), and `FontSize` scale sync. `[FR-SET-04, FR-SET-05]`
 - [x] **`M0-FE-03`** *(Frontend · 2.5d · dep: `M0-UX-01`)* — Build shared `workspace/` components (`ToolUploadStep`, `ToolProcessLayout`, `Dropzone`, `OptionsSidebar`, `ToolResultStep`) and `/maintenance`. `[FR-CORE-04, FR-CORE-06]`
-- [ ] **`M0-FE-04`** *(Frontend · 2.5d · dep: `M0-FE-03`)* — Build `BeforeAfterSlider` (zoom/pan/fit) and `ToolLoadingStep` / `JobProgress` with Cancel. `[FR-CORE-05, FR-CORE-07]`
+- [x] **`M0-FE-04`** *(Frontend · 2.5d · dep: `M0-FE-03`)* — Build `BeforeAfterSlider` (zoom/pan/fit) and `ToolLoadingStep` / `JobProgress` with Cancel. `[FR-CORE-05, FR-CORE-07]`
 - [ ] **`M0-FE-05`** *(Full-Stack · 2.0d · dep: `M0-BE-02`)* — Implement typed `src/lib/ipc/` client, `events.ts`, and Svelte 5 Runes stores (`settings`, `jobs`). `[FR-CORE-07]`
 - [ ] **`M0-FE-06`** *(Frontend · 1.5d · dep: `M0-BE-07`)* — Route `safeInvoke()` failures and global `window` `error`/`unhandledrejection` listeners to `log_frontend_error` (loop-guarded), add minimal `bits-ui` `ui/dialog/` wrapper, build `HelpFab.svelte` + `HelpModal.svelte` mounted in root `+layout.svelte`, and add `common.json`/`errors.json` namespaces (keeping `["en", "es"]` until `M0-FE-01`). `[FR-CORE-07]`
 

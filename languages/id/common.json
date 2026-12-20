@@ -42,6 +42,7 @@
   "common_viewer_zoom_out_aria": "Perkecil",
   "common_viewer_zoom_fit": "Sesuaikan",
   "common_viewer_checkerboard_aria": "Ubah latar kotak-kotak",
+  "common_viewer_slider_aria": "Posisi perbandingan sebelum dan sesudah",
   "common_state_loading_elapsed_label": "Waktu berjalan {duration}",
   "common_state_loading_cancel_hint": "Tekan Esc untuk membatalkan",
   "common_state_model_required_title": "Model AI Diperlukan",
