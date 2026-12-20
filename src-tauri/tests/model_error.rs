@@ -72,3 +72,13 @@ fn display_formats_messages() {
     );
     assert_eq!(AppError::ErrCancelled.to_string(), "Operation cancelled");
 }
+
+#[test]
+fn logged_hooks_preserve_error_without_panicking() {
+    let err = AppError::ErrValidation("bad input".into()).logged("tests::model_error");
+    assert_eq!(err, AppError::ErrValidation("bad input".into()));
+
+    let routed =
+        AppError::ErrSupportSubmit("http 500".into()).logged_at("tests::model_error", "/settings");
+    assert_eq!(routed, AppError::ErrSupportSubmit("http 500".into()));
+}
