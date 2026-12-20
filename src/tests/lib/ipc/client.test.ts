@@ -1,10 +1,254 @@
 import { describe, expect, it } from "vitest";
-import { clearCache, revealInExplorer } from "$lib/ipc/client";
+import {
+  IpcAppError,
+  cancelJob,
+  clearCache,
+  enqueueJob,
+  getImageInfo,
+  isIpcAppError,
+  listJobs,
+  normalizeIpcError,
+  resolveAppError,
+  revealInExplorer,
+  safeInvoke,
+  submitSupportTicket,
+} from "$lib/ipc/client";
+import * as m from "$lib/paraglide/messages";
+import type {
+  ImageInfo,
+  JobHandle,
+  JobSummary,
+  KnownAppErrorCode,
+  SupportTicketRequest,
+  SupportTicketResponse,
+} from "$lib/types/ipc";
 import {
   mockInvoke,
   mockIsTauri,
   mockRevealItemInDir,
 } from "../../tauri-mocks";
+
+describe("IPC client — error normalization & safeInvoke", () => {
+  it("maps every known Rust AppError code to localized message & recovery text", () => {
+    const cases: Array<{
+      code: KnownAppErrorCode;
+      details?: string | { needed_mb: number };
+      expectedMessage: string;
+      expectedRecovery: string;
+    }> = [
+      {
+        code: "ErrImageDecode",
+        details: "corrupt header",
+        expectedMessage: m.errors_image_decode_message(),
+        expectedRecovery: m.errors_image_decode_recovery(),
+      },
+      {
+        code: "ErrOutputNotWritable",
+        details: "C:\\locked",
+        expectedMessage: m.errors_output_not_writable_message(),
+        expectedRecovery: m.errors_output_not_writable_recovery(),
+      },
+      {
+        code: "ErrModelMissing",
+        details: "BiRefNet-lite",
+        expectedMessage: m.errors_model_missing_message({
+          model: "BiRefNet-lite",
+        }),
+        expectedRecovery: m.errors_model_missing_recovery(),
+      },
+      {
+        code: "ErrModelChecksum",
+        details: "birefnet-lite",
+        expectedMessage: m.errors_model_checksum_message(),
+        expectedRecovery: m.errors_model_checksum_recovery(),
+      },
+      {
+        code: "ErrDiskSpace",
+        details: { needed_mb: 512 },
+        expectedMessage: m.errors_disk_space_message({ neededMb: 512 }),
+        expectedRecovery: m.errors_disk_space_recovery(),
+      },
+      {
+        code: "ErrGpuExecution",
+        details: "DXGI_ERROR_DEVICE_REMOVED",
+        expectedMessage: m.errors_gpu_execution_message(),
+        expectedRecovery: m.errors_gpu_execution_recovery(),
+      },
+      {
+        code: "ErrYtUnavailable",
+        details: "private video",
+        expectedMessage: m.errors_yt_unavailable_message(),
+        expectedRecovery: m.errors_yt_unavailable_recovery(),
+      },
+      {
+        code: "ErrNetworkOffline",
+        expectedMessage: m.errors_network_offline_message(),
+        expectedRecovery: m.errors_network_offline_recovery(),
+      },
+      {
+        code: "ErrCancelled",
+        expectedMessage: m.errors_cancelled_message(),
+        expectedRecovery: m.errors_cancelled_recovery(),
+      },
+      {
+        code: "ErrValidation",
+        details: "job_id must not be empty",
+        expectedMessage: m.errors_validation_message(),
+        expectedRecovery: m.errors_validation_recovery(),
+      },
+      {
+        code: "ErrSupportSubmit",
+        details: "HTTP 503",
+        expectedMessage: m.errors_support_submit_message(),
+        expectedRecovery: m.errors_support_submit_recovery(),
+      },
+    ];
+
+    for (const testCase of cases) {
+      const resolved = resolveAppError(testCase.code, testCase.details);
+      expect(resolved.code).toBe(testCase.code);
+      expect(resolved.message).toBe(testCase.expectedMessage);
+      expect(resolved.recovery).toBe(testCase.expectedRecovery);
+      expect(resolved.details).toEqual(testCase.details);
+    }
+  });
+
+  it("falls back to ErrUnknown for unrecognized codes, strings, and plain Errors", () => {
+    const unknownCode = resolveAppError("ErrSomethingNew", "extra");
+    expect(unknownCode.code).toBe("ErrUnknown");
+    expect(unknownCode.message).toBe(m.errors_unknown_message());
+    expect(unknownCode.recovery).toBe(m.errors_unknown_recovery());
+
+    const fromString = normalizeIpcError("raw rejection string");
+    expect(isIpcAppError(fromString)).toBe(true);
+    expect(fromString.code).toBe("ErrUnknown");
+    expect(fromString.details).toBe("raw rejection string");
+
+    const fromJsonString = normalizeIpcError(
+      JSON.stringify({ code: "ErrDiskSpace", details: { needed_mb: 256 } }),
+    );
+    expect(fromJsonString.code).toBe("ErrDiskSpace");
+    expect(fromJsonString.message).toBe(
+      m.errors_disk_space_message({ neededMb: 256 }),
+    );
+
+    const fromError = normalizeIpcError(new Error("boom"));
+    expect(fromError.code).toBe("ErrUnknown");
+    expect(fromError.details).toBe("boom");
+  });
+
+  it("wraps invoke rejections in IpcAppError via safeInvoke", async () => {
+    mockInvoke.mockRejectedValueOnce({
+      code: "ErrModelMissing",
+      details: "RealESRGAN_x4plus",
+    });
+
+    await expect(safeInvoke("enqueue_job", { kind: "upscale" })).rejects.toThrow(
+      IpcAppError,
+    );
+
+    mockInvoke.mockRejectedValueOnce({
+      code: "ErrModelMissing",
+      details: "RealESRGAN_x4plus",
+    });
+
+    try {
+      await safeInvoke("enqueue_job", { kind: "upscale" });
+      expect.unreachable("Expected safeInvoke to throw");
+    } catch (err) {
+      expect(isIpcAppError(err)).toBe(true);
+      if (isIpcAppError(err)) {
+        expect(err.code).toBe("ErrModelMissing");
+        expect(err.message).toBe(
+          m.errors_model_missing_message({ model: "RealESRGAN_x4plus" }),
+        );
+        expect(err.recovery).toBe(m.errors_model_missing_recovery());
+      }
+    }
+  });
+});
+
+describe("IPC client — typed job, image & support commands", () => {
+  it("invokes enqueue_job, cancel_job, and list_jobs with exact Tauri argument names", async () => {
+    const handle: JobHandle = { job_id: "job-42" };
+    mockInvoke.mockResolvedValueOnce(handle);
+
+    const result = await enqueueJob("compress", {
+      inputs: ["C:\\photos\\a.jpg"],
+      output_dir: "C:\\out",
+      options: { quality: 82 },
+    });
+
+    expect(mockInvoke).toHaveBeenCalledWith("enqueue_job", {
+      kind: "compress",
+      payload: {
+        inputs: ["C:\\photos\\a.jpg"],
+        output_dir: "C:\\out",
+        options: { quality: 82 },
+      },
+    });
+    expect(result).toEqual(handle);
+
+    mockInvoke.mockResolvedValueOnce(true);
+    const cancelled = await cancelJob("job-42");
+    expect(mockInvoke).toHaveBeenCalledWith("cancel_job", { jobId: "job-42" });
+    expect(cancelled).toBe(true);
+
+    const summaries: JobSummary[] = [
+      {
+        job_id: "job-42",
+        kind: "compress",
+        status: "running",
+        progress: 0.5,
+        message_key: "common_job_status_running",
+        item_index: 1,
+        item_total: 2,
+      },
+    ];
+    mockInvoke.mockResolvedValueOnce(summaries);
+    const jobs = await listJobs();
+    expect(mockInvoke).toHaveBeenCalledWith("list_jobs");
+    expect(jobs).toEqual(summaries);
+  });
+
+  it("invokes get_image_info and submit_support_ticket with typed payloads", async () => {
+    const info: ImageInfo = {
+      width: 1920,
+      height: 1080,
+      format: "png",
+      size_bytes: 204800,
+      has_alpha: true,
+      preview_path: "C:\\cache\\previews\\abc.webp",
+    };
+    mockInvoke.mockResolvedValueOnce(info);
+
+    const fetched = await getImageInfo("C:\\photos\\hero.png");
+    expect(mockInvoke).toHaveBeenCalledWith("get_image_info", {
+      path: "C:\\photos\\hero.png",
+    });
+    expect(fetched).toEqual(info);
+
+    const request: SupportTicketRequest = {
+      email: "curator@museum.org",
+      description: "Batch export paused on item 3",
+      activeRoute: "/compress",
+      includeLog: true,
+      activeLanguage: "en",
+      activeTheme: "dark",
+    };
+    const response: SupportTicketResponse = {
+      ticketId: "TKT-001",
+      mode: "mock",
+    };
+    mockInvoke.mockResolvedValueOnce(response);
+
+    const submitted = await submitSupportTicket(request);
+    expect(mockInvoke).toHaveBeenCalledWith("submit_support_ticket", {
+      request,
+    });
+    expect(submitted).toEqual(response);
+  });
+});
 
 describe("IPC client — clearCache & revealInExplorer", () => {
   it("invokes the Rust clear_cache command and returns bytes freed", async () => {

@@ -1,9 +1,45 @@
 /**
- * Centralized TypeScript IPC & job progress DTOs mirroring
- * `src-tauri/src/model/job.rs` (`job://progress`).
+ * Centralized TypeScript IPC, error, image, job, download, and support DTOs
+ * mirroring `src-tauri/src/model/*.rs`.
  */
 
 export const JOB_PROGRESS_EVENT = "job://progress" as const;
+export const MODEL_DOWNLOAD_PROGRESS_EVENT = "model://download-progress" as const;
+export const RUNTIME_DOWNLOAD_PROGRESS_EVENT = "runtime://download-progress" as const;
+
+export type KnownAppErrorCode =
+  | "ErrImageDecode"
+  | "ErrOutputNotWritable"
+  | "ErrModelMissing"
+  | "ErrModelChecksum"
+  | "ErrDiskSpace"
+  | "ErrGpuExecution"
+  | "ErrYtUnavailable"
+  | "ErrNetworkOffline"
+  | "ErrCancelled"
+  | "ErrValidation"
+  | "ErrSupportSubmit";
+
+export type AppErrorCode = KnownAppErrorCode | "ErrUnknown";
+
+export type AppErrorDetails =
+  | string
+  | { needed_mb: number }
+  | Record<string, unknown>
+  | null;
+
+export interface RawAppError {
+  code: string;
+  details?: AppErrorDetails;
+}
+
+export interface IpcError {
+  code: AppErrorCode;
+  messageKey: string;
+  message: string;
+  recovery: string;
+  details?: AppErrorDetails;
+}
 
 export type JobKind =
   | "upscale"
@@ -21,6 +57,12 @@ export type JobStatus =
   | "cancelled";
 
 export type MessageParam = string | number;
+
+export interface JobPayload {
+  inputs?: string[];
+  output_dir?: string | null;
+  options?: Record<string, unknown>;
+}
 
 export interface JobHandle {
   job_id: string;
@@ -50,6 +92,69 @@ export interface JobProgressEvent {
   item_total: number;
   result?: Record<string, unknown> | null;
   error_code?: string | null;
+}
+
+export interface ImageInfo {
+  width: number;
+  height: number;
+  format: string;
+  size_bytes: number;
+  has_alpha: boolean;
+  preview_path: string;
+}
+
+export type ModelDownloadStatus =
+  | "downloading"
+  | "verifying"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface ModelDownloadProgressEvent {
+  model_id: string;
+  status: ModelDownloadStatus;
+  bytes_downloaded: number;
+  total_bytes: number;
+  speed_bps: number;
+  error_code?: string | null;
+}
+
+export type RuntimeDownloadStatus =
+  | "downloading"
+  | "verifying"
+  | "extracting"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface RuntimeDownloadProgressEvent {
+  runtime_id: string;
+  version: string;
+  status: RuntimeDownloadStatus;
+  bytes_downloaded: number;
+  total_bytes: number;
+  speed_bps: number;
+  error_code?: string | null;
+}
+
+export type LogLevel = "ERROR" | "WARN" | "INFO";
+
+export type SupportTransportMode = "live" | "mock";
+
+export interface SupportTicketRequest {
+  email: string;
+  description: string;
+  imagePath?: string | null;
+  activeRoute: string;
+  includeLog: boolean;
+  activeLanguage?: string | null;
+  activeTheme?: string | null;
+  activeProfile?: string | null;
+}
+
+export interface SupportTicketResponse {
+  ticketId: string;
+  mode: SupportTransportMode;
 }
 
 export function isTerminalJobStatus(status: JobStatus): boolean {

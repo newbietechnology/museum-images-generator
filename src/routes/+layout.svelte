@@ -1,13 +1,19 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
-  import { settingsStore } from "$lib/stores";
+  import { jobsStore, settingsStore } from "$lib/stores";
   import "../app.css";
 
   let { children }: { children: Snippet } = $props();
 
   onMount(() => {
     void settingsStore.hydrate();
-    return settingsStore.bindSystemThemeListener();
+    const unbindTheme = settingsStore.bindSystemThemeListener();
+    const unlistenJobs = jobsStore.subscribe();
+
+    return () => {
+      unbindTheme();
+      unlistenJobs();
+    };
   });
 </script>
 

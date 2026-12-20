@@ -1,15 +1,248 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import * as m from "$lib/paraglide/messages";
+import type {
+  AppErrorCode,
+  AppErrorDetails,
+  ImageInfo,
+  IpcError,
+  JobHandle,
+  JobKind,
+  JobPayload,
+  JobSummary,
+  KnownAppErrorCode,
+  RawAppError,
+  SupportTicketRequest,
+  SupportTicketResponse,
+} from "$lib/types/ipc";
 import type {
   AppSettings,
   PartialAppSettings,
   ThemeMode,
 } from "$lib/types/settings";
 import { SUPPORTED_IMAGE_EXTENSIONS } from "$lib/types/workspace";
+
+/**
+ * Structured error thrown by `safeInvoke` after mapping a Rust `AppError`
+ * (or unexpected IPC rejection) to a localized Paraglide message and recovery label.
+ */
+export class IpcAppError extends Error implements IpcError {
+  readonly code: AppErrorCode;
+  readonly messageKey: string;
+  readonly recovery: string;
+  readonly details?: AppErrorDetails;
+
+  constructor(error: IpcError, cause?: unknown) {
+    super(error.message, cause !== undefined ? { cause } : undefined);
+    this.name = "IpcAppError";
+    this.code = error.code;
+    this.messageKey = error.messageKey;
+    this.recovery = error.recovery;
+    this.details = error.details;
+  }
+}
+
+export function isIpcAppError(value: unknown): value is IpcAppError {
+  return value instanceof IpcAppError;
+}
+
+function isRawAppError(value: unknown): value is RawAppError {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "code" in value &&
+    typeof value.code === "string"
+  );
+}
+
+function extractDiskSpaceMb(details: AppErrorDetails | undefined): number {
+  if (
+    typeof details === "object" &&
+    details !== null &&
+    "needed_mb" in details &&
+    typeof details.needed_mb === "number" &&
+    Number.isFinite(details.needed_mb)
+  ) {
+    return details.needed_mb;
+  }
+  return 0;
+}
+
+function extractModelName(details: AppErrorDetails | undefined): string {
+  if (typeof details === "string" && details.trim().length > 0) {
+    return details.trim();
+  }
+  return "AI";
+}
+
+/**
+ * Maps a Rust `AppError.code` and optional structured `details` to a localized
+ * `IpcError` descriptor using static Paraglide `m.*()` lookups.
+ */
+export function resolveAppError(
+  code: string | null | undefined,
+  details?: AppErrorDetails,
+): IpcError {
+  switch (code as KnownAppErrorCode) {
+    case "ErrImageDecode":
+      return {
+        code: "ErrImageDecode",
+        messageKey: "errors_image_decode_message",
+        message: m.errors_image_decode_message(),
+        recovery: m.errors_image_decode_recovery(),
+        details,
+      };
+    case "ErrOutputNotWritable":
+      return {
+        code: "ErrOutputNotWritable",
+        messageKey: "errors_output_not_writable_message",
+        message: m.errors_output_not_writable_message(),
+        recovery: m.errors_output_not_writable_recovery(),
+        details,
+      };
+    case "ErrModelMissing":
+      return {
+        code: "ErrModelMissing",
+        messageKey: "errors_model_missing_message",
+        message: m.errors_model_missing_message({
+          model: extractModelName(details),
+        }),
+        recovery: m.errors_model_missing_recovery(),
+        details,
+      };
+    case "ErrModelChecksum":
+      return {
+        code: "ErrModelChecksum",
+        messageKey: "errors_model_checksum_message",
+        message: m.errors_model_checksum_message(),
+        recovery: m.errors_model_checksum_recovery(),
+        details,
+      };
+    case "ErrDiskSpace":
+      return {
+        code: "ErrDiskSpace",
+        messageKey: "errors_disk_space_message",
+        message: m.errors_disk_space_message({
+          neededMb: extractDiskSpaceMb(details),
+        }),
+        recovery: m.errors_disk_space_recovery(),
+        details,
+      };
+    case "ErrGpuExecution":
+      return {
+        code: "ErrGpuExecution",
+        messageKey: "errors_gpu_execution_message",
+        message: m.errors_gpu_execution_message(),
+        recovery: m.errors_gpu_execution_recovery(),
+        details,
+      };
+    case "ErrYtUnavailable":
+      return {
+        code: "ErrYtUnavailable",
+        messageKey: "errors_yt_unavailable_message",
+        message: m.errors_yt_unavailable_message(),
+        recovery: m.errors_yt_unavailable_recovery(),
+        details,
+      };
+    case "ErrNetworkOffline":
+      return {
+        code: "ErrNetworkOffline",
+        messageKey: "errors_network_offline_message",
+        message: m.errors_network_offline_message(),
+        recovery: m.errors_network_offline_recovery(),
+        details,
+      };
+    case "ErrCancelled":
+      return {
+        code: "ErrCancelled",
+        messageKey: "errors_cancelled_message",
+        message: m.errors_cancelled_message(),
+        recovery: m.errors_cancelled_recovery(),
+        details,
+      };
+    case "ErrValidation":
+      return {
+        code: "ErrValidation",
+        messageKey: "errors_validation_message",
+        message: m.errors_validation_message(),
+        recovery: m.errors_validation_recovery(),
+        details,
+      };
+    case "ErrSupportSubmit":
+      return {
+        code: "ErrSupportSubmit",
+        messageKey: "errors_support_submit_message",
+        message: m.errors_support_submit_message(),
+        recovery: m.errors_support_submit_recovery(),
+        details,
+      };
+    default:
+      return {
+        code: "ErrUnknown",
+        messageKey: "errors_unknown_message",
+        message: m.errors_unknown_message(),
+        recovery: m.errors_unknown_recovery(),
+        details,
+      };
+  }
+}
+
+/**
+ * Normalizes any rejected Tauri IPC value (serialized Rust `AppError`, JSON string,
+ * plain `Error`, or unknown value) into a predictable `IpcAppError`.
+ */
+export function normalizeIpcError(raw: unknown): IpcAppError {
+  if (raw instanceof IpcAppError) {
+    return raw;
+  }
+
+  if (isRawAppError(raw)) {
+    return new IpcAppError(resolveAppError(raw.code, raw.details), raw);
+  }
+
+  if (typeof raw === "string") {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (isRawAppError(parsed)) {
+        return new IpcAppError(
+          resolveAppError(parsed.code, parsed.details),
+          raw,
+        );
+      }
+    } catch {
+      // Not a JSON-encoded AppError; fall through to unknown error with details.
+    }
+    return new IpcAppError(resolveAppError("ErrUnknown", raw), raw);
+  }
+
+  if (raw instanceof Error) {
+    return new IpcAppError(resolveAppError("ErrUnknown", raw.message), raw);
+  }
+
+  return new IpcAppError(resolveAppError("ErrUnknown", null), raw);
+}
+
+/**
+ * Typed gateway over Tauri's `invoke()` that normalizes Rust `AppError`
+ * rejections into localized `IpcAppError` instances.
+ */
+export async function safeInvoke<T>(
+  cmd: string,
+  args?: InvokeArgs,
+): Promise<T> {
+  try {
+    if (args === undefined) {
+      return await invoke<T>(cmd);
+    }
+    return await invoke<T>(cmd, args);
+  } catch (err) {
+    throw normalizeIpcError(err);
+  }
+}
 
 /**
  * Returns `true` when running inside the Tauri desktop runtime.
@@ -22,7 +255,7 @@ export function isTauriRuntime(): boolean {
  * Loads persisted application settings from `$APPCONFIG/settings.json`.
  */
 export async function getSettings(): Promise<AppSettings> {
-  return invoke<AppSettings>("get_settings");
+  return safeInvoke<AppSettings>("get_settings");
 }
 
 /**
@@ -31,14 +264,56 @@ export async function getSettings(): Promise<AppSettings> {
 export async function updateSettings(
   patch: PartialAppSettings,
 ): Promise<AppSettings> {
-  return invoke<AppSettings>("update_settings", { patch });
+  return safeInvoke<AppSettings>("update_settings", { patch });
 }
 
 /**
  * Clears cached temporary files under `$APPCACHE` and returns the total bytes freed.
  */
 export async function clearCache(): Promise<number> {
-  return invoke<number>("clear_cache");
+  return safeInvoke<number>("clear_cache");
+}
+
+/**
+ * Enqueues a background job onto the Rust Tokio/Rayon job queue.
+ */
+export async function enqueueJob(
+  kind: JobKind,
+  payload: JobPayload = {},
+): Promise<JobHandle> {
+  return safeInvoke<JobHandle>("enqueue_job", { kind, payload });
+}
+
+/**
+ * Requests cancellation of an active or queued background job by its `jobId`.
+ */
+export async function cancelJob(jobId: string): Promise<boolean> {
+  return safeInvoke<boolean>("cancel_job", { jobId });
+}
+
+/**
+ * Lists all tracked background jobs in enqueue order from the Rust backend.
+ */
+export async function listJobs(): Promise<JobSummary[]> {
+  return safeInvoke<JobSummary[]>("list_jobs");
+}
+
+/**
+ * Inspects an image file on Rust and returns its metadata and cached preview path.
+ */
+export async function getImageInfo(path: string): Promise<ImageInfo> {
+  return safeInvoke<ImageInfo>("get_image_info", { path });
+}
+
+/**
+ * Submits a user-initiated support ticket through the Rust support transport.
+ */
+export async function submitSupportTicket(
+  request: SupportTicketRequest,
+): Promise<SupportTicketResponse> {
+  return safeInvoke<SupportTicketResponse>("submit_support_ticket", {
+    request,
+  });
 }
 
 function normalizeRevealTarget(rawPath: string): string {
