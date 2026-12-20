@@ -27,6 +27,22 @@ vi.mock("@tauri-apps/plugin-opener", async () => {
   };
 });
 
+vi.mock("@tauri-apps/plugin-dialog", async () => {
+  const mocks = await import("./tauri-mocks");
+  return {
+    open: mocks.mockOpenDialog,
+  };
+});
+
+vi.mock("@tauri-apps/api/webview", async () => {
+  const mocks = await import("./tauri-mocks");
+  return {
+    getCurrentWebview: () => ({
+      onDragDropEvent: mocks.mockOnDragDropEvent,
+    }),
+  };
+});
+
 afterEach(() => {
   resetTauriMocks();
 });
