@@ -7,6 +7,7 @@ import {
   getImageInfo,
   isIpcAppError,
   listJobs,
+  logFrontendError,
   normalizeIpcError,
   resolveAppError,
   revealInExplorer,
@@ -308,5 +309,105 @@ describe("IPC client — clearCache & revealInExplorer", () => {
     );
 
     expect(mockRevealItemInDir).not.toHaveBeenCalled();
+  });
+});
+
+describe("IPC client — logFrontendError & safeInvoke error logging", () => {
+  it("forwards frontend errors to log_frontend_error inside Tauri", async () => {
+    mockIsTauri.mockReturnValue(true);
+    mockInvoke.mockResolvedValueOnce(undefined);
+
+    await logFrontendError({
+      level: "WARN",
+      source: "window.error",
+      route: "/compress",
+      message: "Canvas resize warning",
+    });
+
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    expect(mockInvoke).toHaveBeenCalledWith("log_frontend_error", {
+      level: "WARN",
+      source: "window.error",
+      route: "/compress",
+      message: "Canvas resize warning",
+    });
+  });
+
+  it("is a no-op outside Tauri or for blank messages", async () => {
+    mockIsTauri.mockReturnValue(false);
+    await logFrontendError({
+      source: "window.error",
+      message: "Ignored in browser",
+    });
+
+    mockIsTauri.mockReturnValue(true);
+    await logFrontendError({
+      source: "window.error",
+      message: "   ",
+    });
+
+    expect(mockInvoke).not.toHaveBeenCalled();
+  });
+
+  it("swallows backend logging failures and guards against re-entrant loops", async () => {
+    mockIsTauri.mockReturnValue(true);
+
+    let resolveFirst!: () => void;
+    mockInvoke.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const first = logFrontendError({
+      source: "window.error",
+      route: "/settings",
+      message: "First error",
+    });
+    const reentrant = logFrontendError({
+      source: "window.error",
+      route: "/settings",
+      message: "Second re-entrant error",
+    });
+
+    resolveFirst();
+    await Promise.all([first, reentrant]);
+
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+
+    mockInvoke.mockRejectedValueOnce(new Error("disk full"));
+    await expect(
+      logFrontendError({
+        source: "window.error",
+        route: "/settings",
+        message: "Error while disk full",
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("routes safeInvoke failures to log_frontend_error without looping", async () => {
+    mockIsTauri.mockReturnValue(true);
+    mockInvoke
+      .mockRejectedValueOnce({
+        code: "ErrImageDecode",
+        details: "bad png header",
+      })
+      .mockResolvedValueOnce(undefined);
+
+    await expect(getImageInfo("C:\\broken.png")).rejects.toThrow(IpcAppError);
+
+    expect(mockInvoke).toHaveBeenCalledTimes(2);
+    expect(mockInvoke).toHaveBeenNthCalledWith(2, "log_frontend_error", {
+      level: "ERROR",
+      source: "ipc:get_image_info",
+      route: "/",
+      message: `[ErrImageDecode] ${m.errors_image_decode_message()} (bad png header)`,
+    });
+
+    mockInvoke.mockClear();
+    mockInvoke.mockRejectedValueOnce(new Error("logger failed"));
+    await expect(safeInvoke("log_frontend_error")).rejects.toThrow(IpcAppError);
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
   });
 });

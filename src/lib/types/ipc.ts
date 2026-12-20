@@ -139,6 +139,13 @@ export interface RuntimeDownloadProgressEvent {
 
 export type LogLevel = "ERROR" | "WARN" | "INFO";
 
+export interface FrontendLogEntry {
+  level?: LogLevel;
+  source: string;
+  route?: string;
+  message: string;
+}
+
 export type SupportTransportMode = "live" | "mock";
 
 export interface SupportTicketRequest {

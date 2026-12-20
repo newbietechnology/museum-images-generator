@@ -8,6 +8,7 @@ import * as m from "$lib/paraglide/messages";
 import type {
   AppErrorCode,
   AppErrorDetails,
+  FrontendLogEntry,
   ImageInfo,
   IpcError,
   JobHandle,
@@ -226,9 +227,57 @@ export function normalizeIpcError(raw: unknown): IpcAppError {
   return new IpcAppError(resolveAppError("ErrUnknown", null), raw);
 }
 
+let isLoggingFrontendError = false;
+
+function resolveCurrentRoute(): string {
+  if (typeof window === "undefined") {
+    return "/";
+  }
+  const pathname = window.location?.pathname;
+  return typeof pathname === "string" && pathname.length > 0 ? pathname : "/";
+}
+
+function formatIpcErrorLogMessage(error: IpcAppError): string {
+  const detailText =
+    typeof error.details === "string" && error.details.trim().length > 0
+      ? ` (${error.details.trim()})`
+      : "";
+  return `[${error.code}] ${error.message}${detailText}`;
+}
+
+/**
+ * Forwards a frontend error or warning to the Rust unified logger (`[FE]` in `app.log`).
+ * Calls raw `invoke()` inside `try/catch` with an `isLogging` re-entrancy guard so
+ * logging failures can never trigger infinite error loops.
+ */
+export async function logFrontendError(entry: FrontendLogEntry): Promise<void> {
+  if (isLoggingFrontendError || !isTauri()) {
+    return;
+  }
+
+  const trimmedMessage = entry.message.trim();
+  if (trimmedMessage.length === 0) {
+    return;
+  }
+
+  isLoggingFrontendError = true;
+  try {
+    await invoke("log_frontend_error", {
+      level: entry.level ?? "ERROR",
+      source: entry.source,
+      route: entry.route ?? resolveCurrentRoute(),
+      message: trimmedMessage,
+    });
+  } catch {
+    // Intentionally swallowed to prevent recursive logging loops.
+  } finally {
+    isLoggingFrontendError = false;
+  }
+}
+
 /**
  * Typed gateway over Tauri's `invoke()` that normalizes Rust `AppError`
- * rejections into localized `IpcAppError` instances.
+ * rejections into localized `IpcAppError` instances and logs failures to `app.log`.
  */
 export async function safeInvoke<T>(
   cmd: string,
@@ -240,7 +289,15 @@ export async function safeInvoke<T>(
     }
     return await invoke<T>(cmd, args);
   } catch (err) {
-    throw normalizeIpcError(err);
+    const normalized = normalizeIpcError(err);
+    if (cmd !== "log_frontend_error") {
+      void logFrontendError({
+        level: "ERROR",
+        source: `ipc:${cmd}`,
+        message: formatIpcErrorLogMessage(normalized),
+      });
+    }
+    throw normalized;
   }
 }
 
