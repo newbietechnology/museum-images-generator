@@ -16,5 +16,7 @@ pub async fn get_image_info(
 
     tokio::task::spawn_blocking(move || preview_cache.get_image_info(&path_buf))
         .await
-        .map_err(|err| AppError::ErrImageDecode(format!("Image inspection task failed: {err}")))?
+        .map_err(|err| AppError::ErrImageDecode(format!("Image inspection task failed: {err}")))
+        .and_then(|res| res)
+        .map_err(|err| err.logged("commands::image_ops::get_image_info"))
 }

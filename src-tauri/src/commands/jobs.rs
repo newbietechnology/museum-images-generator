@@ -13,7 +13,9 @@ pub async fn enqueue_job(
     payload: JobPayload,
 ) -> Result<JobHandle, AppError> {
     let emitter: Arc<dyn ProgressEmitter> = Arc::new(TauriProgressEmitter::new(app));
-    queue.enqueue(kind, payload, emitter)
+    queue
+        .enqueue(kind, payload, emitter)
+        .map_err(|err| err.logged("commands::jobs::enqueue_job"))
 }
 
 /// Requests cancellation of an active or queued job by its `job_id`.
@@ -25,9 +27,10 @@ pub async fn cancel_job(
 ) -> Result<bool, AppError> {
     let trimmed = job_id.trim();
     if trimmed.is_empty() {
-        return Err(AppError::ErrValidation(
-            "job_id must not be empty".to_string(),
-        ));
+        return Err(
+            AppError::ErrValidation("job_id must not be empty".to_string())
+                .logged("commands::jobs::cancel_job"),
+        );
     }
 
     let emitter: Arc<dyn ProgressEmitter> = Arc::new(TauriProgressEmitter::new(app));

@@ -7,6 +7,7 @@ use crate::services::config_store::{ConfigStore, SETTINGS_FILENAME};
 use crate::services::file_ops::AppCacheDir;
 use crate::services::image_ops::{PREVIEW_CACHE_SUBDIR, PreviewCache};
 use crate::services::job_queue::JobQueue;
+use crate::services::logger::init_logger;
 use tauri::Manager;
 
 /// Formats the baseline greeting response returned by the `greet` command.
@@ -25,6 +26,9 @@ pub fn run() {
     tauri::Builder::default()
         .manage(JobQueue::default())
         .setup(|app| {
+            let local_data_dir = app.path().app_local_data_dir()?;
+            let _ = init_logger(local_data_dir);
+
             let config_dir = app.path().app_config_dir()?;
             let settings_path = config_dir.join(SETTINGS_FILENAME);
             let store = ConfigStore::load_or_default(settings_path.clone())
@@ -48,7 +52,9 @@ pub fn run() {
             commands::jobs::list_jobs,
             commands::settings::get_settings,
             commands::settings::update_settings,
-            commands::settings::clear_cache
+            commands::settings::clear_cache,
+            commands::support::log_frontend_error,
+            commands::support::submit_support_ticket
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
