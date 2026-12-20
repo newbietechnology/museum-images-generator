@@ -4,7 +4,7 @@
   let {
     categories,
     activeCategory,
-    onSelect
+    onSelect,
   }: {
     categories: readonly string[];
     activeCategory: string;
@@ -12,7 +12,10 @@
   } = $props();
 </script>
 
-<nav class="mb-7 flex flex-wrap justify-center gap-2 sm:gap-x-7" aria-label="Kategori alat gambar">
+<nav
+  class="mb-7 flex flex-wrap justify-center gap-2 sm:gap-x-7"
+  aria-label="Image Categories"
+>
   {#each categories as category (category)}
     <Button
       variant={activeCategory === category ? "default" : "outline"}

@@ -5,7 +5,7 @@
   let {
     page = $bindable(1),
     totalItems,
-    itemsPerPage
+    itemsPerPage,
   }: {
     page?: number;
     totalItems: number;
@@ -21,11 +21,16 @@
     count={totalItems}
     perPage={itemsPerPage}
     class="mt-8 w-fit rounded-xl border border-slate-200 bg-white p-2 shadow-[0_5px_12px_rgba(34,61,94,0.1)]"
-    aria-label="Navigasi halaman alat"
+    aria-label="pagination"
   >
-  
-    {#snippet children({ pages, currentPage }: {
-      pages: ({ key: string; type: "ellipsis" } | { key: string; type: "page"; value: number })[];
+    {#snippet children({
+      pages,
+      currentPage,
+    }: {
+      pages: (
+        | { key: string; type: "ellipsis" }
+        | { key: string; type: "page"; value: number }
+      )[];
       currentPage: number;
     })}
       <Pagination.Content class="gap-2">

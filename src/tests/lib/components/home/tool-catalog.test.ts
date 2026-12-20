@@ -1,11 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { describe, expect, it, vi } from "vitest";
-import { categories, toolDefinitions } from "$lib/components/home/tool-catalog";
+import {
+  getCategories,
+  getToolDefinitions,
+} from "$lib/components/home/tool-catalog";
+import * as m from "$lib/paraglide/messages";
 import { emitMockTauriEvent, mockInvoke } from "../../../tauri-mocks";
 
 describe("tool-catalog", () => {
   it("defines all six v1.0 tool routes uniquely", () => {
+    const toolDefinitions = getToolDefinitions();
     const routes = toolDefinitions.map((tool) => tool.route);
     const titles = toolDefinitions.map((tool) => tool.title);
 
@@ -24,10 +29,10 @@ describe("tool-catalog", () => {
 
   it("assigns every tool to a declared non-All category", () => {
     const assignableCategories = new Set<string>(
-      categories.filter((category) => category !== "Semua"),
+      getCategories().filter((category) => category !== m.home_category_all()),
     );
 
-    for (const tool of toolDefinitions) {
+    for (const tool of getToolDefinitions()) {
       expect(assignableCategories.has(tool.category)).toBe(true);
     }
   });
