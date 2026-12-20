@@ -7,8 +7,10 @@ use museum_image_generator_lib::services::logger::{
     LOG_FILENAME, LogLevel, LogOrigin, append_log_entry_to_path,
 };
 use museum_image_generator_lib::services::support::{
-    MockSupportTransport, ReqwestSupportTransport, collect_diagnostics, resolve_transport,
-    submit_support_ticket_with_transport, validate_support_endpoint, validate_support_request,
+    MockSupportTransport, PreparedSupportSubmission, ReqwestSupportTransport, SupportPayloadFormat,
+    ValidatedImageAttachment, build_discord_payload_json, collect_diagnostics,
+    is_discord_webhook_url, resolve_transport, submit_support_ticket_with_transport,
+    validate_support_endpoint, validate_support_request,
 };
 use std::fs;
 use std::io::{Read, Write};
@@ -202,22 +204,10 @@ async fn mock_transport_submits_and_logs_sanitized_summary_without_pii() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
-async fn reqwest_transport_posts_multipart_with_log_and_screenshot_to_localhost() {
-    let dir = make_temp_dir("support_live");
-    let log_path = dir.join(LOG_FILENAME);
-    let img_path = dir.join("bug.webp");
-    fs::write(&img_path, b"RIFF\x00\x00\x00\x00WEBP").expect("write dummy webp");
-    append_log_entry_to_path(
-        &log_path,
-        LogOrigin::Be,
-        LogLevel::Error,
-        "ErrImageDecode",
-        "/remove-bg",
-        "bad header token=secret_value",
-    )
-    .expect("seed log");
-
+fn spawn_loopback_capture_server(
+    status_line: &'static str,
+    response_body: &'static str,
+) -> (u16, mpsc::Receiver<String>, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
     let port = listener.local_addr().expect("local addr").port();
     let (tx, rx) = mpsc::channel::<String>();
@@ -259,15 +249,154 @@ async fn reqwest_transport_posts_multipart_with_log_and_screenshot_to_localhost(
             }
 
             let _ = tx.send(String::from_utf8_lossy(&raw).into_owned());
-            let body = r#"{"ticketId":"LIVE-9988"}"#;
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
+            let response = if response_body.is_empty() {
+                format!("HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            } else {
+                format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response_body.len(),
+                    response_body
+                )
+            };
             let _ = stream.write_all(response.as_bytes());
         }
     });
+
+    (port, rx, server_thread)
+}
+
+#[test]
+fn detects_discord_webhook_urls_strictly() {
+    let valid_discord = [
+        "https://discord.com/api/webhooks/123456789012345678/abcDEF_123-xyz",
+        "https://discordapp.com/api/webhooks/123456789012345678/token",
+        "https://ptb.discord.com/api/webhooks/123456789012345678/token",
+        "https://canary.discord.com/api/webhooks/123456789012345678/token",
+        "https://discord.com/api/v10/webhooks/123456789012345678/token?wait=true",
+        "https://DISCORD.COM/api/webhooks/123456789012345678/token",
+    ];
+    for url in valid_discord {
+        assert!(is_discord_webhook_url(url), "expected Discord URL: {url}");
+        let transport = ReqwestSupportTransport::new(url).expect("valid discord url");
+        assert_eq!(
+            transport.payload_format(),
+            SupportPayloadFormat::DiscordWebhook
+        );
+    }
+
+    let non_discord = [
+        "https://support.example.com/api/webhooks/123456/token",
+        "https://discord.com.evil.com/api/webhooks/123456/token",
+        "https://evil-discord.com/api/webhooks/123456/token",
+        "https://discord.com/api/webhooks/",
+        "https://discord.com/api/webhooks/notdigits/token",
+        "http://discord.com/api/webhooks/123456/token",
+        "http://localhost:8080/api/webhooks/123456/token",
+    ];
+    for url in non_discord {
+        assert!(
+            !is_discord_webhook_url(url),
+            "expected non-Discord URL: {url}"
+        );
+    }
+
+    let generic = ReqwestSupportTransport::new("https://support.example.com/v1/tickets")
+        .expect("valid generic url");
+    assert_eq!(
+        generic.payload_format(),
+        SupportPayloadFormat::GenericMultipart
+    );
+}
+
+#[test]
+fn build_discord_payload_json_formats_embed_diagnostics_and_attachments() {
+    let req = valid_request(None, true);
+    let diag = collect_diagnostics(&req);
+    let submission = PreparedSupportSubmission {
+        ticket_id: "SUP-ABC123DEF456".to_string(),
+        email: req.email.clone(),
+        description: req.description.clone(),
+        active_route: req.active_route.clone(),
+        include_log: true,
+        diagnostics: Some(diag),
+        log_tail: Some("2026-12-20T00:00:00.000Z [BE] [ERROR] sample".to_string()),
+        attachment: Some(ValidatedImageAttachment {
+            file_name: "capture.png".to_string(),
+            mime_type: "image/png",
+            bytes: vec![0x89, b'P', b'N', b'G'],
+        }),
+    };
+
+    let payload = build_discord_payload_json(&submission);
+    let embed = &payload["embeds"][0];
+    assert_eq!(embed["title"], "Support Ticket SUP-ABC123DEF456");
+    assert_eq!(embed["description"], req.description);
+    assert_eq!(embed["image"]["url"], "attachment://capture.png");
+
+    let fields = embed["fields"].as_array().expect("embed fields array");
+    assert_eq!(fields.len(), 5);
+    assert_eq!(fields[0]["name"], "Ticket ID");
+    assert_eq!(fields[0]["value"], "SUP-ABC123DEF456");
+    assert_eq!(fields[1]["name"], "Email");
+    assert_eq!(fields[1]["value"], "creator@example.com");
+    assert_eq!(fields[2]["name"], "Active Route");
+    assert_eq!(fields[2]["value"], "/remove-bg");
+    assert_eq!(fields[3]["name"], "Include Log");
+    assert_eq!(fields[3]["value"], "true");
+    assert_eq!(fields[4]["name"], "Diagnostics");
+    let diag_value = fields[4]["value"].as_str().expect("diagnostics string");
+    assert!(diag_value.starts_with("```json\n"));
+    assert!(diag_value.ends_with("\n```"));
+    assert!(diag_value.contains("appVersion"));
+    assert!(diag_value.chars().count() <= 1_024);
+
+    let attachments = payload["attachments"]
+        .as_array()
+        .expect("attachments array");
+    assert_eq!(attachments.len(), 2);
+    assert_eq!(attachments[0]["id"], 0);
+    assert_eq!(attachments[0]["filename"], "app.log");
+    assert_eq!(attachments[1]["id"], 1);
+    assert_eq!(attachments[1]["filename"], "capture.png");
+
+    // Without log or screenshot: no attachments key, no image key, no Diagnostics field.
+    let minimal = PreparedSupportSubmission {
+        diagnostics: None,
+        log_tail: None,
+        attachment: None,
+        include_log: false,
+        ..submission
+    };
+    let minimal_payload = build_discord_payload_json(&minimal);
+    assert!(minimal_payload.get("attachments").is_none());
+    assert!(minimal_payload["embeds"][0].get("image").is_none());
+    assert_eq!(
+        minimal_payload["embeds"][0]["fields"]
+            .as_array()
+            .expect("fields")
+            .len(),
+        4
+    );
+}
+
+#[tokio::test]
+async fn reqwest_transport_posts_multipart_with_log_and_screenshot_to_localhost() {
+    let dir = make_temp_dir("support_live");
+    let log_path = dir.join(LOG_FILENAME);
+    let img_path = dir.join("bug.webp");
+    fs::write(&img_path, b"RIFF\x00\x00\x00\x00WEBP").expect("write dummy webp");
+    append_log_entry_to_path(
+        &log_path,
+        LogOrigin::Be,
+        LogLevel::Error,
+        "ErrImageDecode",
+        "/remove-bg",
+        "bad header token=secret_value",
+    )
+    .expect("seed log");
+
+    let (port, rx, server_thread) =
+        spawn_loopback_capture_server("200 OK", r#"{"ticketId":"LIVE-9988"}"#);
 
     let endpoint = format!("http://localhost:{port}/support");
     let transport = ReqwestSupportTransport::new(&endpoint).expect("localhost transport");
@@ -296,19 +425,76 @@ async fn reqwest_transport_posts_multipart_with_log_and_screenshot_to_localhost(
 }
 
 #[tokio::test]
-async fn reqwest_transport_maps_non_2xx_to_err_support_submit() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback listener");
-    let port = listener.local_addr().expect("local addr").port();
+async fn reqwest_transport_posts_discord_payload_json_and_files_on_204() {
+    let dir = make_temp_dir("support_discord");
+    let log_path = dir.join(LOG_FILENAME);
+    let img_path = dir.join("bug.webp");
+    fs::write(&img_path, b"RIFF\x00\x00\x00\x00WEBP").expect("write dummy webp");
+    append_log_entry_to_path(
+        &log_path,
+        LogOrigin::Be,
+        LogLevel::Error,
+        "ErrImageDecode",
+        "/remove-bg",
+        "bad header token=secret_value",
+    )
+    .expect("seed log");
 
-    let server_thread = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-            let mut sink = [0u8; 4096];
-            let _ = stream.read(&mut sink);
-            let response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            let _ = stream.write_all(response.as_bytes());
-        }
-    });
+    let (port, rx, server_thread) = spawn_loopback_capture_server("204 No Content", "");
+
+    let endpoint = format!("http://localhost:{port}/discord-webhook");
+    let transport =
+        ReqwestSupportTransport::with_format(&endpoint, SupportPayloadFormat::DiscordWebhook)
+            .expect("discord transport");
+    let req = valid_request(Some(img_path.to_string_lossy().into_owned()), true);
+
+    let resp = submit_support_ticket_with_transport(req, &transport, Some(log_path.clone()))
+        .await
+        .expect("discord webhook request should succeed on 204");
+
+    server_thread.join().expect("server thread finished");
+    let captured = rx.recv().expect("captured discord request");
+
+    assert_eq!(resp.mode, SupportTransportMode::Live);
+    assert!(resp.ticket_id.starts_with("SUP-"));
+    assert!(captured.contains("multipart/form-data"));
+    assert!(captured.contains("name=\"payload_json\""));
+    assert!(captured.contains("creator@example.com"));
+    assert!(captured.contains("Diagnostics"));
+    assert!(captured.contains("attachment://bug.webp"));
+    assert!(captured.contains("name=\"files[0]\"; filename=\"app.log\""));
+    assert!(captured.contains("token=[REDACTED]"));
+    assert!(!captured.contains("secret_value"));
+    assert!(captured.contains("name=\"files[1]\"; filename=\"bug.webp\""));
+    assert!(!captured.contains("name=\"appLog\""));
+    assert!(!captured.contains("name=\"screenshot\""));
+
+    // Screenshot-only submission (include_log=false) maps screenshot to files[0].
+    let (port2, rx2, server_thread2) = spawn_loopback_capture_server("204 No Content", "");
+    let endpoint2 = format!("http://localhost:{port2}/discord-webhook");
+    let transport2 =
+        ReqwestSupportTransport::with_format(&endpoint2, SupportPayloadFormat::DiscordWebhook)
+            .expect("discord transport");
+    let req_no_log = valid_request(Some(img_path.to_string_lossy().into_owned()), false);
+
+    let resp2 = submit_support_ticket_with_transport(req_no_log, &transport2, None)
+        .await
+        .expect("discord screenshot-only request should succeed");
+
+    server_thread2.join().expect("server thread finished");
+    let captured2 = rx2.recv().expect("captured screenshot-only request");
+
+    assert_eq!(resp2.mode, SupportTransportMode::Live);
+    assert!(captured2.contains("name=\"files[0]\"; filename=\"bug.webp\""));
+    assert!(!captured2.contains("name=\"files[1]\""));
+    assert!(!captured2.contains("filename=\"app.log\""));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn reqwest_transport_maps_non_2xx_to_err_support_submit() {
+    let (port, _rx, server_thread) = spawn_loopback_capture_server("503 Service Unavailable", "");
 
     let endpoint = format!("http://localhost:{port}/support");
     let transport = ReqwestSupportTransport::new(&endpoint).expect("localhost transport");

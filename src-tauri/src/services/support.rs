@@ -24,6 +24,16 @@ use uuid::Uuid;
 pub const SUPPORT_ENDPOINT_ENV: &str = "MIG_SUPPORT_ENDPOINT";
 
 const REQUEST_TIMEOUT_SECS: u64 = 20;
+const DISCORD_EMBED_TITLE_LIMIT: usize = 256;
+const DISCORD_EMBED_DESCRIPTION_LIMIT: usize = 4_096;
+const DISCORD_EMBED_FIELD_VALUE_LIMIT: usize = 1_024;
+const DISCORD_EMBED_COLOR_INDIGO: u32 = 0x4F46E5;
+const DISCORD_WEBHOOK_HOSTS: &[&str] = &[
+    "discord.com",
+    "discordapp.com",
+    "ptb.discord.com",
+    "canary.discord.com",
+];
 
 /// Validated screenshot attachment read from disk prior to transport dispatch.
 #[derive(Debug, Clone)]
@@ -255,40 +265,236 @@ pub fn prepare_submission(
     })
 }
 
-/// Live HTTP `multipart/form-data` support transport powered by `reqwest`.
-pub struct ReqwestSupportTransport {
-    endpoint: String,
-    client: reqwest::Client,
+/// Wire payload format used by `ReqwestSupportTransport`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupportPayloadFormat {
+    /// Generic `multipart/form-data` fields (`ticketId`, `email`, `description`, `activeRoute`,
+    /// `includeLog`, `diagnostics`, `appLog`, `screenshot`).
+    GenericMultipart,
+    /// Discord Webhook Execute API `multipart/form-data` (`payload_json` embed + `files[n]`).
+    DiscordWebhook,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LiveTicketAck {
-    ticket_id: Option<String>,
-}
-
-impl ReqwestSupportTransport {
-    /// Creates a new live transport after validating `endpoint`.
-    pub fn new(endpoint: &str) -> Result<Self, AppError> {
-        let validated = validate_support_endpoint(endpoint)?;
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .build()
-            .map_err(|err| {
-                AppError::ErrSupportSubmit(format!("Failed to initialize HTTP client: {err}"))
-            })?;
-        Ok(Self {
-            endpoint: validated,
-            client,
-        })
+impl SupportPayloadFormat {
+    /// Infers the wire payload format from the configured endpoint URL.
+    pub fn from_endpoint(endpoint: &str) -> Self {
+        if is_discord_webhook_url(endpoint) {
+            Self::DiscordWebhook
+        } else {
+            Self::GenericMultipart
+        }
     }
 }
 
-impl SupportTransport for ReqwestSupportTransport {
-    fn send<'a>(&'a self, submission: PreparedSupportSubmission) -> TransportFuture<'a> {
-        Box::pin(async move {
+/// Returns `true` when `endpoint` is an official Discord webhook URL
+/// (`https://[ptb.|canary.]discord[app].com/api/[v<N>/]webhooks/<id>/<token>`).
+pub fn is_discord_webhook_url(endpoint: &str) -> bool {
+    let trimmed = endpoint.trim();
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return false;
+    };
+
+    let (authority, path_and_query) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => return false,
+    };
+
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !DISCORD_WEBHOOK_HOSTS.contains(&host.as_str()) {
+        return false;
+    }
+
+    let path = path_and_query.split(['?', '#']).next().unwrap_or("");
+    let segments: Vec<&str> = path.split('/').filter(|seg| !seg.is_empty()).collect();
+
+    let webhook_tail = match segments.as_slice() {
+        ["api", "webhooks", id, token, ..] => Some((*id, *token)),
+        ["api", version, "webhooks", id, token, ..]
+            if version.starts_with('v')
+                && version.len() > 1
+                && version[1..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            Some((*id, *token))
+        }
+        _ => None,
+    };
+
+    matches!(
+        webhook_tail,
+        Some((id, token))
+            if !id.is_empty()
+                && id.bytes().all(|b| b.is_ascii_digit())
+                && !token.is_empty()
+    )
+}
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        let budget = max_chars.saturating_sub(3);
+        let shortened: String = prefix.chars().take(budget).collect();
+        format!("{shortened}...")
+    } else {
+        prefix
+    }
+}
+
+/// Builds the Discord Webhook `payload_json` body containing an embed with ticket metadata
+/// and `attachments` metadata aligned with sequential `files[n]` multipart parts.
+pub fn build_discord_payload_json(submission: &PreparedSupportSubmission) -> serde_json::Value {
+    let mut fields = vec![
+        serde_json::json!({
+            "name": "Ticket ID",
+            "value": truncate_chars(&submission.ticket_id, DISCORD_EMBED_FIELD_VALUE_LIMIT),
+            "inline": true,
+        }),
+        serde_json::json!({
+            "name": "Email",
+            "value": truncate_chars(&submission.email, DISCORD_EMBED_FIELD_VALUE_LIMIT),
+            "inline": true,
+        }),
+        serde_json::json!({
+            "name": "Active Route",
+            "value": truncate_chars(&submission.active_route, DISCORD_EMBED_FIELD_VALUE_LIMIT),
+            "inline": true,
+        }),
+        serde_json::json!({
+            "name": "Include Log",
+            "value": if submission.include_log { "true" } else { "false" },
+            "inline": true,
+        }),
+    ];
+
+    if let Some(diagnostics) = &submission.diagnostics {
+        let raw_diag = serde_json::to_string_pretty(diagnostics)
+            .or_else(|_| serde_json::to_string(diagnostics))
+            .unwrap_or_else(|_| "{}".to_string());
+        // Reserve 11 chars for "```json\n" (8) + "\n```" (4) = 12 chars.
+        let bounded = truncate_chars(&raw_diag, DISCORD_EMBED_FIELD_VALUE_LIMIT - 12);
+        fields.push(serde_json::json!({
+            "name": "Diagnostics",
+            "value": format!("```json\n{bounded}\n```"),
+            "inline": false,
+        }));
+    }
+
+    let mut attachments = Vec::new();
+    let mut next_attachment_id: usize = 0;
+
+    if submission.log_tail.is_some() {
+        attachments.push(serde_json::json!({
+            "id": next_attachment_id,
+            "filename": "app.log",
+        }));
+        next_attachment_id += 1;
+    }
+
+    let mut embed = serde_json::json!({
+        "title": truncate_chars(
+            &format!("Support Ticket {}", submission.ticket_id),
+            DISCORD_EMBED_TITLE_LIMIT,
+        ),
+        "description": truncate_chars(&submission.description, DISCORD_EMBED_DESCRIPTION_LIMIT),
+        "color": DISCORD_EMBED_COLOR_INDIGO,
+        "fields": fields,
+    });
+
+    if let Some(att) = &submission.attachment {
+        attachments.push(serde_json::json!({
+            "id": next_attachment_id,
+            "filename": att.file_name,
+        }));
+        if let Some(obj) = embed.as_object_mut() {
+            obj.insert(
+                "image".to_string(),
+                serde_json::json!({
+                    "url": format!("attachment://{}", att.file_name),
+                }),
+            );
+        }
+    }
+
+    let mut payload = serde_json::json!({
+        "embeds": [embed],
+    });
+    if !attachments.is_empty()
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(
+            "attachments".to_string(),
+            serde_json::Value::Array(attachments),
+        );
+    }
+    payload
+}
+
+fn attach_submission_files(
+    mut form: Form,
+    log_tail: Option<String>,
+    attachment: Option<ValidatedImageAttachment>,
+    format: SupportPayloadFormat,
+) -> Result<Form, AppError> {
+    let mut next_index: usize = 0;
+
+    if let Some(log_tail) = log_tail {
+        let field_name = match format {
+            SupportPayloadFormat::GenericMultipart => "appLog".to_string(),
+            SupportPayloadFormat::DiscordWebhook => {
+                let name = format!("files[{next_index}]");
+                next_index += 1;
+                name
+            }
+        };
+        let part = Part::text(log_tail)
+            .file_name("app.log")
+            .mime_str("text/plain")
+            .map_err(|err| {
+                AppError::ErrSupportSubmit(format!("Failed to attach log tail: {err}"))
+            })?;
+        form = form.part(field_name, part);
+    }
+
+    if let Some(att) = attachment {
+        let field_name = match format {
+            SupportPayloadFormat::GenericMultipart => "screenshot".to_string(),
+            SupportPayloadFormat::DiscordWebhook => format!("files[{next_index}]"),
+        };
+        let part = Part::bytes(att.bytes)
+            .file_name(att.file_name)
+            .mime_str(att.mime_type)
+            .map_err(|err| AppError::ErrSupportSubmit(format!("Failed to attach image: {err}")))?;
+        form = form.part(field_name, part);
+    }
+
+    Ok(form)
+}
+
+fn build_multipart_form(
+    submission: PreparedSupportSubmission,
+    format: SupportPayloadFormat,
+) -> Result<Form, AppError> {
+    let (form, log_tail, attachment) = match format {
+        SupportPayloadFormat::DiscordWebhook => {
+            let payload_json = serde_json::to_string(&build_discord_payload_json(&submission))
+                .map_err(|err| {
+                    AppError::ErrSupportSubmit(format!(
+                        "Failed to serialize Discord payload: {err}"
+                    ))
+                })?;
+            (
+                Form::new().text("payload_json", payload_json),
+                submission.log_tail,
+                submission.attachment,
+            )
+        }
+        SupportPayloadFormat::GenericMultipart => {
             let mut form = Form::new()
-                .text("ticketId", submission.ticket_id.clone())
+                .text("ticketId", submission.ticket_id)
                 .text("email", submission.email)
                 .text("description", submission.description)
                 .text("activeRoute", submission.active_route)
@@ -308,25 +514,60 @@ impl SupportTransport for ReqwestSupportTransport {
                 form = form.text("diagnostics", diag_json);
             }
 
-            if let Some(log_tail) = submission.log_tail {
-                let part = Part::text(log_tail)
-                    .file_name("app.log")
-                    .mime_str("text/plain")
-                    .map_err(|err| {
-                        AppError::ErrSupportSubmit(format!("Failed to attach log tail: {err}"))
-                    })?;
-                form = form.part("appLog", part);
-            }
+            (form, submission.log_tail, submission.attachment)
+        }
+    };
 
-            if let Some(att) = submission.attachment {
-                let part = Part::bytes(att.bytes)
-                    .file_name(att.file_name)
-                    .mime_str(att.mime_type)
-                    .map_err(|err| {
-                        AppError::ErrSupportSubmit(format!("Failed to attach image: {err}"))
-                    })?;
-                form = form.part("screenshot", part);
-            }
+    attach_submission_files(form, log_tail, attachment, format)
+}
+
+/// Live HTTP `multipart/form-data` support transport powered by `reqwest`.
+pub struct ReqwestSupportTransport {
+    endpoint: String,
+    format: SupportPayloadFormat,
+    client: reqwest::Client,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveTicketAck {
+    ticket_id: Option<String>,
+}
+
+impl ReqwestSupportTransport {
+    /// Creates a new live transport after validating `endpoint` and auto-detecting its format.
+    pub fn new(endpoint: &str) -> Result<Self, AppError> {
+        let format = SupportPayloadFormat::from_endpoint(endpoint);
+        Self::with_format(endpoint, format)
+    }
+
+    /// Creates a new live transport with an explicit `SupportPayloadFormat`.
+    pub fn with_format(endpoint: &str, format: SupportPayloadFormat) -> Result<Self, AppError> {
+        let validated = validate_support_endpoint(endpoint)?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .build()
+            .map_err(|err| {
+                AppError::ErrSupportSubmit(format!("Failed to initialize HTTP client: {err}"))
+            })?;
+        Ok(Self {
+            endpoint: validated,
+            format,
+            client,
+        })
+    }
+
+    /// Returns the active wire payload format selected for this transport.
+    pub fn payload_format(&self) -> SupportPayloadFormat {
+        self.format
+    }
+}
+
+impl SupportTransport for ReqwestSupportTransport {
+    fn send<'a>(&'a self, submission: PreparedSupportSubmission) -> TransportFuture<'a> {
+        Box::pin(async move {
+            let fallback_ticket_id = submission.ticket_id.clone();
+            let form = build_multipart_form(submission, self.format)?;
 
             let response = self
                 .client
@@ -355,7 +596,7 @@ impl SupportTransport for ReqwestSupportTransport {
                 .ok()
                 .and_then(|ack| ack.ticket_id)
                 .filter(|id| !id.trim().is_empty())
-                .unwrap_or(submission.ticket_id);
+                .unwrap_or(fallback_ticket_id);
 
             Ok(SupportTicketResponse {
                 ticket_id,
