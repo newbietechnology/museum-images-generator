@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import type {
   AppSettings,
   PartialAppSettings,
@@ -27,6 +28,44 @@ export async function updateSettings(
   patch: PartialAppSettings,
 ): Promise<AppSettings> {
   return invoke<AppSettings>("update_settings", { patch });
+}
+
+/**
+ * Clears cached temporary files under `$APPCACHE` and returns the total bytes freed.
+ */
+export async function clearCache(): Promise<number> {
+  return invoke<number>("clear_cache");
+}
+
+function normalizeRevealTarget(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    throw new Error("Path to reveal must not be empty");
+  }
+  if (trimmed.includes("\0")) {
+    throw new Error("Path to reveal contains an invalid null byte");
+  }
+  return trimmed;
+}
+
+/**
+ * Reveals one or more saved output paths in the native OS file manager (Windows Explorer)
+ * via `tauri-plugin-opener` (`opener:allow-reveal-item-in-dir`).
+ */
+export async function revealInExplorer(path: string | string[]): Promise<void> {
+  const normalized = Array.isArray(path)
+    ? path.map(normalizeRevealTarget)
+    : normalizeRevealTarget(path);
+
+  if (Array.isArray(normalized) && normalized.length === 0) {
+    throw new Error("At least one path is required to reveal in Explorer");
+  }
+
+  if (!isTauri()) {
+    return;
+  }
+
+  await revealItemInDir(normalized);
 }
 
 /**

@@ -20,6 +20,13 @@ vi.mock("@tauri-apps/api/event", async () => {
   };
 });
 
+vi.mock("@tauri-apps/plugin-opener", async () => {
+  const mocks = await import("./tauri-mocks");
+  return {
+    revealItemInDir: mocks.mockRevealItemInDir,
+  };
+});
+
 afterEach(() => {
   resetTauriMocks();
 });

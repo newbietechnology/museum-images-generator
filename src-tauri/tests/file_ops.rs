@@ -1,8 +1,8 @@
 use museum_image_generator_lib::model::error::AppError;
 use museum_image_generator_lib::model::settings::ConflictPolicy;
 use museum_image_generator_lib::services::file_ops::{
-    OutputNamingOptions, OutputPathResolution, ensure_writable_dir, resolve_output_path,
-    write_bytes_atomically,
+    AppCacheDir, OutputNamingOptions, OutputPathResolution, clear_cache_dir, ensure_writable_dir,
+    resolve_output_path, write_bytes_atomically,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -201,4 +201,137 @@ fn write_bytes_atomically_replaces_content_without_leftover_tmp_files() {
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(entries, vec!["result.bin".to_string()]);
+}
+
+#[test]
+fn clear_cache_dir_returns_zero_for_missing_or_empty_directory() {
+    let dir = TempTestDir::new();
+    let missing = dir.path().join("does-not-exist");
+
+    let freed_missing = clear_cache_dir(&missing).expect("missing cache dir should return 0");
+    assert_eq!(freed_missing, 0);
+    assert!(!missing.exists());
+
+    let empty = dir.path().join("empty-cache");
+    fs::create_dir_all(&empty).expect("create empty cache dir");
+    let freed_empty = clear_cache_dir(&empty).expect("empty cache dir should return 0");
+    assert_eq!(freed_empty, 0);
+    assert!(empty.is_dir());
+}
+
+#[test]
+fn clear_cache_dir_removes_nested_entries_counts_bytes_and_preserves_root() {
+    let dir = TempTestDir::new();
+    let cache_root = dir.path().join("app-cache");
+    let previews = cache_root.join("previews");
+    let yt_session = cache_root.join("yt_sessions").join("session-01");
+    fs::create_dir_all(&previews).expect("create previews dir");
+    fs::create_dir_all(&yt_session).expect("create yt_sessions dir");
+
+    fs::write(previews.join("thumb.png"), vec![1u8; 128]).expect("seed preview file");
+    fs::write(yt_session.join("frame.jpg"), vec![2u8; 256]).expect("seed yt frame file");
+    fs::write(cache_root.join("stray.tmp"), vec![3u8; 64]).expect("seed root temp file");
+
+    let cache = AppCacheDir::new(cache_root.clone());
+    assert_eq!(cache.path(), cache_root.as_path());
+
+    let freed = cache.clear().expect("clear populated cache");
+    assert_eq!(freed, 128 + 256 + 64);
+    assert!(
+        cache_root.is_dir(),
+        "cache root directory must remain intact"
+    );
+    assert_eq!(
+        fs::read_dir(&cache_root)
+            .expect("read cleared cache root")
+            .count(),
+        0
+    );
+
+    let freed_again = cache.clear().expect("second clear should succeed with 0");
+    assert_eq!(freed_again, 0);
+}
+
+#[test]
+fn clear_cache_dir_rejects_invalid_paths_and_non_directory_targets() {
+    let dir = TempTestDir::new();
+
+    assert!(matches!(
+        clear_cache_dir(Path::new("")),
+        Err(AppError::ErrValidation(_))
+    ));
+    assert!(matches!(
+        clear_cache_dir(Path::new("   ")),
+        Err(AppError::ErrValidation(_))
+    ));
+    assert!(matches!(
+        clear_cache_dir(Path::new("cache\0bad")),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let file_target = dir.path().join("cache-file.bin");
+    fs::write(&file_target, b"not-a-dir").expect("seed file");
+    assert!(matches!(
+        clear_cache_dir(&file_target),
+        Err(AppError::ErrOutputNotWritable(_))
+    ));
+}
+
+#[cfg(windows)]
+fn create_test_dir_link(target: &Path, link: &Path) -> bool {
+    if std::os::windows::fs::symlink_dir(target, link).is_ok() {
+        return true;
+    }
+    std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+#[cfg(unix)]
+fn create_test_dir_link(target: &Path, link: &Path) -> bool {
+    std::os::unix::fs::symlink(target, link).is_ok()
+}
+
+#[test]
+fn clear_cache_dir_never_traverses_symlinks_or_junctions() {
+    let dir = TempTestDir::new();
+    let external = dir.path().join("external-user-data");
+    let external_file = external.join("important.txt");
+    fs::create_dir_all(&external).expect("create external dir");
+    fs::write(&external_file, b"do-not-delete").expect("seed external file");
+
+    // 1. Passing a symlink/junction directly as cache_dir must be rejected.
+    let root_link = dir.path().join("linked-cache-root");
+    assert!(
+        create_test_dir_link(&external, &root_link),
+        "must be able to create directory link/junction for symlink-safety test"
+    );
+    let root_err = clear_cache_dir(&root_link).expect_err("linked cache root must be rejected");
+    assert!(matches!(root_err, AppError::ErrOutputNotWritable(_)));
+    assert_eq!(
+        fs::read(&external_file).expect("external file preserved"),
+        b"do-not-delete"
+    );
+    let _ = fs::remove_dir(&root_link).or_else(|_| fs::remove_file(&root_link));
+
+    // 2. A symlink/junction inside cache_dir must be unlinked without touching its target.
+    let cache_root = dir.path().join("real-cache-root");
+    fs::create_dir_all(&cache_root).expect("create real cache root");
+    fs::write(cache_root.join("local.tmp"), b"12345").expect("seed local cache file");
+    let nested_link = cache_root.join("linked-external");
+    assert!(
+        create_test_dir_link(&external, &nested_link),
+        "must be able to create nested directory link/junction"
+    );
+
+    let freed = clear_cache_dir(&cache_root).expect("clear cache with nested link");
+    assert_eq!(freed, 5, "only local regular file bytes should be counted");
+    assert!(!nested_link.exists(), "link entry itself should be removed");
+    assert_eq!(
+        fs::read(&external_file).expect("external target must remain untouched"),
+        b"do-not-delete"
+    );
 }

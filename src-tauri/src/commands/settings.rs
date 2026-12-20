@@ -1,6 +1,7 @@
 use crate::model::error::AppError;
 use crate::model::settings::{AppSettings, PartialAppSettings};
 use crate::services::config_store::ConfigStore;
+use crate::services::file_ops::AppCacheDir;
 use tauri::State;
 
 /// Returns the current application settings from `$APPCONFIG/settings.json`.
@@ -16,4 +17,17 @@ pub fn update_settings(
     patch: PartialAppSettings,
 ) -> Result<AppSettings, AppError> {
     store.update(patch)
+}
+
+/// Clears all temporary/cached files under `$APPCACHE` on a blocking worker thread
+/// and returns the total number of bytes freed.
+#[tauri::command]
+pub async fn clear_cache(cache_dir: State<'_, AppCacheDir>) -> Result<u64, AppError> {
+    let cache = cache_dir.inner().clone();
+
+    tokio::task::spawn_blocking(move || cache.clear())
+        .await
+        .map_err(|err| {
+            AppError::ErrOutputNotWritable(format!("Cache cleanup task failed: {err}"))
+        })?
 }

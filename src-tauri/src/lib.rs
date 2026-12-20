@@ -4,6 +4,7 @@ pub mod services;
 pub mod utils;
 
 use crate::services::config_store::{ConfigStore, SETTINGS_FILENAME};
+use crate::services::file_ops::AppCacheDir;
 use crate::services::image_ops::{PREVIEW_CACHE_SUBDIR, PreviewCache};
 use crate::services::job_queue::JobQueue;
 use tauri::Manager;
@@ -30,7 +31,9 @@ pub fn run() {
                 .unwrap_or_else(|_| ConfigStore::with_defaults(settings_path));
             app.manage(store);
 
-            let preview_cache_dir = app.path().app_cache_dir()?.join(PREVIEW_CACHE_SUBDIR);
+            let cache_dir = app.path().app_cache_dir()?;
+            let preview_cache_dir = cache_dir.join(PREVIEW_CACHE_SUBDIR);
+            app.manage(AppCacheDir::new(cache_dir));
             app.manage(PreviewCache::new(preview_cache_dir));
             Ok(())
         })
@@ -44,7 +47,8 @@ pub fn run() {
             commands::jobs::cancel_job,
             commands::jobs::list_jobs,
             commands::settings::get_settings,
-            commands::settings::update_settings
+            commands::settings::update_settings,
+            commands::settings::clear_cache
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
