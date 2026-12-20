@@ -20,8 +20,17 @@ type ListenFn = <T>(
   options?: Options,
 ) => Promise<UnlistenFn>;
 type RevealItemInDirFn = (path: string | string[]) => Promise<void>;
+type OpenDialogFn = (options?: Record<string, unknown>) => Promise<string | string[] | null>;
+export type MockDragDropPayload =
+  | { type: "enter"; paths: string[]; position: { x: number; y: number } }
+  | { type: "over"; position: { x: number; y: number } }
+  | { type: "drop"; paths: string[]; position: { x: number; y: number } }
+  | { type: "leave" };
+type DragDropCallback = (event: { payload: MockDragDropPayload }) => void;
+type OnDragDropEventFn = (handler: DragDropCallback) => Promise<UnlistenFn>;
 
 const eventListeners = new Map<string, Set<StoredCallback>>();
+const dragDropListeners = new Set<DragDropCallback>();
 let nextEventId = 1;
 
 const defaultInvoke: InvokeFn = () => Promise.resolve(undefined);
@@ -84,6 +93,13 @@ function defaultEmit<T>(event: string, payload?: T): Promise<void> {
 }
 
 const defaultRevealItemInDir: RevealItemInDirFn = () => Promise.resolve();
+const defaultOpenDialog: OpenDialogFn = () => Promise.resolve(null);
+const defaultOnDragDropEvent: OnDragDropEventFn = (handler) => {
+  dragDropListeners.add(handler);
+  return Promise.resolve(() => {
+    dragDropListeners.delete(handler);
+  });
+};
 
 export const mockInvoke = vi.fn(defaultInvoke);
 export const mockConvertFileSrc = vi.fn(defaultConvertFileSrc);
@@ -92,6 +108,17 @@ export const mockListen = vi.fn(defaultListen);
 export const mockOnce = vi.fn(defaultOnce);
 export const mockEmit = vi.fn(defaultEmit);
 export const mockRevealItemInDir = vi.fn(defaultRevealItemInDir);
+export const mockOpenDialog = vi.fn(defaultOpenDialog);
+export const mockOnDragDropEvent = vi.fn(defaultOnDragDropEvent);
+
+/**
+ * Dispatches a synthetic Tauri webview drag-and-drop event to registered listeners.
+ */
+export function emitMockDragDropEvent(payload: MockDragDropPayload): void {
+  for (const handler of [...dragDropListeners]) {
+    handler({ payload });
+  }
+}
 
 /**
  * Dispatches a synthetic Tauri event (e.g., `job://progress`) to all currently
@@ -120,6 +147,7 @@ export function emitMockTauriEvent<T>(event: EventName, payload: T): void {
  */
 export function resetTauriMocks(): void {
   eventListeners.clear();
+  dragDropListeners.clear();
   nextEventId = 1;
 
   mockInvoke.mockReset();
@@ -142,4 +170,10 @@ export function resetTauriMocks(): void {
 
   mockRevealItemInDir.mockReset();
   mockRevealItemInDir.mockImplementation(defaultRevealItemInDir);
+
+  mockOpenDialog.mockReset();
+  mockOpenDialog.mockImplementation(defaultOpenDialog);
+
+  mockOnDragDropEvent.mockReset();
+  mockOnDragDropEvent.mockImplementation(defaultOnDragDropEvent);
 }
