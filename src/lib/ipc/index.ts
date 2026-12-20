@@ -9,6 +9,7 @@ export {
   isTauriRuntime,
   listenFileDrop,
   listJobs,
+  logFrontendError,
   normalizeIpcError,
   pickFilesDialog,
   pickFolderDialog,
