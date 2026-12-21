@@ -54,7 +54,7 @@ Universal operating rules for AI coding agents on `museum-image-generator` (Taur
 | `< 3` files, unambiguous, no contract/dep/config/security edits, NOT on `main`/`master` | **Proceed directly** and verify before reporting. |
 | Creates/modifies `>= 3` files | **STOP & ASK** with a plan (`<= 15` lines: files, contract deltas, verification commands). |
 | Changes Tauri IPC commands, event payloads, or Rust–TS DTO contracts | **STOP & ASK** with plan + exact contract delta. |
-| Adds, removes, or upgrades any dependency (`package.json`, `Cargo.toml`) or sidecar | **STOP & ASK** with license check (see [security-ai.md](./security-ai.md)). |
+| Adds, removes, or upgrades any dependency (`package.json`, `Cargo.toml`) or sidecar | **STOP & ASK** — never silently install; list exact package name, purpose, official source/repo, OSI license, and security/typosquatting/CVE justification (see [security-ai.md](./security-ai.md)). |
 | Modifies config or security files (`tauri.conf.json`, `capabilities/*.json`, `project.inlang/settings.json`, `.github/workflows/*`) | **STOP & ASK** with plan before editing. |
 | Requirements are missing or contradictory | **STOP & ASK** up to 3 targeted clarifying questions. Never guess. |
 | Same root cause fails **twice** (fix, build, test, or lint) | **STOP & ASK** immediately with exact errors from both attempts, root-cause hypothesis (`file:line`), and 2–3 recovery options. Never weaken checks to force green. |
