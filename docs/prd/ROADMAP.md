@@ -115,7 +115,7 @@ flowchart LR
 
 ### Frontend (Svelte)
 > **Context**: [features/compress.md](./features/compress.md) · [features/convert.md](./features/convert.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
-- [ ] **`M1-FE-01`** *(Frontend · 3.0d · dep: `M0-FE-04, M1-BE-01`)* — Build `/compress` page + `BatchThumbnailGrid` / `BatchQueueList` with live byte & `%` savings readout. `[FR-CMP-01..05]`
+- [x] **`M1-FE-01`** *(Frontend · 3.0d · dep: `M0-FE-04, M1-BE-01`)* — Build `/compress` page + `BatchThumbnailGrid` / `BatchQueueList` with live byte & `%` savings readout. `[FR-CMP-01..05]`
 - [ ] **`M1-FE-02`** *(Frontend · 2.5d · dep: `M0-FE-04, M1-BE-02`)* — Build `/convert` page with per-format controls (`.ico` size checkboxes, JPEG fill color, keep folder tree). `[FR-CNV-01..03]`
 
 ### QA & Verification

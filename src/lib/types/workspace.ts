@@ -39,3 +39,27 @@ export interface WorkspaceResultSummary {
   warningText?: string;
   outputPaths: string[];
 }
+
+export type BatchItemStatus =
+  | "pending"
+  | "processing"
+  | "completed"
+  | "skipped"
+  | "failed";
+
+export interface BatchQueueItem {
+  id: string;
+  inputPath: string;
+  outputPath?: string | null;
+  previewSrc?: string | null;
+  format?: string | null;
+  width?: number | null;
+  height?: number | null;
+  originalSizeBytes?: number | null;
+  outputSizeBytes?: number | null;
+  bytesSaved?: number | null;
+  percentSaved?: number | null;
+  status: BatchItemStatus;
+  warningText?: string | null;
+  errorText?: string | null;
+}

@@ -167,7 +167,6 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_compress_preset_lossless` | Lossless | Tanpa Kehilangan Kualitas |
 | | `tools_compress_quality_label` | Quality | Kualitas |
 | | `tools_compress_strip_exif_label` | Strip EXIF Metadata | Hapus Metadata EXIF |
-| | `tools_compress_max_dim_label` | Max Dimension (px) | Dimensi Maksimal (px) |
 | | `tools_compress_saved_summary` | Saved {percent}% ({before} → {after}) | Hemat {percent}% ({before} → {after}) |
 | | `tools_compress_larger_warning` | Output is larger than the original. Keeping original file is recommended. | Hasil lebih besar dari file asli. Disarankan tetap memakai file asli. |
 | **Convert** (`/convert`) | `tools_convert_format_label` | Target Format | Format Target |
