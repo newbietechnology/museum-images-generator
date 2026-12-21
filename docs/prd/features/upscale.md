@@ -48,6 +48,6 @@ Enhances and enlarges low-resolution single images by 2x or 4x locally using til
 
 ## Dependencies
 - **Frontend**: `routes/enhance/+page.svelte`, `BeforeAfterSlider`, `ModelRequiredBanner` ([Components Inventory](../frontend/components-inventory.md))
-- **Backend & AI**: `services/ort_runtime.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), Real-ESRGAN tiling spec ([Inference Pipelines](../model/inference-pipelines.md))
+- **Backend & AI**: `features/upscale/` (`dto.rs`, `service.rs`) delegating inference to `services/ort_runtime.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), Real-ESRGAN tiling spec ([Inference Pipelines](../model/inference-pipelines.md))
 
 [← Back to PRD Index](../README.md)

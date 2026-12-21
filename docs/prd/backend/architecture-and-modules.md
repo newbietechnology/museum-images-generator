@@ -45,7 +45,7 @@ flowchart TD
 
 ## 2. Backend Module Layout (`src-tauri/src/`)
 
-Aligning with the existing folders in `src-tauri/src/`:
+Separating **tool-specific vertical slices** (`features/<tool>/`) from **shared platform infrastructure** (`services/`) and **shared core models** (`model/`):
 
 ```text
 src-tauri/src/
@@ -59,28 +59,41 @@ src-tauri/src/
 │   ├── thumbnail.rs            # yt_fetch_metadata, yt_download_official_thumbnail
 │   ├── models.rs               # list_models, download_model, cancel_model_download, delete_model, set_default_model, import_model
 │   ├── runtimes.rs             # list_runtimes, install_runtime, set_active_runtime, check_runtime_updates
-│   └── settings.rs             # get_settings, update_settings, get_hardware_info, clear_cache, update_ytdlp
-├── services/
+│   ├── settings.rs             # get_settings, update_settings, get_hardware_info, clear_cache, update_ytdlp
+│   └── support.rs              # log_frontend_error, submit_support_ticket
+├── features/                   # Tool-specific vertical slices (each owns pure serde dto.rs + engine service.rs)
+│   ├── mod.rs
+│   ├── compress/               # mod.rs, dto.rs, service.rs (+ codecs.rs / target_size.rs): mozjpeg, oxipng, libwebp, ravif, EXIF strip, resize
+│   ├── convert/                # mod.rs, dto.rs, service.rs: 8x8 format matrix, alpha fill, multi-res ICO builder
+│   ├── remove_bg/              # mod.rs, dto.rs, service.rs: BiRefNet-lite / IS-Net segmentation + compositing
+│   ├── upscale/                # mod.rs, dto.rs, service.rs: tiled Real-ESRGAN super-resolution + overlap blending
+│   ├── erase_object/           # mod.rs, dto.rs, service.rs: MI-GAN / LaMa inpainting + feathered mask compositing
+│   └── thumbnail/              # mod.rs, dto.rs, service.rs: YouTube frame extraction, YuNet scoring & VLM ranking workflow
+├── services/                   # Shared cross-cutting platform & infrastructure services ONLY
 │   ├── mod.rs
 │   ├── job_queue.rs            # Tokio semaphore + Rayon blocking workers + CancellationToken
-│   ├── compress.rs             # mozjpeg, oxipng, libwebp, ravif pipelines + EXIF strip + resize
-│   ├── convert.rs              # Cross-format conversion, alpha fill, multi-res ICO builder
+│   ├── file_ops.rs             # Output path resolution, suffix templates, conflict protection, atomic writes, cache clear
+│   ├── image_ops.rs            # Image metadata inspection & downscaled preview cache
 │   ├── ort_runtime.rs          # ONNX Runtime session cache, DirectML -> CPU fallback, idle unload
-│   ├── vlm_runtime.rs          # llama.cpp GGUF VLM inference for frame ranking & headlines
+│   ├── vlm_runtime.rs          # llama.cpp GGUF VLM inference runtime
 │   ├── sidecar_yt.rs           # yt-dlp & LGPL ffmpeg wrappers + temp video hygiene
 │   ├── model_manager.rs        # Manifest registry, resumable reqwest download, SHA-256 verify (canonical model_storage_dir)
 │   ├── runtime_manager.rs      # Runtime pack manifest, SHA-256 verify before extract/exec, GPU survey & CPU SIMD probe
-│   └── config_store.rs         # Atomic JSON config read/write in app_config_dir (locks model_storage_dir & runtime config)
-├── model/
+│   ├── config_store.rs         # Atomic JSON config read/write in app_config_dir (locks model_storage_dir & runtime config)
+│   ├── logger.rs               # Unified rotating file logger (app.log) with secret sanitization
+│   └── support.rs              # Support ticket transport (Discord webhook / generic multipart / mock fallback)
+├── model/                      # Shared core platform DTOs ONLY (zero tool-specific DTOs)
 │   ├── mod.rs
-│   ├── provider.rs             # Repurposed from cloud provider stub -> ExecutionProvider & HardwareInfo (CPU SIMD, RAM/VRAM, GPUs)
+│   ├── image.rs                # ImageInfo metadata & preview path DTO
+│   ├── provider.rs             # ExecutionProvider & HardwareInfo (CPU SIMD, RAM/VRAM, GPUs)
 │   ├── catalog.rs              # ModelManifest, ModelEntry, ModelStatus DTOs
 │   ├── runtime.rs              # RuntimePackInfo, RuntimeChannel (Stable/Beta), RuntimeCompatibility, RuntimeProgressEvent
-│   ├── job.rs                  # JobKind, JobRequest, JobProgressEvent, JobHandle
+│   ├── job.rs                  # JobKind, JobPayload, JobProgressEvent, JobHandle, JobSummary
 │   ├── settings.rs             # AppSettings, OutputConfig, ThemeMode, Locale, model_storage_dir, active runtime config
+│   ├── support.rs              # SupportTicketRequest, SupportDiagnostics DTOs
 │   └── error.rs                # Typed AppError enum with serde error_code mapping
 └── utils/
-    └── mod.rs                  # Pure, stateless helpers reused by 2+ Rust files (path/filename helpers, hashing, formatting)
+    └── mod.rs                  # Pure, stateless helpers reused by 2+ Rust files (path/filename helpers, concurrency bounds, hashing)
 src-tauri/tests/                # Dedicated Rust unit & integration tests (zero inline #[cfg(test)] in src/)
 ├── app_baseline.rs             # Baseline crate & PNG round-trip tests
 ├── model_error.rs              # AppError serialization & code mapping tests
@@ -90,7 +103,10 @@ src-tauri/tests/                # Dedicated Rust unit & integration tests (zero 
 └── fixtures/                   # Golden test images for format round-trip regression suites
 ```
 
-> **Boundary (`services/` vs `utils/`)**: Keep stateful domain orchestration, Tauri state access, and filesystem/network/inference pipelines in `services/`. Extract pure, stateless helper functions reused across **2 or more Rust files** (with zero business state or IPC coupling) into `src-tauri/src/utils/`, and test them in `src-tauri/tests/` (zero inline `#[cfg(test)]`).
+> **Architectural Boundaries (`features/` vs `services/` vs `model/` vs `utils/`)**:
+> - Keep **tool-specific** DTOs (`dto.rs`, pure `serde` with zero I/O) and tool processing pipelines (`service.rs` + focused sub-modules) isolated inside `src-tauri/src/features/<tool>/`.
+> - Reserve `src-tauri/src/services/` strictly for **shared cross-cutting platform infrastructure** (job queue, file ops, preview cache, ONNX/VLM runtimes, sidecars, model/runtime managers, config, logger) and `src-tauri/src/model/` strictly for **shared core platform DTOs** and `AppError`.
+> - Extract pure, stateless helper functions reused across **2 or more Rust files** (with zero business state or IPC coupling) into `src-tauri/src/utils/`, and test them in `src-tauri/tests/` (zero inline `#[cfg(test)]`).
 
 ---
 

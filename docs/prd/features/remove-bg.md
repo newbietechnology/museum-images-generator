@@ -52,6 +52,6 @@ Removes image backgrounds locally using ONNX segmentation models, outputting tra
 
 ## Dependencies
 - **Frontend**: `routes/remove-bg/+page.svelte`, `ModelRequiredBanner`, `BeforeAfterSlider` ([Components Inventory](../frontend/components-inventory.md))
-- **Backend & AI**: `services/ort_runtime.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), BiRefNet-lite / IS-Net specs ([Inference Pipelines](../model/inference-pipelines.md))
+- **Backend & AI**: `features/remove_bg/` (`dto.rs`, `service.rs`) delegating inference to `services/ort_runtime.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), BiRefNet-lite / IS-Net specs ([Inference Pipelines](../model/inference-pipelines.md))
 
 [← Back to PRD Index](../README.md)
