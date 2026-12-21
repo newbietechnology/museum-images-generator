@@ -664,9 +664,8 @@ pub fn encode_avif_ravif(
     let encoded = if image.color().has_alpha() {
         let rgba = image.to_rgba8();
         let pixels: Vec<RGBA8> = rgba
-            .as_raw()
-            .chunks_exact(4)
-            .map(|c| RGBA8::new(c[0], c[1], c[2], c[3]))
+            .pixels()
+            .map(|p| RGBA8::new(p.0[0], p.0[1], p.0[2], p.0[3]))
             .collect();
         encoder
             .encode_rgba(Img::new(pixels.as_slice(), width, height))
@@ -676,9 +675,8 @@ pub fn encode_avif_ravif(
     } else {
         let rgb = image.to_rgb8();
         let pixels: Vec<RGB8> = rgb
-            .as_raw()
-            .chunks_exact(3)
-            .map(|c| RGB8::new(c[0], c[1], c[2]))
+            .pixels()
+            .map(|p| RGB8::new(p.0[0], p.0[1], p.0[2]))
             .collect();
         encoder
             .encode_rgb(Img::new(pixels.as_slice(), width, height))
