@@ -3,7 +3,15 @@ import tsParser from "@typescript-eslint/parser";
 import ts from "typescript-eslint";
 
 export default [
- { ignores: ["src/lib/paraglide/**", "node_modules/**"] },
+ {
+  ignores: [
+   "src/lib/paraglide/**",
+   "node_modules/**",
+   "src-tauri/target/**",
+   "build/**",
+   ".svelte-kit/**",
+  ],
+ },
  {
   files: ["**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
   languageOptions: { parser: tsParser, parserOptions: { ecmaFeatures: { jsx: true } } },

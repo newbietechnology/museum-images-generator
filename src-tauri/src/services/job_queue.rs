@@ -589,8 +589,31 @@ fn finalize_job(
     emitter.emit_progress(event);
 }
 
+const MAX_MOCK_STEP_DELAY_MS: u64 = 500;
+const CANCEL_POLL_INTERVAL_MS: u64 = 10;
+
 fn default_job_runner(ctx: JobContext, payload: JobPayload) -> Result<JobResultMap, AppError> {
-    let processed = ctx.run_parallel_items(payload.inputs, |input, _job_ctx| Ok(input.clone()))?;
+    let step_delay_ms = payload
+        .options
+        .get("mock_step_delay_ms")
+        .and_then(Value::as_u64)
+        .map(|ms| ms.min(MAX_MOCK_STEP_DELAY_MS))
+        .unwrap_or(0);
+
+    let processed = ctx.run_parallel_items(payload.inputs, |input, job_ctx| {
+        if step_delay_ms > 0 {
+            let mut remaining = step_delay_ms;
+            while remaining > 0 {
+                if job_ctx.is_cancelled() {
+                    return Err(AppError::ErrCancelled);
+                }
+                let slice = remaining.min(CANCEL_POLL_INTERVAL_MS);
+                std::thread::sleep(std::time::Duration::from_millis(slice));
+                remaining -= slice;
+            }
+        }
+        Ok(input.clone())
+    })?;
 
     let mut result = Map::new();
     result.insert(

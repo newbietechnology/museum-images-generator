@@ -265,3 +265,89 @@ async fn propagates_typed_app_error_code_on_failure() {
     assert_eq!(last.status, JobStatus::Failed);
     assert_eq!(last.error_code.as_deref(), Some("ErrImageDecode"));
 }
+
+#[tokio::test]
+async fn mock_batch_job_streams_live_progress_and_cancels_instantly_with_consistent_list_jobs() {
+    let queue = JobQueue::new(1);
+    let recorder = Arc::new(RecordingEmitter::default());
+    let emitter: Arc<dyn ProgressEmitter> = recorder.clone();
+
+    let mid_progress = Arc::new(tokio::sync::Notify::new());
+    let mid_progress_worker = Arc::clone(&mid_progress);
+
+    let payload = JobPayload {
+        inputs: (1..=10).map(|i| format!("img-{i}.png")).collect(),
+        ..Default::default()
+    };
+
+    let handle = queue
+        .enqueue_with_runner(
+            JobKind::Compress,
+            payload,
+            Arc::clone(&emitter),
+            move |ctx, payload| {
+                let total = payload.inputs.len();
+                for idx in 1..=total {
+                    if ctx.is_cancelled() {
+                        return Err(AppError::ErrCancelled);
+                    }
+                    ctx.report_progress(
+                        idx as f32 / total as f32,
+                        "common_status_processing",
+                        None,
+                        idx,
+                        total,
+                    );
+                    if idx == 3 {
+                        mid_progress_worker.notify_one();
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Ok(Some(Map::new()))
+            },
+        )
+        .expect("enqueue mock batch job");
+
+    // Wait until live progress ticks have been emitted, then cancel immediately.
+    mid_progress.notified().await;
+    let cancel_started = Instant::now();
+    assert!(queue.cancel_job(&handle.job_id, &emitter));
+
+    let terminal = wait_for_terminal(&queue, &handle.job_id, Duration::from_secs(1)).await;
+    assert_eq!(terminal, JobStatus::Cancelled);
+    assert!(
+        cancel_started.elapsed() < Duration::from_millis(500),
+        "cancellation should be nearly instantaneous"
+    );
+
+    let events = recorder.snapshot();
+    assert_eq!(events.first().map(|e| e.status), Some(JobStatus::Queued));
+    let running_ticks: Vec<&JobProgressEvent> = events
+        .iter()
+        .filter(|e| e.status == JobStatus::Running && e.item_index > 0)
+        .collect();
+    assert!(
+        running_ticks.len() >= 3,
+        "expected at least 3 live progress ticks before cancel, got {}",
+        running_ticks.len()
+    );
+    assert!(
+        running_ticks
+            .windows(2)
+            .all(|pair| pair[1].progress >= pair[0].progress),
+        "progress must advance monotonically"
+    );
+
+    let last = events.last().expect("terminal cancelled event");
+    assert_eq!(last.status, JobStatus::Cancelled);
+    assert_eq!(last.error_code.as_deref(), Some("ErrCancelled"));
+
+    let summary = queue
+        .list_jobs()
+        .into_iter()
+        .find(|job| job.job_id == handle.job_id)
+        .expect("cancelled job should remain listed");
+    assert_eq!(summary.status, JobStatus::Cancelled);
+    assert_eq!(summary.error_code.as_deref(), Some("ErrCancelled"));
+    assert_eq!(summary.item_total, 10);
+}
