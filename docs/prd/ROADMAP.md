@@ -110,7 +110,7 @@ flowchart LR
 ### Backend (Rust)
 > **Context**: [features/compress.md](./features/compress.md) · [features/convert.md](./features/convert.md) · [backend/image-pipeline.md](./backend/image-pipeline.md) · [backend/ipc-commands-and-events.md](./backend/ipc-commands-and-events.md)
 - [x] **`M1-BE-01`** *(Rust/AI · 3.0d · dep: `M0-BE-04`)* — Implement `features/compress/` (`dto.rs`, `service.rs`: `mozjpeg`, `oxipng`, `webp`, `ravif`, quality slider, lossless toggle, EXIF strip, max-dimension resize). `[FR-CMP-01..03]`
-- [ ] **`M1-BE-02`** *(Rust/AI · 2.5d · dep: `M0-BE-04`)* — Implement `features/convert/` (`dto.rs`, `service.rs`: 8-format matrix, CMYK/16-bit sRGB normalization, transparency fill color, multi-resolution `.ico`). `[FR-CNV-01..02]`
+- [x] **`M1-BE-02`** *(Rust/AI · 2.5d · dep: `M0-BE-04`)* — Implement `features/convert/` (`dto.rs`, `service.rs`: 8-format matrix, CMYK/16-bit sRGB normalization, transparency fill color, multi-resolution `.ico`). `[FR-CNV-01..02]`
 - [ ] **`M1-BE-03`** *(Full-Stack · 2.0d · dep: `M0-BE-02, M1-BE-01`)* — Add recursive folder traversal, subfolder mirroring, and target-KB binary search (`P1`) to batch worker. `[FR-CMP-05..06, FR-CNV-03]`
 
 ### Frontend (Svelte)
