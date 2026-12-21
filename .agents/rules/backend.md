@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: Rust and Tauri 2 backend rules for src-tauri/ covering strict module boundaries (commands, services, model, utils), async Tokio/Rayon job queues, typed AppError handling, atomic file writes, batch scope, and sidecar temp hygiene.
+description: Rust and Tauri 2 backend rules for src-tauri/ covering strict module boundaries (commands, features, services, model, utils), async Tokio/Rayon job queues, typed AppError handling, atomic file writes, batch scope, and sidecar temp hygiene.
 ---
 
 # Backend Rules (Tauri 2 & Rust)
@@ -11,16 +11,18 @@ Apply these rules whenever creating, editing, or reviewing Rust code or configur
 
 ---
 
-## 1. Strict Rust Module Boundaries (`commands` / `services` / `model` / `utils`)
+## 1. Strict Rust Module Boundaries (`commands` / `features` / `services` / `model` / `utils`)
 
 | Module (`src-tauri/src/`) | Responsibility | Forbidden |
 | :--- | :--- | :--- |
-| `commands/` | Thin `#[tauri::command]` controllers: validate args, grab `tauri::State`, call `services/`, return `Result<T, AppError>` | Heavy codec/AI logic, direct raw file mutation loops |
-| `services/` | Window-independent domain engines & stateful orchestration (`job_queue`, `compress`, `convert`, `ort_runtime`, `vlm_runtime`, `sidecar_yt`, `model_manager`, `runtime_manager`, `config_store`, `file_ops`, `logger`) | Tight coupling to Tauri Webview DOM or hardcoded UI strings |
-| `model/` | Shared `serde` DTOs (`job`, `settings`, `catalog`, `runtime`, `provider`), `ExecutionProvider`, and `AppError` | Side effects, I/O, or network calls |
+| `commands/` | Thin `#[tauri::command]` controllers: validate args, grab `tauri::State`, delegate to `features/` (tool workflows) or `services/` (shared platform infra), return `Result<T, AppError>` | Heavy codec/AI logic, direct raw file mutation loops, inline tool DTOs |
+| `features/<tool>/` | Tool-specific vertical slices (`compress`, `convert`, `remove_bg`, `upscale`, `erase_object`, `thumbnail`), each owning its pure `serde` `dto.rs` (zero I/O) and window-independent `service.rs` (plus sub-modules like `codecs.rs`, `target_size.rs`) | Cross-feature tight coupling, Tauri Webview DOM coupling, hardcoded UI strings, or putting tool-specific DTOs in `model/` |
+| `services/` | Shared cross-cutting platform & infra engines ONLY (`job_queue`, `file_ops`, `image_ops`, `ort_runtime`, `vlm_runtime`, `sidecar_yt`, `model_manager`, `runtime_manager`, `config_store`, `logger`, `support`) | Tool-specific feature pipelines (`compress`, `convert`, etc.), tool DTOs, or Tauri Webview DOM coupling |
+| `model/` | Shared core platform `serde` DTOs ONLY (`job`, `settings`, `image`, `catalog`, `runtime`, `provider`, `support`), `ExecutionProvider`, and `AppError` | Tool-specific DTOs (keep in `features/<tool>/dto.rs`), side effects, I/O, or network calls |
 | `utils/` | Pure, stateless helper functions reused by **2 or more Rust files** (e.g., filename/path sanitization, hashing, byte/string formatting, pure math) | Business state, `tauri::State`, IPC commands, heavy domain orchestration, or `.unwrap()`/`.expect()`/`panic!()` |
 
-- **ALWAYS** extract pure, stateless Rust helpers used across **2 or more files** into `src-tauri/src/utils/` instead of duplicating helper logic across `commands/` or `services/`. Keep unit tests for `utils/` in `src-tauri/tests/` (zero inline `#[cfg(test)]`).
+- **ALWAYS** keep tool-specific DTOs (`dto.rs`, pure `serde` with zero I/O) and tool engines (`service.rs`) co-located inside `src-tauri/src/features/<tool>/`, reserving `model/` and `services/` strictly for shared cross-cutting platform concerns.
+- **ALWAYS** extract pure, stateless Rust helpers used across **2 or more files** into `src-tauri/src/utils/` instead of duplicating helper logic across `commands/`, `features/`, or `services/`. Keep unit tests for `utils/` in `src-tauri/tests/` (zero inline `#[cfg(test)]`).
 
 ---
 

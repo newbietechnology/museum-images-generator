@@ -75,6 +75,6 @@ Downloading streams from YouTube may conflict with YouTube Terms of Service unle
 
 ## Dependencies
 - **Frontend**: `routes/thumbnail/+page.svelte`, `ThumbnailComposer` ([Canvas & Konva Specs](../ui/canvas-konva-specs.md))
-- **Backend & AI**: `services/sidecar_yt.rs`, `services/vlm_runtime.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), YuNet & SmolVLM/Qwen2.5-VL prompts ([Inference Pipelines](../model/inference-pipelines.md))
+- **Backend & AI**: `features/thumbnail/` (`dto.rs`, `service.rs`) orchestrating `services/sidecar_yt.rs`, `services/ort_runtime.rs`, and `services/vlm_runtime.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), YuNet & SmolVLM/Qwen2.5-VL prompts ([Inference Pipelines](../model/inference-pipelines.md))
 
 [← Back to PRD Index](../README.md)

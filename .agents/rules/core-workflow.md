@@ -15,7 +15,7 @@ Universal operating rules for AI coding agents on `museum-image-generator` (Taur
 | :--- | :--- | :--- |
 | [git.md](./git.md) | `always_on` | **Every turn** — startup remote sync (`git fetch` + conditional `git pull`), branch guard (`main`/`master` block), Git write approval, file deletion safety. |
 | [ui-frontend.md](./ui-frontend.md) | `model_decision` | Editing `src/**`, `languages/**`, `project.inlang/**`, Konva editors, `shadcn-svelte` UI, or working with Paper (`paper.design`) MCP design-to-code/authoring. |
-| [backend.md](./backend.md) | `model_decision` | Editing `src-tauri/**` Rust commands, services, models, job queues, image codecs, or sidecars. |
+| [backend.md](./backend.md) | `model_decision` | Editing `src-tauri/**` Rust commands, features, services, models, job queues, image codecs, or sidecars. |
 | [security-ai.md](./security-ai.md) | `model_decision` | Touching AI models (`ort`/`llama.cpp`), `reqwest`, `Cargo.toml`/`package.json`, `capabilities/`, `tauri.conf.json`, or licenses. |
 | [testing.md](./testing.md) | `model_decision` | Writing tests, configuring CI, or running verification gates before completing any task. |
 
@@ -32,7 +32,7 @@ Universal operating rules for AI coding agents on `museum-image-generator` (Taur
 
 ## 3. Anti-Slop, Reuse First & Scoped Refactoring
 
-- **ALWAYS** inspect existing files in the target folder (`src/lib/`, `src/lib/components/`, `src/lib/hooks/`, `src-tauri/src/`) **before** creating anything new; reuse existing helpers, hooks, `shadcn-svelte` primitives, Rune stores, DTOs, and Rust services.
+- **ALWAYS** inspect existing files in the target folder (`src/lib/`, `src/lib/components/`, `src/lib/hooks/`, `src-tauri/src/`) **before** creating anything new; reuse existing helpers, hooks, `shadcn-svelte` primitives, Rune stores, DTOs, and Rust `features/`/`services/`.
 - **ALWAYS** keep `src/routes/**/+page.svelte` modular via **component-blocking** (split large or distinct UI sections into `src/lib/components/<route-name>/<ComponentName>.svelte`, e.g., `home/`, `settings/`), and extract reusable route UI hooks/composables into `src/lib/hooks/*.svelte.ts` (Svelte 5 Runes) instead of writing them inline in `src/routes/`.
 - **ALWAYS** extract pure, stateless helper functions reused by **2 or more files** into `src/lib/utils/<domain>.ts` (FE — keeping `src/lib/utils.ts` strictly as the `shadcn-svelte` `cn` shim with no `utils/index.ts`) or `src-tauri/src/utils/` (BE), and centralize all shared frontend TypeScript types/DTOs in `src/lib/types/` (never duplicated inline).
 - **ALWAYS** keep changes minimal and behavior-preserving: refactor messy or overly long code **ONLY** inside the files directly touched by the current task.

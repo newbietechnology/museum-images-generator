@@ -46,6 +46,6 @@ Converts single images or entire directory trees cleanly between all supported r
 
 ## Dependencies
 - **Frontend**: `routes/convert/+page.svelte`, `OptionsSidebar`, `BatchQueueList` ([Components Inventory](../frontend/components-inventory.md))
-- **Backend**: `services/convert.rs` ([Backend Image Pipeline](../backend/image-pipeline.md))
+- **Backend**: `features/convert/` (`dto.rs`, `service.rs`) ([Backend Image Pipeline](../backend/image-pipeline.md))
 
 [← Back to PRD Index](../README.md)

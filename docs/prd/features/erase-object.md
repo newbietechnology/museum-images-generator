@@ -48,6 +48,6 @@ Interactive canvas tool allowing users to paint over unwanted objects, watermark
 
 ## Dependencies
 - **Frontend**: `routes/remove-object/+page.svelte`, `MaskEditor` (`konva` / `svelte-konva`) ([Canvas & Konva Specs](../ui/canvas-konva-specs.md))
-- **Backend & AI**: `services/ort_runtime.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), MI-GAN / LaMa pre/post-processing ([Inference Pipelines](../model/inference-pipelines.md))
+- **Backend & AI**: `features/erase_object/` (`dto.rs`, `service.rs`) delegating inference to `services/ort_runtime.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), MI-GAN / LaMa pre/post-processing ([Inference Pipelines](../model/inference-pipelines.md))
 
 [← Back to PRD Index](../README.md)

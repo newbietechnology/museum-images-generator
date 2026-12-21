@@ -62,7 +62,7 @@ src/
     │   ├── jobs.svelte.ts          # Active/recent job map updated from job://progress events
     │   └── models.svelte.ts        # Model catalog status + active download percentages
     ├── types/                      # Mandatory centralized TS interfaces, domain types & Rust-mirroring DTOs
-    │   ├── ipc.ts                  # DTOs mirroring src-tauri/src/model/*.rs (never duplicated inline)
+    │   ├── ipc.ts                  # DTOs mirroring src-tauri/src/model/*.rs & features/*/dto.rs (never duplicated inline)
     │   ├── models.ts               # Model & runtime catalog types
     │   ├── settings.ts             # Settings & hardware info types
     │   └── editor.ts               # Mask stroke, history stack, thumbnail layer types

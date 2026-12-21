@@ -50,6 +50,6 @@ Reduces image file sizes locally using specialized high-efficiency Rust/C-ABI co
 
 ## Dependencies
 - **Frontend**: `routes/compress/+page.svelte`, `OptionsSidebar`, `BatchQueueList` ([Components Inventory](../frontend/components-inventory.md))
-- **Backend**: `services/compress.rs` ([Backend Image Pipeline](../backend/image-pipeline.md))
+- **Backend**: `features/compress/` (`dto.rs`, `service.rs`) ([Backend Image Pipeline](../backend/image-pipeline.md))
 
 [← Back to PRD Index](../README.md)
