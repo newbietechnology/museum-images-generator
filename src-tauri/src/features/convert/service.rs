@@ -7,8 +7,8 @@ use crate::model::error::AppError;
 use crate::model::job::JobPayload;
 use crate::model::settings::OutputConfig;
 use crate::services::file_ops::{
-    OutputNamingOptions, OutputPathResolution, ensure_writable_dir, resolve_output_path,
-    write_bytes_atomically,
+    OutputNamingOptions, OutputPathResolution, commit_output_atomically, ensure_writable_dir,
+    expand_batch_inputs, resolve_mirrored_output_dir,
 };
 use crate::services::image_ops::{
     ExtractedMetadata, is_animated_gif, is_multipage_tiff, normalize_to_srgb8,
@@ -161,7 +161,7 @@ pub fn convert_image(
         conflict_policy,
     };
 
-    match resolve_output_path(input_path, &naming)? {
+    match commit_output_atomically(input_path, &naming, &converted.bytes)? {
         OutputPathResolution::Skip(existing_path) => Ok(ConvertItemResult {
             input_path: input_path.to_string_lossy().into_owned(),
             output_path: existing_path.to_string_lossy().into_owned(),
@@ -175,23 +175,19 @@ pub fn convert_image(
             skipped: true,
             warnings: converted.warnings,
         }),
-        OutputPathResolution::Write(target_path) => {
-            write_bytes_atomically(&target_path, &converted.bytes)?;
-
-            Ok(ConvertItemResult {
-                input_path: input_path.to_string_lossy().into_owned(),
-                output_path: target_path.to_string_lossy().into_owned(),
-                source_format: converted.source_format,
-                target_format: converted.target_format,
-                width: converted.width,
-                height: converted.height,
-                original_size_bytes: converted.original_size_bytes,
-                output_size_bytes: converted.output_size_bytes,
-                ico_sizes: converted.ico_sizes,
-                skipped: false,
-                warnings: converted.warnings,
-            })
-        }
+        OutputPathResolution::Write(target_path) => Ok(ConvertItemResult {
+            input_path: input_path.to_string_lossy().into_owned(),
+            output_path: target_path.to_string_lossy().into_owned(),
+            source_format: converted.source_format,
+            target_format: converted.target_format,
+            width: converted.width,
+            height: converted.height,
+            original_size_bytes: converted.original_size_bytes,
+            output_size_bytes: converted.output_size_bytes,
+            ico_sizes: converted.ico_sizes,
+            skipped: false,
+            warnings: converted.warnings,
+        }),
     }
 }
 
@@ -223,10 +219,22 @@ pub fn run_convert_job(
         ensure_writable_dir(dir)?;
     }
 
-    let items = ctx.run_parallel_items(payload.inputs, |input, _job_ctx| {
+    let effective_base_dir = explicit_output_dir.as_deref().or_else(|| {
+        default_output_config
+            .default_output_dir
+            .as_deref()
+            .filter(|dir| !dir.trim().is_empty())
+            .map(Path::new)
+    });
+
+    let expanded_inputs = expand_batch_inputs(&payload.inputs, options.preserve_folder_structure)?;
+
+    let items = ctx.run_parallel_items(expanded_inputs, |item, _job_ctx| {
+        let item_output_dir =
+            resolve_mirrored_output_dir(effective_base_dir, item.relative_dir.as_deref());
         convert_image(
-            Path::new(input),
-            explicit_output_dir.as_deref(),
+            &item.source_path,
+            item_output_dir.as_deref(),
             &options,
             &default_output_config,
         )

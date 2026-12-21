@@ -793,3 +793,84 @@ async fn run_compress_job_processes_batch_and_emits_telemetry() {
         assert!(Path::new(&item.output_path).is_file());
     }
 }
+
+#[test]
+fn target_size_kb_validation_rejects_zero() {
+    let options = CompressOptions {
+        target_size_kb: Some(0),
+        ..CompressOptions::default()
+    };
+    let err = options.validate().expect_err("0 KB target must fail");
+    assert_eq!(err.code(), "ErrValidation");
+}
+
+#[test]
+fn target_size_binary_search_meets_budget_within_five_iterations() {
+    use museum_image_generator_lib::features::compress::codecs::ExtractedMetadata;
+    use museum_image_generator_lib::features::compress::target_size::{
+        MAX_TARGET_SIZE_ITERATIONS, encode_to_target_size,
+    };
+
+    let dir = TempDirGuard::new("target-kb-hit");
+    let src_path = dir.path().join("textured.png");
+    let rgb = build_textured_rgb(384, 384);
+    let dyn_img = DynamicImage::ImageRgb8(rgb);
+    dyn_img.save(&src_path).expect("save textured png");
+
+    // Pick a realistic JPEG target budget (25 KB) well below q=100 and above q=1.
+    let target_kb = 25u32;
+    let target_bytes = u64::from(target_kb) * 1024;
+    let options = CompressOptions {
+        format: CompressFormat::Jpeg,
+        target_size_kb: Some(target_kb),
+        ..CompressOptions::default()
+    };
+
+    let direct = encode_to_target_size(
+        &dyn_img,
+        ResolvedCompressFormat::Jpeg,
+        &options,
+        &ExtractedMetadata::default(),
+        None,
+        target_bytes,
+    )
+    .expect("target size encode");
+    assert!(direct.iterations >= 1 && direct.iterations <= MAX_TARGET_SIZE_ITERATIONS);
+    assert!(direct.target_met, "25 KB target should be reachable");
+    assert!(direct.bytes.len() as u64 <= target_bytes);
+    assert!(direct.quality_used.is_some());
+
+    // End-to-end via `compress_to_memory`
+    let mem = compress_to_memory(&src_path, &options).expect("compress_to_memory target kb");
+    assert!(mem.compressed_size_bytes <= target_bytes);
+    assert!(mem.target_quality_used.is_some());
+    assert!(
+        !mem.warnings
+            .contains(&CompressWarning::TargetSizeUnreachable)
+    );
+}
+
+#[test]
+fn target_size_binary_search_reports_unreachable_when_budget_too_small() {
+    let dir = TempDirGuard::new("target-kb-unreachable");
+    let src_path = dir.path().join("noisy.png");
+    let noisy = build_noisy_rgba(512, 512);
+    DynamicImage::ImageRgba8(noisy)
+        .save(&src_path)
+        .expect("save noisy png");
+
+    // 1 KB is unattainable for a 512x512 high-entropy image without resizing.
+    let options = CompressOptions {
+        format: CompressFormat::Jpeg,
+        target_size_kb: Some(1),
+        ..CompressOptions::default()
+    };
+
+    let mem = compress_to_memory(&src_path, &options).expect("compress unreachable target");
+    assert!(
+        mem.warnings
+            .contains(&CompressWarning::TargetSizeUnreachable)
+    );
+    assert_eq!(mem.target_quality_used, Some(1));
+    assert!(mem.compressed_size_bytes > 1024);
+}

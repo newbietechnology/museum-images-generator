@@ -4,13 +4,234 @@ use crate::utils::path::{
     MAX_FILENAME_SUFFIX_LEN, format_filename, format_numbered_filename, format_output_stem,
     is_invalid_filename_char, is_valid_filename_suffix, normalize_extension,
 };
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
+
+static OUTPUT_COMMIT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 /// Upper bound on `Auto-rename (N)` collision attempts to guarantee termination.
 pub const MAX_AUTO_RENAME_ATTEMPTS: u32 = 10_000;
+
+/// Supported v1.0 raster image extensions recognized during recursive folder traversal
+/// (`FR-CORE-01`, `FR-CMP-05`, `FR-CNV-03`).
+pub const SUPPORTED_BATCH_IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif", "ico", "avif",
+];
+
+/// A single resolved file produced by [`expand_batch_inputs`], together with its optional
+/// relative subdirectory path for folder-structure mirroring (`FR-CMP-05`, `FR-CNV-03`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchInputItem {
+    /// Absolute or caller-provided path to the source image file.
+    pub source_path: PathBuf,
+    /// Relative directory under the dropped root folder when `preserve_folder_structure` is
+    /// enabled and the file lives in a nested subdirectory.
+    pub relative_dir: Option<PathBuf>,
+}
+
+/// Returns `true` when `path` has a supported v1.0 raster image file extension (case-insensitive).
+pub fn is_supported_image_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(normalize_extension)
+        .is_some_and(|ext| SUPPORTED_BATCH_IMAGE_EXTENSIONS.contains(&ext.as_str()))
+}
+
+/// Expands a mixed list of file and folder input paths into a deterministic, deduplicated list of
+/// [`BatchInputItem`] entries.
+///
+/// - Regular files are included directly (downstream decoders validate image format).
+/// - Directories are traversed recursively, filtering to [`SUPPORTED_BATCH_IMAGE_EXTENSIONS`] and
+///   skipping symlinks/reparse points to prevent infinite cycles.
+/// - When `preserve_folder_structure` is `true`, files inside nested subdirectories record their
+///   `relative_dir` relative to the top-level directory input.
+pub fn expand_batch_inputs(
+    inputs: &[String],
+    preserve_folder_structure: bool,
+) -> Result<Vec<BatchInputItem>, AppError> {
+    if inputs.is_empty() {
+        return Err(AppError::ErrValidation(
+            "Batch job requires at least one input file or folder".to_string(),
+        ));
+    }
+
+    let mut expanded = Vec::new();
+    let mut seen_paths: HashSet<PathBuf> = HashSet::new();
+
+    for raw_input in inputs {
+        let trimmed = raw_input.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::ErrValidation(
+                "Input path must not be empty".to_string(),
+            ));
+        }
+
+        let input_path = PathBuf::from(trimmed);
+        let meta = fs::symlink_metadata(&input_path).map_err(|err| {
+            AppError::ErrImageDecode(format!(
+                "Failed to read input path '{}': {err}",
+                input_path.display()
+            ))
+        })?;
+
+        if meta.is_dir() && !is_symlink_or_reparse_point(&meta) {
+            collect_dir_images(
+                &input_path,
+                &input_path,
+                preserve_folder_structure,
+                &mut seen_paths,
+                &mut expanded,
+            )?;
+        } else if !is_symlink_or_reparse_point(&meta) {
+            let dedup_key = canonical_or_normalized(&input_path);
+            if seen_paths.insert(dedup_key) {
+                expanded.push(BatchInputItem {
+                    source_path: input_path,
+                    relative_dir: None,
+                });
+            }
+        } else {
+            // Follow symlink only if it resolves to a regular file; refuse symlink directories.
+            let target_meta = fs::metadata(&input_path).map_err(|err| {
+                AppError::ErrImageDecode(format!(
+                    "Failed to resolve input symlink '{}': {err}",
+                    input_path.display()
+                ))
+            })?;
+            if target_meta.is_dir() {
+                return Err(AppError::ErrValidation(format!(
+                    "Refusing to recursively traverse symlink directory '{}'",
+                    input_path.display()
+                )));
+            }
+            let dedup_key = canonical_or_normalized(&input_path);
+            if seen_paths.insert(dedup_key) {
+                expanded.push(BatchInputItem {
+                    source_path: input_path,
+                    relative_dir: None,
+                });
+            }
+        }
+    }
+
+    if expanded.is_empty() {
+        return Err(AppError::ErrValidation(
+            "No supported image files found in the selected inputs".to_string(),
+        ));
+    }
+
+    Ok(expanded)
+}
+
+/// Resolves the effective output directory for a batch item by joining any safe relative
+/// subdirectory onto `base_output_dir` when folder-structure mirroring is active.
+///
+/// When `base_output_dir` is `None`, returns `None` so the output file is written alongside its
+/// original source file (which naturally preserves its folder location).
+pub fn resolve_mirrored_output_dir(
+    base_output_dir: Option<&Path>,
+    relative_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let base = base_output_dir?;
+    let Some(rel) = relative_dir else {
+        return Some(base.to_path_buf());
+    };
+
+    let mut mirrored = base.to_path_buf();
+    for component in rel.components() {
+        if let Component::Normal(segment) = component {
+            mirrored.push(segment);
+        }
+    }
+    Some(mirrored)
+}
+
+fn collect_dir_images(
+    root_dir: &Path,
+    current_dir: &Path,
+    preserve_folder_structure: bool,
+    seen_paths: &mut HashSet<PathBuf>,
+    out: &mut Vec<BatchInputItem>,
+) -> Result<(), AppError> {
+    let read_dir = fs::read_dir(current_dir).map_err(|err| {
+        AppError::ErrImageDecode(format!(
+            "Failed to read directory '{}': {err}",
+            current_dir.display()
+        ))
+    })?;
+
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for entry_result in read_dir {
+        let entry = entry_result.map_err(|err| {
+            AppError::ErrImageDecode(format!(
+                "Failed to enumerate directory '{}': {err}",
+                current_dir.display()
+            ))
+        })?;
+        entries.push(entry.path());
+    }
+
+    entries.sort_by(|a, b| {
+        let a_key = a.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        let b_key = b.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        a_key.cmp(&b_key).then_with(|| a.cmp(b))
+    });
+
+    for entry_path in entries {
+        let meta = match fs::symlink_metadata(&entry_path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(AppError::ErrImageDecode(format!(
+                    "Failed to inspect path '{}': {err}",
+                    entry_path.display()
+                )));
+            }
+        };
+
+        if is_symlink_or_reparse_point(&meta) {
+            continue;
+        }
+
+        if meta.is_dir() {
+            collect_dir_images(
+                root_dir,
+                &entry_path,
+                preserve_folder_structure,
+                seen_paths,
+                out,
+            )?;
+        } else if meta.is_file() && is_supported_image_extension(&entry_path) {
+            let dedup_key = canonical_or_normalized(&entry_path);
+            if seen_paths.insert(dedup_key) {
+                let relative_dir = if preserve_folder_structure {
+                    entry_path
+                        .parent()
+                        .and_then(|parent| parent.strip_prefix(root_dir).ok())
+                        .filter(|rel| !rel.as_os_str().is_empty())
+                        .map(Path::to_path_buf)
+                } else {
+                    None
+                };
+
+                out.push(BatchInputItem {
+                    source_path: entry_path,
+                    relative_dir,
+                });
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn canonical_or_normalized(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| normalize_lexical(path))
+}
 
 /// Managed root directory handle for `$APPCACHE` temporary files (previews, session media, etc.).
 #[derive(Debug, Clone)]
@@ -176,6 +397,26 @@ pub fn ensure_writable_dir(dir: &Path) -> Result<(), AppError> {
             "Output directory '{}' is not writable: {err}",
             dir.display()
         ))),
+    }
+}
+
+/// Atomically resolves an output path and writes `bytes` to disk under a short critical section
+/// so parallel batch workers writing into the same flattened output directory never race on
+/// `Auto-rename (1)` collision checks.
+pub fn commit_output_atomically(
+    source_path: &Path,
+    naming: &OutputNamingOptions<'_>,
+    bytes: &[u8],
+) -> Result<OutputPathResolution, AppError> {
+    let lock = OUTPUT_COMMIT_LOCK.get_or_init(|| Mutex::new(()));
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    match resolve_output_path(source_path, naming)? {
+        OutputPathResolution::Skip(existing_path) => Ok(OutputPathResolution::Skip(existing_path)),
+        OutputPathResolution::Write(target_path) => {
+            write_bytes_atomically(&target_path, bytes)?;
+            Ok(OutputPathResolution::Write(target_path))
+        }
     }
 }
 

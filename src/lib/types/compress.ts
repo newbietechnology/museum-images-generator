@@ -29,7 +29,8 @@ export interface RgbColor {
 export type CompressWarning =
   | "output_larger_than_original"
   | "animated_gif_first_frame_only"
-  | "lossless_not_supported_for_format";
+  | "lossless_not_supported_for_format"
+  | "target_size_unreachable";
 
 export interface CompressOptions {
   format: CompressFormat;
@@ -44,6 +45,8 @@ export interface CompressOptions {
   conflict_policy?: ConflictPolicy | null;
   avif_speed?: number | null;
   png_optimization_level?: number | null;
+  target_size_kb?: number | null;
+  preserve_folder_structure?: boolean;
 }
 
 export interface CompressItemResult {
@@ -58,6 +61,7 @@ export interface CompressItemResult {
   percent_saved: number;
   kept_original: boolean;
   skipped: boolean;
+  target_quality_used?: number | null;
   warnings?: CompressWarning[];
 }
 
