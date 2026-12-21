@@ -11,15 +11,14 @@ use crate::services::file_ops::{
     write_bytes_atomically,
 };
 use crate::services::image_ops::{
-    open_validated_reader, supported_format_name, validate_dimensions, validate_input_path,
+    is_animated_gif, open_validated_reader, supported_format_name, validate_dimensions,
+    validate_input_path,
 };
 use crate::services::job_queue::{JobContext, JobResultMap};
-use image::codecs::gif::GifDecoder;
 use image::metadata::Orientation;
-use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat};
+use image::{DynamicImage, ImageDecoder, ImageFormat};
 use serde_json::{Map, Value};
-use std::fs::{self, File};
-use std::io::BufReader;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Compresses a single image in memory without writing to disk.
@@ -329,14 +328,4 @@ fn source_matches_target(source: ImageFormat, target: ResolvedCompressFormat) ->
             | (ImageFormat::WebP, ResolvedCompressFormat::Webp)
             | (ImageFormat::Avif, ResolvedCompressFormat::Avif)
     )
-}
-
-fn is_animated_gif(path: &Path) -> bool {
-    let Ok(file) = File::open(path) else {
-        return false;
-    };
-    let Ok(decoder) = GifDecoder::new(BufReader::new(file)) else {
-        return false;
-    };
-    decoder.into_frames().take(2).count() > 1
 }

@@ -1,4 +1,5 @@
 use crate::features::compress::service::run_compress_job;
+use crate::features::convert::service::run_convert_job;
 use crate::model::error::AppError;
 use crate::model::job::{JobHandle, JobKind, JobPayload, JobSummary};
 use crate::services::config_store::ConfigStore;
@@ -26,6 +27,15 @@ pub async fn enqueue_job(
                 .output;
             queue.enqueue_with_runner(kind, payload, emitter, move |ctx, job_payload| {
                 run_compress_job(ctx, job_payload, default_output)
+            })
+        }
+        (JobKind::Convert, false) => {
+            let default_output = config
+                .get()
+                .map_err(|err| err.logged("commands::jobs::enqueue_job"))?
+                .output;
+            queue.enqueue_with_runner(kind, payload, emitter, move |ctx, job_payload| {
+                run_convert_job(ctx, job_payload, default_output)
             })
         }
         _ => queue.enqueue(kind, payload, emitter),

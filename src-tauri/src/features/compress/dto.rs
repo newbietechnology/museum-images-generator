@@ -86,23 +86,7 @@ pub enum CompressPreset {
     Custom,
 }
 
-/// RGB background fill color used when flattening transparent images to JPEG.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RgbColor {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-}
-
-impl Default for RgbColor {
-    fn default() -> Self {
-        Self {
-            r: 255,
-            g: 255,
-            b: 255,
-        }
-    }
-}
+pub use crate::model::image::RgbColor;
 
 /// Machine-readable non-fatal warnings emitted for compressed items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
