@@ -38,6 +38,7 @@ Apply these rules before declaring any code, configuration, or i18n task complet
 | **Full-Stack / IPC Contracts (`src/` + `src-tauri/`)** | Run **both** Frontend and Backend command sets above; run `pnpm test:e2e` when verifying desktop FE↔BE flows on Windows (`tauri-driver` + `msedgedriver`) |
 | **E2E / WebDriver Specs (`e2e/**`, `wdio.conf.ts`)** | `pnpm test:e2e` (after `pnpm tauri build --debug --no-bundle`, or `pnpm test:e2e:build`) + `pnpm lint` |
 | **Packaging / Installer / Release** | `pnpm tauri build` (and verify base Windows installer `< 40 MB`) + `pnpm test:e2e` |
+| **Dependencies (`package.json`, `Cargo.toml`, lockfiles)** | **Frontend**: `pnpm audit --audit-level=high`, `pnpm install --frozen-lockfile`, plus Frontend suite above. **Backend**: `cargo audit` (and `cargo deny check` when configured), `cargo test --manifest-path src-tauri/Cargo.toml --locked`, plus Backend suite above. Zero Critical/High CVEs allowed (see [security-ai.md](./security-ai.md)). |
 | **Docs / Rules Only (`docs/`, `.agents/`, `CHANGELOG.md`)** | Verify zero broken relative Markdown links and confirm `git status --short src src-tauri` is clean |
 
 ---
@@ -46,5 +47,6 @@ Apply these rules before declaring any code, configuration, or i18n task complet
 
 - `TODO`: Frontend auto-formatter (`pnpm format` via Prettier — pending team adoption).
 - `TODO`: Rust benchmarks (`cargo bench --manifest-path src-tauri/Cargo.toml` via Criterion).
+- `TODO`: Automated CI supply-chain audit step (`cargo audit` / `cargo deny` & `pnpm audit --audit-level=high` job in `.github/workflows/ci.yml` — run manually on every dependency change until wired into CI).
 
 **Related rules**: [core-workflow.md](./core-workflow.md) · [git.md](./git.md)

@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: Security, secrets, Tauri capabilities/CSP, dependency licensing, and strictly embedded local AI boundary rules for Museum Image Generator.
+description: Security, secrets, Tauri capabilities/CSP, dependency supply-chain integrity & licensing, and strictly embedded local AI boundary rules for Museum Image Generator.
 ---
 
 # Security, Licensing & Local AI Boundary Rules
@@ -42,9 +42,24 @@ Apply these rules whenever adding dependencies, editing `tauri.conf.json` / `cap
 
 ---
 
-## 4. Dependency & Licensing Gate
+## 4. Dependency Security, Supply-Chain Integrity & Licensing Gate
 
-- **STOP & ASK** before adding, removing, or upgrading any npm package (`pnpm add`) or Rust crate (`src-tauri/Cargo.toml`).
+### 4.1 Supply-Chain & Package Governance (Rust / Cargo & Node / pnpm)
+- **Verified & Industry-Standard Only**: Install **only** well-known, widely adopted, and actively maintained industry-standard crates/packages from official registries (`crates.io` for Rust, `npm` registry via `pnpm` for Frontend/Node). **Strictly forbid** packages with unknown origins, unverified maintainers, suspiciously low adoption, or abandoned/unmaintained repositories.
+- **Anti-Malware & Typosquatting Protection**: Before proposing or adding any dependency, explicitly verify:
+  1. Exact package/crate spelling (guarding against typosquatting/combosquatting).
+  2. Official source repository URL and verified publisher/maintainer identity.
+  3. Healthy download count / community adoption and recent commit/release activity.
+- **Vulnerability Auditing (Zero Tolerance)**: Mandate security audits — **`cargo audit`** / **`cargo deny`** for Rust (`src-tauri/`) and **`pnpm audit --audit-level=high`** (npm advisory database; never run `npm` or `yarn` directly) for Frontend. Enforce **zero tolerance** for known **Critical** or **High** CVEs and malware advisories; block installation or merge until patched, upgraded, or replaced.
+- **Lockfile & Version Pinning**: Keep committed lockfiles (**`src-tauri/Cargo.lock`** and **`pnpm-lock.yaml`**) authoritative and enforce reproducible builds (`--locked` / `--frozen-lockfile`). **Strictly prohibit** installing arbitrary unpinned packages directly from untrusted Git URLs, raw HTTP tarballs, or unverified third-party binaries.
+- **Mandatory AI Agent Approval Gate**: **NEVER** silently install, upgrade, or remove any third-party dependency (`pnpm add`, `src-tauri/Cargo.toml` edit, or sidecar). Always **STOP & ASK** first with an explicit summary listing:
+  1. **Package / Crate Name & Version** (exact registry identifier + pinned version/range)
+  2. **Purpose** (why existing dependencies/stdlib are insufficient)
+  3. **Official Source** (`crates.io` / `npmjs.com` + upstream repository URL & maintainer)
+  4. **License** (OSI-permissive verification)
+  5. **Security Justification** (adoption/maintenance check, typosquatting verification, and clean CVE/advisory status)
+
+### 4.2 Licensing & Binary Size Constraints
 - **NEVER** add **non-commercial** AI models (explicitly banned: **RMBG-1.4**, **RMBG-2.0**) — default models must use permissive OSI licenses (`MIT`, `Apache-2.0`, `BSD-3-Clause`). Verify `Qwen2.5-VL-3B` license metadata before shipping.
 - **NEVER** bundle GPL-licensed binaries; use **LGPL-only** `ffmpeg` builds (no `--enable-gpl` codecs) and include LGPL notices in Settings → About.
 - **NEVER** bundle AI model weights inside the installer (base Windows installer target `< 40 MB`).

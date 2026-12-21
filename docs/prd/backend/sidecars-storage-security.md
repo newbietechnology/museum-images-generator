@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Domain** | `backend/` · [PRD Index](../README.md) |
-| **Scope** | `ort_runtime`/`vlm_runtime` integration hooks, `yt-dlp`/LGPL `ffmpeg` sidecar hygiene, `model_manager.rs`, `config_store.rs`, and Tauri security capabilities/CSP |
+| **Scope** | `ort_runtime`/`vlm_runtime` integration hooks, `yt-dlp`/LGPL `ffmpeg` sidecar hygiene, `model_manager.rs`, `config_store.rs`, Tauri security capabilities/CSP, and dependency supply-chain integrity |
 
 **Related docs**: [Model Catalog & Licensing](../model/catalog-and-licensing.md) · [Inference Pipelines](../model/inference-pipelines.md) · [Hardware & Budgets](../model/hardware-and-budgets.md) · [YouTube Thumbnail Feature](../features/youtube-thumbnail.md) · [Settings Feature](../features/settings.md)
 
@@ -40,5 +40,17 @@
   - Scope `fs` access strictly to `$APPDATA/**`, `$APPCACHE/**`, `$APPCONFIG/**`, and paths explicitly granted by user interaction via `tauri-plugin-dialog` / drag-and-drop.
   - Add scoped `shell:allow-execute` permissions strictly for the `yt-dlp` and `ffmpeg` sidecar names.
 - **Content Security Policy (`src-tauri/tauri.conf.json`)**: Currently `"csp": null`. Configure an explicit strict CSP allowing `self`, `asset:` / `http://asset.localhost` (for `convertFileSrc` image previews), and `ipc:` while blocking arbitrary remote scripts.
+
+---
+
+## 5. Dependency Security & Supply-Chain Integrity
+
+All third-party dependencies across **Rust/Cargo (`src-tauri/Cargo.toml`)** and **Frontend/Node (`package.json` via `pnpm`)** must obey strict supply-chain controls:
+
+1. **Verified & Industry-Standard Registries Only**: Install only well-known, widely adopted, and actively maintained industry-standard crates/packages from official registries (**`crates.io`** and **`npm`** via `pnpm`). Packages with unknown origins, unverified maintainers, suspiciously low adoption, or abandoned repositories are strictly forbidden.
+2. **Anti-Malware & Typosquatting Protection**: Before adding any dependency, verify the exact package/crate spelling, official upstream repository URL, verified publisher/maintainer identity, healthy download count, and recent commit/release activity to prevent typosquatting and supply-chain malware.
+3. **Mandatory Vulnerability Auditing (Zero Critical/High Tolerance)**: Run **`cargo audit`** / **`cargo deny`** (Rust) and **`pnpm audit --audit-level=high`** (Frontend / npm advisory database) on dependency additions, upgrades, and releases. Maintain **zero tolerance** for known Critical/High CVEs or malware advisories—block installation or merge until remediated or replaced.
+4. **Lockfile & Version Pinning**: Commit and maintain authoritative lockfiles (**`src-tauri/Cargo.lock`** and **`pnpm-lock.yaml`**) and enforce reproducible builds (`--locked` / `--frozen-lockfile`). Installing arbitrary unpinned packages directly from untrusted Git URLs, raw HTTP tarballs, or unverified third-party binaries is prohibited.
+5. **Explicit Approval Gate**: Automated agents and contributors must never silently install a new third-party dependency. Every proposed addition requires explicit pre-approval documenting the **exact package name**, **purpose**, **official source/repository URL**, **permissive OSI license**, and **security justification** (adoption, maintenance, typosquatting, and CVE audit check).
 
 [← Back to PRD Index](../README.md)
