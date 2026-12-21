@@ -93,9 +93,13 @@ flowchart LR
 - [x] **`M0-FE-06`** *(Frontend · 1.5d · dep: `M0-BE-07`)* — Route `safeInvoke()` failures and global `window` `error`/`unhandledrejection` listeners to `log_frontend_error` (loop-guarded), add minimal `bits-ui` `ui/dialog/` wrapper, build `HelpFab.svelte` + `HelpModal.svelte` mounted in root `+layout.svelte`, and add `common.json`/`errors.json` namespaces (keeping `["en", "es"]` until `M0-FE-01`). `[FR-CORE-07]`
 
 ### M0 Exit Criteria
-- [ ] CI passes cleanly on PRs (`pnpm lint`, `pnpm check`, `pnpm check:i18n`, `cargo clippy`, `cargo test`).
-- [ ] Theme (`Light`/`Dark`/`System`) and language (`id`/`en`) switch instantaneously and persist across restarts.
-- [ ] Mock background job runs end-to-end with live progress and instant cancellation.
+- [x] Full CI & test pyramid pass cleanly (`pnpm check`, `pnpm lint`, `pnpm check:i18n`, `pnpm lint:i18n`, `pnpm test`, `pnpm build`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and Windows `pnpm test:e2e` via WebdriverIO + `tauri-driver`).
+- [x] Appearance preferences — theme (`Light`/`Dark`/`System`), language (`id`/`en`), and font size (`sm`/`md`/`lg`) — switch instantaneously and persist atomically in `$APPCONFIG/settings.json` across desktop restarts (`config_store.rs` + WebdriverIO `reloadSession()`).
+- [x] Mock background job runs end-to-end over real Tauri IPC (`enqueue_job`, `job://progress`, `cancel_job`, `list_jobs`) with monotonic live progress, typed `AppError` → localized `m.errors_*` mapping, and instant (`< 1s`) cancellation.
+- [x] Shared 4-step workspace shell (`ToolUploadStep`, `ToolProcessLayout`, `Dropzone`, `OptionsSidebar`, `ToolLoadingStep`/`JobProgress`, `BeforeAfterSlider`, `ToolResultStep`), `/maintenance` route, and Paper MCP design tokens (`src/app.css`) are verified by component tests and component links.
+- [x] Core file/image & cache utilities (`get_image_info`, downscaled preview cache, overwrite-protected output naming, symlink-safe `clear_cache`, and Explorer reveal) are wired and verified by Rust & frontend tests.
+- [x] Security & dependency baseline is hardened: `keyring` removed, strict CSP active in `tauri.conf.json`, and `fs` scopes locked down in `src-tauri/capabilities/default.json` (verified by `src-tauri/tests/security_config.rs`).
+- [x] Unified logging & support reporting are verified end-to-end: sanitized/rotating `[BE]`/`[FE]` `app.log`, loop-guarded `log_frontend_error` forwarding (`safeInvoke` + `window` `error`/`unhandledrejection`), global `HelpFab`/`HelpModal`, and `submit_support_ticket` supporting both Discord webhook embeds (`payload_json` + `files[n]`) and generic `multipart/form-data` (verified by `logger.rs`, `support.rs`, and `HelpSupport.test.ts`).
 
 ---
 

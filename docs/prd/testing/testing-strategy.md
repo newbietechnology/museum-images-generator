@@ -49,12 +49,12 @@ flowchart TD
 
 ## 3. End-to-End (E2E) & Benchmarks
 
-### E2E Automation (`WebdriverIO` + `tauri-driver`)
-- Executed on `windows-latest` / Windows QA runner against built binary for critical P0 flows:
-  1. App boots, Home catalog loads, language switches `en ↔ id`, theme switches `light ↔ dark`.
-  2. Compress single image → verify output file created + byte reduction displayed.
-  3. Batch convert 5 fixture images with subfolder preservation.
-  4. Settings → check Model Manager list renders & output folder updates.
+### E2E & FE↔BE Integration Automation (`WebdriverIO` + `tauri-driver`)
+- **Location & Commands**: Specs live in `e2e/specs/*.e2e.ts` with configuration in root `wdio.conf.ts` and `e2e/tsconfig.json`. Run via `pnpm test:e2e` (or `pnpm test:e2e:build` to rebuild the debug Tauri binary first).
+- **Windows Prerequisites**: `tauri-driver` (`cargo install tauri-driver --locked`) and `msedgedriver.exe` matching the installed Edge WebView2 version on `PATH` (or via `MSEDGEDRIVER_PATH`).
+- Executed on `windows-latest` / Windows QA runner against the compiled desktop binary for critical P0 flows:
+  1. **M0 Baseline (`e2e/specs/m0-exit-criteria.e2e.ts`)**: App boots, Home catalog loads, language switches `en ↔ id`, theme switches `light ↔ dark ↔ system` with true restart persistence (`browser.reloadSession()`), and mock background job runs end-to-end with live `job://progress` updates and instant cancellation.
+  2. **M1–M5 Regression (`M5-QA-02`)**: Compress single image → verify output file created + byte reduction displayed; batch convert 5 fixture images with subfolder preservation; Settings → check Model Manager list renders & output folder updates.
 
 ### Performance Benchmarks (`criterion`)
 - Rust `criterion` benchmarks under `src-tauri/benches/` tracking KPI targets from [Product Overview](../product-overview.md) and [AI Hardware & Budgets](../model/hardware-and-budgets.md):

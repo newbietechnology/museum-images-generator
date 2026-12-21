@@ -14,7 +14,7 @@
 | Workflow File | Trigger | Jobs & Checks |
 | :--- | :--- | :--- |
 | `.github/workflows/ci.yml` | Pull Request & push to `main` | `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm check`, `pnpm check:i18n`, `pnpm lint:i18n`, `pnpm test` (Vitest), `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test` |
-| `.github/workflows/build.yml` | Merge to `main` / nightly | `windows-latest` full `pnpm tauri build` (`NSIS` & `MSI`), uploads build artifacts, **asserts installer size `< 40 MB`** |
+| `.github/workflows/build.yml` | Merge to `main` / nightly | `windows-latest` full `pnpm tauri build` (`NSIS` & `MSI`), uploads build artifacts, **asserts installer size `< 40 MB`**, and runs `pnpm test:e2e` (WebdriverIO + `tauri-driver`) |
 | `.github/workflows/release.yml` | Git tag `v*.*.*` | Uses `tauri-apps/tauri-action` on `windows-latest`, signs installer (Authenticode / Trusted Signing), generates updater JSON (`P1`), creates draft GitHub Release |
 
 ### Example `ci.yml`
