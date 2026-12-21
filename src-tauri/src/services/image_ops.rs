@@ -180,7 +180,8 @@ pub fn supported_format_name(format: ImageFormat) -> Option<&'static str> {
     }
 }
 
-fn validate_input_path(path: &Path) -> Result<(), AppError> {
+/// Validates that an input image path is non-empty and free of NUL bytes.
+pub fn validate_input_path(path: &Path) -> Result<(), AppError> {
     let raw = path.as_os_str().to_string_lossy();
     if raw.trim().is_empty() {
         return Err(AppError::ErrValidation(
@@ -195,7 +196,8 @@ fn validate_input_path(path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-fn open_validated_reader(
+/// Opens an [`ImageReader`] with guessed format and safety decode limits applied.
+pub fn open_validated_reader(
     path: &Path,
 ) -> Result<ImageReader<std::io::BufReader<fs::File>>, AppError> {
     let mut reader = ImageReader::open(path)
@@ -229,7 +231,8 @@ fn read_validated_dimensions(
     Ok((width, height))
 }
 
-fn validate_dimensions(width: u32, height: u32) -> Result<(), AppError> {
+/// Validates that image dimensions are within [`MAX_DECODE_DIMENSION`].
+pub fn validate_dimensions(width: u32, height: u32) -> Result<(), AppError> {
     if width > MAX_DECODE_DIMENSION || height > MAX_DECODE_DIMENSION {
         return Err(AppError::ErrImageDecode(format!(
             "Image dimensions {width}x{height} exceed maximum supported size of {MAX_DECODE_DIMENSION}px"
