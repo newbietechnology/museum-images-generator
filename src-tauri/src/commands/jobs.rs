@@ -1,5 +1,7 @@
+use crate::features::compress::service::run_compress_job;
 use crate::model::error::AppError;
 use crate::model::job::{JobHandle, JobKind, JobPayload, JobSummary};
+use crate::services::config_store::ConfigStore;
 use crate::services::job_queue::{JobQueue, ProgressEmitter, TauriProgressEmitter};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
@@ -9,13 +11,27 @@ use tauri::{AppHandle, State};
 pub async fn enqueue_job(
     app: AppHandle,
     queue: State<'_, JobQueue>,
+    config: State<'_, ConfigStore>,
     kind: JobKind,
     payload: JobPayload,
 ) -> Result<JobHandle, AppError> {
     let emitter: Arc<dyn ProgressEmitter> = Arc::new(TauriProgressEmitter::new(app));
-    queue
-        .enqueue(kind, payload, emitter)
-        .map_err(|err| err.logged("commands::jobs::enqueue_job"))
+
+    let is_mock_job = payload.options.contains_key("mock_step_delay_ms");
+    let result = match (kind, is_mock_job) {
+        (JobKind::Compress, false) => {
+            let default_output = config
+                .get()
+                .map_err(|err| err.logged("commands::jobs::enqueue_job"))?
+                .output;
+            queue.enqueue_with_runner(kind, payload, emitter, move |ctx, job_payload| {
+                run_compress_job(ctx, job_payload, default_output)
+            })
+        }
+        _ => queue.enqueue(kind, payload, emitter),
+    };
+
+    result.map_err(|err| err.logged("commands::jobs::enqueue_job"))
 }
 
 /// Requests cancellation of an active or queued job by its `job_id`.
