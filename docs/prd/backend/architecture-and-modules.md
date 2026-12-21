@@ -120,4 +120,6 @@ src-tauri/tests/                # Dedicated Rust unit & integration tests (zero 
   - AI & Sidecars: `ort` (with `directml` / `load-dynamic` features), `tauri-plugin-shell`, and `llama-cpp-2` (or managed `llama-server` sidecar binary).
   - *P1*: `tauri-plugin-updater` (for `FR-SET-07`).
 
+> **Dependency Security & Supply-Chain Policy**: Every crate added to `src-tauri/Cargo.toml` must be a verified, widely adopted, actively maintained `crates.io` package (no untrusted Git URLs or unverified binaries), pinned via committed `src-tauri/Cargo.lock`, verified against typosquatting/publisher identity, audited cleanly (`cargo audit` / `cargo deny` with zero Critical/High CVEs), and explicitly approved with name, purpose, official source, license, and security justification before installation. See [Sidecars, Storage & Security §5](./sidecars-storage-security.md#5-dependency-security--supply-chain-integrity).
+
 [← Back to PRD Index](../README.md)

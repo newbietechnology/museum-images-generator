@@ -24,6 +24,7 @@
 | **DirectML GPU driver crashes on older Windows GPUs** | Medium | High | Wrap `ort` DirectML initialization in a probe/fallback guard that drops back to CPU gracefully and saves user override in Settings (`Execution Provider`). |
 | **Installer or sidecar bloat (`ffmpeg` + `yt-dlp`)** | Medium | Medium | Keep base installer `< 40 MB` by stripping Rust release binaries (`lto = true`, `strip = true` already configured in `Cargo.toml`) and optionally fetching sidecars on first `/thumbnail` use if combined size exceeds budget. |
 | **`ffmpeg` GPL vs. LGPL licensing compliance** | Medium | High | Use strictly **LGPL-built** shared/dynamic `ffmpeg` sidecar binary without `--enable-gpl` codecs (e.g., omit `libx264`/`libx265`; only frame decoding is needed) and include LGPL notice/source link in About. |
+| **Supply-chain compromise, typosquatting, or vulnerable dependencies (Cargo / npm)** | Medium | High | Restrict installations to verified, widely adopted, actively maintained `crates.io` and `npm` (via `pnpm`) packages; verify exact spelling, official repo URL, publisher, downloads, and recent commits; enforce committed lockfiles (`Cargo.lock`, `pnpm-lock.yaml`) with zero untrusted Git URLs/binaries; mandate `cargo audit` / `cargo deny` & `pnpm audit --audit-level=high` (zero Critical/High CVEs); require explicit pre-approval before adding any new dependency. |
 | **Team capacity slippage across 13 weeks** | Medium | Medium | Clear P0/P1 cut lines (see [ROADMAP](./ROADMAP.md)): if M3/M4 slip, defer P1 items (`whisper.cpp`, manual mask brush, target-size mode, `x4plus_anime`) to v1.1 without delaying v1.0. |
 
 ---
@@ -42,6 +43,16 @@
 | **Networking** | `reqwest` | MIT / Apache-2.0 | Model downloads in Model Manager & metadata/update checks. *(Remove unused `keyring` crate.)* |
 | **YouTube & Video Sidecars** | `yt-dlp` (Unlicense), `ffmpeg` (**LGPL v2.1+ build**) | Unlicense / LGPL | Stream/metadata fetch & frame extraction (no GPL codecs). |
 | **AI Model Weights** | BiRefNet-lite (MIT), IS-Net (Apache-2.0), Real-ESRGAN (BSD-3-Clause), MI-GAN (MIT), LaMa (Apache-2.0), YuNet (MIT), SmolVLM (Apache-2.0) | Permissive OSI / Open | Downloaded on demand by user; licenses displayed in Model Manager. |
+
+### 2.1 Dependency Security & Supply-Chain Governance
+
+Every Rust crate (`crates.io`) and Frontend/Node package (`npm` registry via `pnpm`) must satisfy all five supply-chain controls prior to installation or merge (see [Sidecars, Storage & Security §5](./backend/sidecars-storage-security.md#5-dependency-security--supply-chain-integrity)):
+
+- **Verified & Industry-Standard Only**: Allow only widely adopted, actively maintained official-registry packages; forbid unknown origins, unverified maintainers, suspiciously low adoption, or abandoned repositories.
+- **Anti-Malware & Typosquatting Check**: Verify exact package name, official repository URL, publisher identity, download volume, and recent commit activity before installation.
+- **Mandatory Vulnerability Auditing**: Enforce `cargo audit` / `cargo deny` (Rust) and `pnpm audit --audit-level=high` (Frontend) with **zero tolerance** for known Critical/High CVEs or malware advisories.
+- **Lockfiles & Pinning**: Commit `src-tauri/Cargo.lock` and `pnpm-lock.yaml`; forbid unpinned installs from untrusted Git URLs or unverified third-party binaries.
+- **Explicit Approval Gate**: Never silently install any third-party dependency without first presenting package name, purpose, official source, license, and security justification for review.
 
 ---
 
