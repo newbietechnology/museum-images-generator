@@ -18,6 +18,7 @@ export {
   safeInvoke,
   submitSupportTicket,
   syncWindowTheme,
+  toAssetSrc,
   updateSettings,
   type FileDropHandlers,
   type PickFilesDialogOptions,

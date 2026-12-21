@@ -1,4 +1,9 @@
-import { invoke, isTauri, type InvokeArgs } from "@tauri-apps/api/core";
+import {
+  convertFileSrc,
+  invoke,
+  isTauri,
+  type InvokeArgs,
+} from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -309,6 +314,24 @@ export function isTauriRuntime(): boolean {
 }
 
 /**
+ * Converts a local filesystem path into a Tauri asset protocol URL for `<img src>` previews.
+ * Passes through already-resolved `asset:`, `http:`, `https:`, `data:`, or `blob:` URLs.
+ */
+export function toAssetSrc(filePath: string | null | undefined): string {
+  if (!filePath) {
+    return "";
+  }
+  const trimmed = filePath.trim();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  if (/^(asset|https?|data|blob):/i.test(trimmed)) {
+    return trimmed;
+  }
+  return convertFileSrc(trimmed);
+}
+
+/**
  * Loads persisted application settings from `$APPCONFIG/settings.json`.
  */
 export async function getSettings(): Promise<AppSettings> {
@@ -492,7 +515,7 @@ export async function listenFileDrop(
   handlers: FileDropHandlers,
 ): Promise<UnlistenFn> {
   if (!isTauri()) {
-    return () => {};
+    return () => { };
   }
 
   try {
@@ -507,6 +530,6 @@ export async function listenFileDrop(
       }
     });
   } catch {
-    return () => {};
+    return () => { };
   }
 }
