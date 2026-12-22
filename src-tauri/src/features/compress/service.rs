@@ -3,12 +3,13 @@ use crate::features::compress::dto::{
     CompressBatchResult, CompressFormat, CompressItemResult, CompressMemoryResult, CompressOptions,
     CompressWarning, DEFAULT_COMPRESS_SUFFIX, ResolvedCompressFormat, compute_savings,
 };
+use crate::features::compress::target_size::encode_to_target_size;
 use crate::model::error::AppError;
 use crate::model::job::JobPayload;
 use crate::model::settings::OutputConfig;
 use crate::services::file_ops::{
-    OutputNamingOptions, OutputPathResolution, ensure_writable_dir, resolve_output_path,
-    write_bytes_atomically,
+    OutputNamingOptions, OutputPathResolution, commit_output_atomically, ensure_writable_dir,
+    expand_batch_inputs, resolve_mirrored_output_dir,
 };
 use crate::services::image_ops::{
     is_animated_gif, open_validated_reader, supported_format_name, validate_dimensions,
@@ -124,19 +125,42 @@ pub fn compress_to_memory(
         None
     };
 
-    let encoded_bytes = encode_image(
-        &working_image,
-        target_format,
-        options,
-        &metadata,
-        source_png_bytes.as_deref(),
-    )?;
+    let target_bytes_limit = options
+        .target_size_kb
+        .map(|kb| u64::from(kb).saturating_mul(1024));
+
+    let (encoded_bytes, target_quality_used) = if let Some(target_bytes) = target_bytes_limit {
+        let outcome = encode_to_target_size(
+            &working_image,
+            target_format,
+            options,
+            &metadata,
+            source_png_bytes.as_deref(),
+            target_bytes,
+        )?;
+        if !outcome.target_met {
+            warnings.push(CompressWarning::TargetSizeUnreachable);
+        }
+        (outcome.bytes, outcome.quality_used)
+    } else {
+        let bytes = encode_image(
+            &working_image,
+            target_format,
+            options,
+            &metadata,
+            source_png_bytes.as_deref(),
+        )?;
+        (bytes, None)
+    };
 
     let same_format = source_matches_target(source_format, target_format);
     let output_is_larger = (encoded_bytes.len() as u64) > original_size_bytes;
+    let original_within_target =
+        target_bytes_limit.is_none_or(|limit| original_size_bytes <= limit);
 
     let can_keep_original = output_is_larger
         && options.keep_original_if_smaller
+        && original_within_target
         && same_format
         && !resized
         && (!options.strip_metadata || metadata.exif.is_none());
@@ -170,6 +194,7 @@ pub fn compress_to_memory(
         bytes_saved,
         percent_saved,
         kept_original,
+        target_quality_used,
         warnings,
     })
 }
@@ -213,7 +238,7 @@ pub fn compress_image(
         conflict_policy,
     };
 
-    match resolve_output_path(input_path, &naming)? {
+    match commit_output_atomically(input_path, &naming, &compressed.bytes)? {
         OutputPathResolution::Skip(existing_path) => Ok(CompressItemResult {
             input_path: input_path.to_string_lossy().into_owned(),
             output_path: existing_path.to_string_lossy().into_owned(),
@@ -226,26 +251,24 @@ pub fn compress_image(
             percent_saved: 0.0,
             kept_original: false,
             skipped: true,
+            target_quality_used: compressed.target_quality_used,
             warnings: compressed.warnings,
         }),
-        OutputPathResolution::Write(target_path) => {
-            write_bytes_atomically(&target_path, &compressed.bytes)?;
-
-            Ok(CompressItemResult {
-                input_path: input_path.to_string_lossy().into_owned(),
-                output_path: target_path.to_string_lossy().into_owned(),
-                format: compressed.format,
-                width: compressed.width,
-                height: compressed.height,
-                original_size_bytes: compressed.original_size_bytes,
-                compressed_size_bytes: compressed.compressed_size_bytes,
-                bytes_saved: compressed.bytes_saved,
-                percent_saved: compressed.percent_saved,
-                kept_original: compressed.kept_original,
-                skipped: false,
-                warnings: compressed.warnings,
-            })
-        }
+        OutputPathResolution::Write(target_path) => Ok(CompressItemResult {
+            input_path: input_path.to_string_lossy().into_owned(),
+            output_path: target_path.to_string_lossy().into_owned(),
+            format: compressed.format,
+            width: compressed.width,
+            height: compressed.height,
+            original_size_bytes: compressed.original_size_bytes,
+            compressed_size_bytes: compressed.compressed_size_bytes,
+            bytes_saved: compressed.bytes_saved,
+            percent_saved: compressed.percent_saved,
+            kept_original: compressed.kept_original,
+            skipped: false,
+            target_quality_used: compressed.target_quality_used,
+            warnings: compressed.warnings,
+        }),
     }
 }
 
@@ -277,10 +300,22 @@ pub fn run_compress_job(
         ensure_writable_dir(dir)?;
     }
 
-    let items = ctx.run_parallel_items(payload.inputs, |input, _job_ctx| {
+    let effective_base_dir = explicit_output_dir.as_deref().or_else(|| {
+        default_output_config
+            .default_output_dir
+            .as_deref()
+            .filter(|dir| !dir.trim().is_empty())
+            .map(Path::new)
+    });
+
+    let expanded_inputs = expand_batch_inputs(&payload.inputs, options.preserve_folder_structure)?;
+
+    let items = ctx.run_parallel_items(expanded_inputs, |item, _job_ctx| {
+        let item_output_dir =
+            resolve_mirrored_output_dir(effective_base_dir, item.relative_dir.as_deref());
         compress_image(
-            Path::new(input),
-            explicit_output_dir.as_deref(),
+            &item.source_path,
+            item_output_dir.as_deref(),
             &options,
             &default_output_config,
         )

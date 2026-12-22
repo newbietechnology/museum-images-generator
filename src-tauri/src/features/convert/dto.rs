@@ -113,6 +113,8 @@ pub struct ConvertOptions {
     pub avif_speed: Option<u8>,
     /// Optional `oxipng` optimization preset (`0..=6`; higher = slower/smaller).
     pub png_optimization_level: Option<u8>,
+    /// Preserve relative folder hierarchy when batch-converting dropped directories (`FR-CNV-03`).
+    pub preserve_folder_structure: bool,
 }
 
 impl Default for ConvertOptions {
@@ -128,6 +130,7 @@ impl Default for ConvertOptions {
             conflict_policy: None,
             avif_speed: None,
             png_optimization_level: None,
+            preserve_folder_structure: false,
         }
     }
 }

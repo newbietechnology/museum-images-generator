@@ -98,6 +98,8 @@ pub enum CompressWarning {
     AnimatedGifFirstFrameOnly,
     /// Lossless mode was requested for JPEG; encoded at maximum quality (100) instead.
     LosslessNotSupportedForFormat,
+    /// Target file size (`FR-CMP-06`) could not be met at current dimensions even at minimum quality.
+    TargetSizeUnreachable,
 }
 
 /// Configuration payload for image compression (`FR-CMP-01..03`).
@@ -127,6 +129,11 @@ pub struct CompressOptions {
     pub avif_speed: Option<u8>,
     /// Optional `oxipng` optimization preset (`0..=6`; higher = slower/smaller).
     pub png_optimization_level: Option<u8>,
+    /// Optional target file size budget in kilobytes (`FR-CMP-06`, P1). When set, runs a bounded
+    /// binary search (≤ 5 iterations) over lossy quality to fit under `target_size_kb * 1024` bytes.
+    pub target_size_kb: Option<u32>,
+    /// Preserve relative folder hierarchy when batch-compressing dropped directories (`FR-CMP-05`).
+    pub preserve_folder_structure: bool,
 }
 
 impl Default for CompressOptions {
@@ -144,6 +151,8 @@ impl Default for CompressOptions {
             conflict_policy: None,
             avif_speed: None,
             png_optimization_level: None,
+            target_size_kb: None,
+            preserve_folder_structure: false,
         }
     }
 }
@@ -242,6 +251,14 @@ impl CompressOptions {
             )));
         }
 
+        if let Some(target_kb) = self.target_size_kb
+            && target_kb == 0
+        {
+            return Err(AppError::ErrValidation(
+                "target_size_kb must be at least 1 KB".to_string(),
+            ));
+        }
+
         Ok(())
     }
 }
@@ -260,6 +277,8 @@ pub struct CompressItemResult {
     pub percent_saved: f64,
     pub kept_original: bool,
     pub skipped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_quality_used: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<CompressWarning>,
 }
@@ -323,6 +342,7 @@ pub struct CompressMemoryResult {
     pub bytes_saved: i64,
     pub percent_saved: f64,
     pub kept_original: bool,
+    pub target_quality_used: Option<u8>,
     pub warnings: Vec<CompressWarning>,
 }
 
