@@ -94,6 +94,12 @@ export interface JobProgressEvent {
   error_code?: string | null;
 }
 
+export interface RgbColor {
+  r: number;
+  g: number;
+  b: number;
+}
+
 export interface ImageInfo {
   width: number;
   height: number;
