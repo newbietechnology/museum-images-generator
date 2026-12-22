@@ -53,6 +53,7 @@ export interface BatchQueueItem {
   outputPath?: string | null;
   previewSrc?: string | null;
   format?: string | null;
+  hasAlpha?: boolean | null;
   width?: number | null;
   height?: number | null;
   originalSizeBytes?: number | null;

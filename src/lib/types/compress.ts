@@ -1,4 +1,7 @@
+import type { RgbColor } from "$lib/types/ipc";
 import type { ConflictPolicy } from "$lib/types/settings";
+
+export type { RgbColor };
 
 /**
  * TypeScript DTOs mirroring `src-tauri/src/features/compress/dto.rs`.
@@ -19,12 +22,6 @@ export type CompressPreset =
   | "max_compression"
   | "lossless"
   | "custom";
-
-export interface RgbColor {
-  r: number;
-  g: number;
-  b: number;
-}
 
 export type CompressWarning =
   | "output_larger_than_original"
