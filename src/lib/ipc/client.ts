@@ -7,7 +7,10 @@ import {
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import {
+  open as openDialog,
+  save as saveDialog,
+} from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import * as m from "$lib/paraglide/messages";
 import type {
@@ -22,6 +25,8 @@ import type {
   JobSummary,
   KnownAppErrorCode,
   RawAppError,
+  SaveImagesResult,
+  SaveImagesTarget,
   SupportTicketRequest,
   SupportTicketResponse,
 } from "$lib/types/ipc";
@@ -476,6 +481,47 @@ export async function pickFilesDialog(
     return [];
   }
   return Array.isArray(selected) ? selected : [selected];
+}
+
+/**
+ * Atomically saves one or more output images to a user-selected file path or directory.
+ */
+export async function saveImages(
+  target: SaveImagesTarget,
+): Promise<SaveImagesResult> {
+  return safeInvoke<SaveImagesResult>("save_images", { target });
+}
+
+export interface PickSaveFileDialogOptions {
+  defaultPath?: string;
+  extensions?: readonly string[];
+}
+
+/**
+ * Opens the native OS Save dialog via `@tauri-apps/plugin-dialog` and returns
+ * the chosen file path (`null` when cancelled or outside Tauri runtime).
+ */
+export async function pickSaveFileDialog(
+  options: PickSaveFileDialogOptions = {},
+): Promise<string | null> {
+  if (!isTauri()) {
+    return null;
+  }
+
+  const filters =
+    options.extensions && options.extensions.length > 0
+      ? [{ name: "Image", extensions: [...options.extensions] }]
+      : undefined;
+
+  const selected = await saveDialog({
+    defaultPath: options.defaultPath,
+    filters,
+  });
+
+  if (typeof selected === "string" && selected.trim().length > 0) {
+    return selected;
+  }
+  return null;
 }
 
 /**

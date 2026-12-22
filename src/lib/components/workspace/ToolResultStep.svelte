@@ -18,6 +18,7 @@
     checkerboard?: boolean;
     isWarning?: boolean;
     showActionsBar?: boolean;
+    showStatusBanner?: boolean;
     onReveal?: (paths: string[]) => void | Promise<void>;
     onExport?: () => void;
     onProcessAnother?: () => void;
@@ -30,6 +31,7 @@
     checkerboard = false,
     isWarning = false,
     showActionsBar = true,
+    showStatusBanner = true,
     onReveal,
     onExport,
     onProcessAnother,
@@ -101,35 +103,37 @@
 </script>
 
 <div class={cn("flex h-full w-full flex-col", className)}>
-  <div
-    role="status"
-    aria-live="polite"
-    class={cn(
-      "flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 text-xs font-semibold",
-      hasWarningState
-        ? "border-warning/30 bg-warning-subtle text-warning-subtle-foreground"
-        : "border-success/25 bg-success-subtle text-success-subtle-foreground",
-    )}
-  >
-    <div class="flex items-center gap-2">
-      {#if hasWarningState}
-        <TriangleAlert
-          class="size-4 shrink-0"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
-      {:else}
-        <CheckCircle2
-          class="size-4 shrink-0"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
-      {/if}
-      <span>{m.common_status_completed()}</span>
-    </div>
+  {#if showStatusBanner}
+    <div
+      role="status"
+      aria-live="polite"
+      class={cn(
+        "flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 text-xs font-semibold",
+        hasWarningState
+          ? "border-warning/30 bg-warning-subtle text-warning-subtle-foreground"
+          : "border-success/25 bg-success-subtle text-success-subtle-foreground",
+      )}
+    >
+      <div class="flex items-center gap-2">
+        {#if hasWarningState}
+          <TriangleAlert
+            class="size-4 shrink-0"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        {:else}
+          <CheckCircle2
+            class="size-4 shrink-0"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+        {/if}
+        <span>{m.common_status_completed()}</span>
+      </div>
 
-    <span class="tabular-nums">{summaryMessage}</span>
-  </div>
+      <span class="tabular-nums">{summaryMessage}</span>
+    </div>
+  {/if}
 
   <div
     class={cn(

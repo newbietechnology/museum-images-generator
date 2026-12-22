@@ -109,6 +109,31 @@ export interface ImageInfo {
   preview_path: string;
 }
 
+export type SaveImagesTarget =
+  | {
+      mode: "single_file";
+      source_path: string;
+      destination_path: string;
+    }
+  | {
+      mode: "directory";
+      source_paths: string[];
+      destination_dir: string;
+    };
+
+export interface SaveImageFailure {
+  source_path: string;
+  error_code: string;
+  message: string;
+}
+
+export interface SaveImagesResult {
+  saved_count: number;
+  saved_paths: string[];
+  destination: string;
+  failures: SaveImageFailure[];
+}
+
 export type ModelDownloadStatus =
   | "downloading"
   | "verifying"

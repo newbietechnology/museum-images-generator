@@ -2,29 +2,33 @@ import {
   getImageInfo,
   isIpcAppError,
   pickFilesDialog,
+  pickFolderDialog,
+  pickSaveFileDialog,
   resolveAppError,
-  revealInExplorer,
+  saveImages,
   toAssetSrc,
 } from "$lib/ipc";
 import * as m from "$lib/paraglide/messages";
 import { jobsStore } from "$lib/stores/jobs.svelte";
-import type {
-  CompressBatchResult,
-  CompressItemResult,
-  CompressOptions,
-  CompressPreset,
+import {
+  COMPRESS_SUPPORTED_EXTENSIONS,
+  type CompressBatchResult,
+  type CompressItemResult,
+  type CompressOptions,
+  type CompressPreset,
+  type ResolvedCompressFormat,
 } from "$lib/types/compress";
 import {
   isTerminalJobStatus,
   type IpcError,
   type JobProgressEvent,
+  type SaveImagesResult,
 } from "$lib/types/ipc";
-import {
-  SUPPORTED_IMAGE_EXTENSIONS,
-  type BatchQueueItem,
-  type WorkspaceResultSummary,
-  type WorkspaceSelectedFiles,
-  type WorkspaceStep,
+import type {
+  BatchQueueItem,
+  WorkspaceResultSummary,
+  WorkspaceSelectedFiles,
+  WorkspaceStep,
 } from "$lib/types/workspace";
 import {
   applyCompressPreset,
@@ -43,10 +47,20 @@ function formatWarningText(item: CompressItemResult): string | null {
   if (warnings.includes("output_larger_than_original") || item.bytes_saved < 0) {
     return m.tools_compress_larger_warning();
   }
-  if (warnings.includes("animated_gif_first_frame_only")) {
-    return m.tools_compress_gif_warning();
-  }
   return null;
+}
+
+function extensionsForFormat(format: ResolvedCompressFormat): string[] {
+  switch (format) {
+    case "jpeg":
+      return ["jpg", "jpeg"];
+    case "png":
+      return ["png"];
+    case "webp":
+      return ["webp"];
+    case "avif":
+      return ["avif"];
+  }
 }
 
 export function useCompressWorkspace() {
@@ -55,6 +69,8 @@ export function useCompressWorkspace() {
   let options = $state<CompressOptions>(createDefaultCompressOptions());
   let activeJobId = $state<string | null>(null);
   let cancelling = $state(false);
+  let isSaving = $state(false);
+  let saveResult = $state<SaveImagesResult | null>(null);
   let invokeError = $state<IpcError | null>(null);
   let skippedUploadCount = $state(0);
 
@@ -66,11 +82,59 @@ export function useCompressWorkspace() {
     activeJob !== undefined && !isTerminalJobStatus(activeJob.status),
   );
 
-  const batchResult = $derived<CompressBatchResult | null>(
+  const rawBatchResult = $derived<CompressBatchResult | null>(
     activeJob?.status === "completed"
       ? parseCompressBatchResult(activeJob.result)
       : null,
   );
+
+  const batchResult = $derived.by<CompressBatchResult | null>(() => {
+    if (!rawBatchResult || rawItems.length === 0) {
+      return null;
+    }
+
+    const remainingPaths: Record<string, true | undefined> = {};
+    for (const item of rawItems) {
+      remainingPaths[item.inputPath] = true;
+    }
+    const remainingItems = rawBatchResult.items.filter(
+      (entry) => remainingPaths[entry.input_path] === true,
+    );
+    if (remainingItems.length === 0) {
+      return null;
+    }
+
+    let processedCount = 0;
+    let skippedCount = 0;
+    let totalOriginal = 0;
+    let totalCompressed = 0;
+
+    for (const entry of remainingItems) {
+      if (entry.skipped) {
+        skippedCount += 1;
+      } else {
+        processedCount += 1;
+        totalOriginal += entry.original_size_bytes;
+        totalCompressed += entry.compressed_size_bytes;
+      }
+    }
+
+    const totalBytesSaved = totalOriginal - totalCompressed;
+    const totalPercentSaved =
+      totalOriginal > 0
+        ? Math.round((totalBytesSaved / totalOriginal) * 10000) / 100
+        : 0;
+
+    return {
+      processed_count: processedCount,
+      skipped_count: skippedCount,
+      total_original_bytes: totalOriginal,
+      total_compressed_bytes: totalCompressed,
+      total_bytes_saved: totalBytesSaved,
+      total_percent_saved: totalPercentSaved,
+      items: remainingItems,
+    };
+  });
 
   const jobError = $derived<IpcError | null>(
     activeJob?.status === "failed"
@@ -144,6 +208,23 @@ export function useCompressWorkspace() {
           (item.bytes_saved < 0 ||
             (item.warnings ?? []).includes("output_larger_than_original")),
       ),
+  );
+
+  const saveableItems = $derived<CompressItemResult[]>(
+    batchResult
+      ? batchResult.items.filter(
+          (item) => !item.skipped && item.output_path.length > 0,
+        )
+      : [],
+  );
+
+  const canSave = $derived<boolean>(saveableItems.length > 0 && !isSaving);
+
+  const keptOriginalCount = $derived<number>(
+    batchResult
+      ? batchResult.items.filter((item) => !item.skipped && item.kept_original)
+          .length
+      : 0,
   );
 
   const resultSummary = $derived.by<WorkspaceResultSummary | null>(() => {
@@ -223,6 +304,7 @@ export function useCompressWorkspace() {
     }
 
     invokeError = null;
+    saveResult = null;
     if (batchResult !== null || activeJob?.status === "failed") {
       activeJobId = null;
     }
@@ -263,14 +345,14 @@ export function useCompressWorkspace() {
   async function pickMoreFiles(): Promise<void> {
     const picked = await pickFilesDialog({
       multiple: true,
-      extensions: SUPPORTED_IMAGE_EXTENSIONS,
+      extensions: COMPRESS_SUPPORTED_EXTENSIONS,
     });
     if (picked.length === 0) {
       return;
     }
     const filtered = filterSupportedImagePaths(
       picked,
-      SUPPORTED_IMAGE_EXTENSIONS,
+      COMPRESS_SUPPORTED_EXTENSIONS,
     );
     await addFiles(filtered);
   }
@@ -278,6 +360,7 @@ export function useCompressWorkspace() {
   function removeItem(id: string): void {
     const next = rawItems.filter((item) => item.id !== id);
     rawItems = next;
+    saveResult = null;
     if (selectedItemId === id) {
       selectedItemId = next[0]?.id ?? null;
     }
@@ -296,6 +379,7 @@ export function useCompressWorkspace() {
     selectedItemId = null;
     activeJobId = null;
     invokeError = null;
+    saveResult = null;
     skippedUploadCount = 0;
   }
 
@@ -317,6 +401,7 @@ export function useCompressWorkspace() {
     }
 
     invokeError = null;
+    saveResult = null;
     try {
       const handle = await jobsStore.enqueue("compress", {
         inputs: rawItems.map((item) => item.inputPath),
@@ -352,6 +437,7 @@ export function useCompressWorkspace() {
   function backToConfigure(): void {
     activeJobId = null;
     invokeError = null;
+    saveResult = null;
   }
 
   function dismissError(): void {
@@ -361,8 +447,75 @@ export function useCompressWorkspace() {
     }
   }
 
-  async function revealItem(path: string): Promise<void> {
-    await revealInExplorer(path);
+  function dismissSaveResult(): void {
+    saveResult = null;
+  }
+
+  async function saveCompressedImages(): Promise<void> {
+    if (isSaving || saveableItems.length === 0) {
+      return;
+    }
+
+    invokeError = null;
+
+    if (saveableItems.length === 1) {
+      const targetItem = saveableItems[0];
+      const destinationPath = await pickSaveFileDialog({
+        defaultPath: targetItem.output_path,
+        extensions: extensionsForFormat(targetItem.format),
+      });
+      if (!destinationPath) {
+        return;
+      }
+
+      isSaving = true;
+      try {
+        saveResult = await saveImages({
+          mode: "single_file",
+          source_path: targetItem.output_path,
+          destination_path: destinationPath,
+        });
+      } catch (err) {
+        invokeError = isIpcAppError(err)
+          ? {
+              code: err.code,
+              messageKey: err.messageKey,
+              message: err.message,
+              recovery: err.recovery,
+              details: err.details,
+            }
+          : resolveAppError("ErrOutputNotWritable");
+      } finally {
+        isSaving = false;
+      }
+      return;
+    }
+
+    const destinationDir = await pickFolderDialog();
+    if (!destinationDir) {
+      return;
+    }
+
+    isSaving = true;
+    try {
+      saveResult = await saveImages({
+        mode: "directory",
+        source_paths: saveableItems.map((item) => item.output_path),
+        destination_dir: destinationDir,
+      });
+    } catch (err) {
+      invokeError = isIpcAppError(err)
+        ? {
+            code: err.code,
+            messageKey: err.messageKey,
+            message: err.message,
+            recovery: err.recovery,
+            details: err.details,
+          }
+        : resolveAppError("ErrOutputNotWritable");
+    } finally {
+      isSaving = false;
+    }
   }
 
   return {
@@ -393,6 +546,18 @@ export function useCompressWorkspace() {
     get cancelling(): boolean {
       return cancelling;
     },
+    get isSaving(): boolean {
+      return isSaving;
+    },
+    get canSave(): boolean {
+      return canSave;
+    },
+    get saveResult(): SaveImagesResult | null {
+      return saveResult;
+    },
+    get keptOriginalCount(): number {
+      return keptOriginalCount;
+    },
     get batchResult(): CompressBatchResult | null {
       return batchResult;
     },
@@ -422,6 +587,7 @@ export function useCompressWorkspace() {
     cancelCompress,
     backToConfigure,
     dismissError,
-    revealItem,
+    dismissSaveResult,
+    saveCompressedImages,
   };
 }

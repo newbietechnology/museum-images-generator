@@ -1,8 +1,8 @@
 use museum_image_generator_lib::model::error::AppError;
 use museum_image_generator_lib::model::settings::ConflictPolicy;
 use museum_image_generator_lib::services::file_ops::{
-    AppCacheDir, OutputNamingOptions, OutputPathResolution, clear_cache_dir, ensure_writable_dir,
-    resolve_output_path, write_bytes_atomically,
+    AppCacheDir, OutputNamingOptions, OutputPathResolution, SaveImagesTarget, clear_cache_dir,
+    ensure_writable_dir, resolve_output_path, save_images_to_target, write_bytes_atomically,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -333,5 +333,120 @@ fn clear_cache_dir_never_traverses_symlinks_or_junctions() {
     assert_eq!(
         fs::read(&external_file).expect("external target must remain untouched"),
         b"do-not-delete"
+    );
+}
+
+#[test]
+fn save_images_single_file_writes_atomically_and_handles_same_path_noop() {
+    let dir = TempTestDir::new();
+    let src = dir.path().join("photo_compressed.jpg");
+    fs::write(&src, b"jpeg-payload-bytes").expect("seed source");
+
+    let dst = dir.path().join("exported").join("final.jpg");
+    let res = save_images_to_target(&SaveImagesTarget::SingleFile {
+        source_path: src.to_string_lossy().into_owned(),
+        destination_path: dst.to_string_lossy().into_owned(),
+    })
+    .expect("single file save");
+
+    assert_eq!(res.saved_count, 1);
+    assert!(res.failures.is_empty());
+    assert_eq!(res.saved_paths, vec![dst.to_string_lossy().into_owned()]);
+    assert_eq!(fs::read(&dst).expect("read saved"), b"jpeg-payload-bytes");
+
+    // Saving onto the exact same path is a clean no-op that preserves bytes.
+    let same = save_images_to_target(&SaveImagesTarget::SingleFile {
+        source_path: src.to_string_lossy().into_owned(),
+        destination_path: src.to_string_lossy().into_owned(),
+    })
+    .expect("same-path save");
+    assert_eq!(same.saved_count, 1);
+    assert!(same.failures.is_empty());
+    assert_eq!(
+        fs::read(&src).expect("source intact"),
+        b"jpeg-payload-bytes"
+    );
+}
+
+#[test]
+fn save_images_directory_applies_auto_rename_on_collision_and_same_folder() {
+    let dir = TempTestDir::new();
+    let src_dir = dir.path().join("work");
+    let out_dir = dir.path().join("exports");
+    fs::create_dir_all(&src_dir).expect("create src dir");
+    fs::create_dir_all(&out_dir).expect("create out dir");
+
+    let a = src_dir.join("a_compressed.png");
+    let b = src_dir.join("b_compressed.webp");
+    fs::write(&a, b"png-bytes").expect("seed a");
+    fs::write(&b, b"webp-bytes").expect("seed b");
+
+    // Pre-seed a collision in out_dir for a_compressed.png
+    let existing = out_dir.join("a_compressed.png");
+    fs::write(&existing, b"existing-file").expect("seed collision");
+
+    let res = save_images_to_target(&SaveImagesTarget::Directory {
+        source_paths: vec![
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+        ],
+        destination_dir: out_dir.to_string_lossy().into_owned(),
+    })
+    .expect("batch save into out_dir");
+
+    assert_eq!(res.saved_count, 2);
+    assert!(res.failures.is_empty());
+    assert_eq!(
+        fs::read(&existing).expect("existing untouched"),
+        b"existing-file"
+    );
+    assert_eq!(
+        fs::read(out_dir.join("a_compressed (1).png")).expect("auto-renamed a"),
+        b"png-bytes"
+    );
+    assert_eq!(
+        fs::read(out_dir.join("b_compressed.webp")).expect("saved b"),
+        b"webp-bytes"
+    );
+
+    // Saving into the SAME folder as the source also auto-renames without clobbering source.
+    let same_dir_res = save_images_to_target(&SaveImagesTarget::Directory {
+        source_paths: vec![a.to_string_lossy().into_owned()],
+        destination_dir: src_dir.to_string_lossy().into_owned(),
+    })
+    .expect("save into same folder");
+
+    assert_eq!(same_dir_res.saved_count, 1);
+    assert!(same_dir_res.failures.is_empty());
+    assert_eq!(
+        fs::read(src_dir.join("a_compressed (1).png")).expect("same-folder auto-rename"),
+        b"png-bytes"
+    );
+}
+
+#[test]
+fn save_images_directory_records_partial_failures_without_aborting_batch() {
+    let dir = TempTestDir::new();
+    let out_dir = dir.path().join("dest");
+    let valid = dir.path().join("valid.jpg");
+    let missing = dir.path().join("missing.jpg");
+    fs::write(&valid, b"good-jpg").expect("seed valid");
+
+    let res = save_images_to_target(&SaveImagesTarget::Directory {
+        source_paths: vec![
+            missing.to_string_lossy().into_owned(),
+            valid.to_string_lossy().into_owned(),
+        ],
+        destination_dir: out_dir.to_string_lossy().into_owned(),
+    })
+    .expect("partial batch save");
+
+    assert_eq!(res.saved_count, 1);
+    assert_eq!(res.failures.len(), 1);
+    assert_eq!(res.failures[0].source_path, missing.to_string_lossy());
+    assert_eq!(res.failures[0].error_code, "ErrOutputNotWritable");
+    assert_eq!(
+        fs::read(out_dir.join("valid.jpg")).expect("valid file still saved"),
+        b"good-jpg"
     );
 }

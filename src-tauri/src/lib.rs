@@ -48,6 +48,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             greet,
             commands::image_ops::get_image_info,
+            commands::image_ops::save_images,
             commands::jobs::enqueue_job,
             commands::jobs::cancel_job,
             commands::jobs::list_jobs,

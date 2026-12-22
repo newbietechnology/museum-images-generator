@@ -4,6 +4,7 @@ use crate::utils::path::{
     MAX_FILENAME_SUFFIX_LEN, format_filename, format_numbered_filename, format_output_stem,
     is_invalid_filename_char, is_valid_filename_suffix, normalize_extension,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -575,6 +576,226 @@ fn remove_dir_contents_safe(dir: &Path) -> Result<u64, AppError> {
     }
 
     Ok(bytes_freed)
+}
+
+/// Destination specification for [`save_images_to_target`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SaveImagesTarget {
+    /// Save a single image file to an explicit destination file path (from OS Save dialog).
+    SingleFile {
+        source_path: String,
+        destination_path: String,
+    },
+    /// Save one or more image files into a chosen destination directory (from OS Folder dialog)
+    /// using [`ConflictPolicy::AutoRename`].
+    Directory {
+        source_paths: Vec<String>,
+        destination_dir: String,
+    },
+}
+
+/// Per-file failure entry returned inside [`SaveImagesResult`] for batch saves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveImageFailure {
+    pub source_path: String,
+    pub error_code: String,
+    pub message: String,
+}
+
+/// Aggregate result returned by [`save_images_to_target`] / `save_images` IPC command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveImagesResult {
+    pub saved_count: usize,
+    pub saved_paths: Vec<String>,
+    pub destination: String,
+    pub failures: Vec<SaveImageFailure>,
+}
+
+/// Atomically saves one or more output image files to a user-selected file path or directory.
+///
+/// - [`SaveImagesTarget::SingleFile`] ensures the destination parent directory is writable and
+///   atomically writes the source bytes to `destination_path` (clean no-op if source and
+///   destination refer to the same file).
+/// - [`SaveImagesTarget::Directory`] validates `destination_dir`, commits each valid source via
+///   [`commit_output_atomically`] with [`ConflictPolicy::AutoRename`] (preserving basename and
+///   extension without clobbering existing files, even if `destination_dir` is the source folder),
+///   and records any missing/unreadable source into [`SaveImagesResult::failures`] without
+///   aborting the remaining files.
+pub fn save_images_to_target(target: &SaveImagesTarget) -> Result<SaveImagesResult, AppError> {
+    match target {
+        SaveImagesTarget::SingleFile {
+            source_path,
+            destination_path,
+        } => {
+            let trimmed_src = source_path.trim();
+            let trimmed_dst = destination_path.trim();
+            if trimmed_src.is_empty() || trimmed_src.contains('\0') {
+                return Err(AppError::ErrValidation(
+                    "Source image path must not be empty".to_string(),
+                ));
+            }
+            if trimmed_dst.is_empty() || trimmed_dst.contains('\0') {
+                return Err(AppError::ErrValidation(
+                    "Destination file path must not be empty".to_string(),
+                ));
+            }
+
+            let src = Path::new(trimmed_src);
+            let dst = Path::new(trimmed_dst);
+
+            let meta = fs::metadata(src).map_err(|err| {
+                AppError::ErrOutputNotWritable(format!(
+                    "Failed to read source image '{}': {err}",
+                    src.display()
+                ))
+            })?;
+            if !meta.is_file() {
+                return Err(AppError::ErrValidation(format!(
+                    "Source path is not a regular file: {}",
+                    src.display()
+                )));
+            }
+
+            if paths_refer_to_same_file(src, dst) {
+                return Ok(SaveImagesResult {
+                    saved_count: 1,
+                    saved_paths: vec![trimmed_dst.to_string()],
+                    destination: trimmed_dst.to_string(),
+                    failures: Vec::new(),
+                });
+            }
+
+            if let Some(parent) = dst.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                ensure_writable_dir(parent)?;
+            }
+
+            let bytes = fs::read(src).map_err(|err| {
+                AppError::ErrOutputNotWritable(format!(
+                    "Failed to read source image '{}': {err}",
+                    src.display()
+                ))
+            })?;
+            write_bytes_atomically(dst, &bytes)?;
+
+            Ok(SaveImagesResult {
+                saved_count: 1,
+                saved_paths: vec![dst.to_string_lossy().into_owned()],
+                destination: dst.to_string_lossy().into_owned(),
+                failures: Vec::new(),
+            })
+        }
+        SaveImagesTarget::Directory {
+            source_paths,
+            destination_dir,
+        } => {
+            if source_paths.is_empty() {
+                return Err(AppError::ErrValidation(
+                    "At least one source image is required to save".to_string(),
+                ));
+            }
+
+            let trimmed_dir = destination_dir.trim();
+            if trimmed_dir.is_empty() || trimmed_dir.contains('\0') {
+                return Err(AppError::ErrValidation(
+                    "Destination directory path must not be empty".to_string(),
+                ));
+            }
+
+            let dest_dir = Path::new(trimmed_dir);
+            ensure_writable_dir(dest_dir)?;
+
+            let naming = OutputNamingOptions {
+                output_dir: Some(dest_dir),
+                suffix_pattern: "",
+                target_extension: None,
+                conflict_policy: ConflictPolicy::AutoRename,
+            };
+
+            let mut saved_paths = Vec::with_capacity(source_paths.len());
+            let mut failures = Vec::new();
+
+            for raw_src in source_paths {
+                let trimmed_src = raw_src.trim();
+                if trimmed_src.is_empty() || trimmed_src.contains('\0') {
+                    let err =
+                        AppError::ErrValidation("Source image path must not be empty".to_string());
+                    failures.push(SaveImageFailure {
+                        source_path: raw_src.clone(),
+                        error_code: err.code().to_string(),
+                        message: err.to_string(),
+                    });
+                    continue;
+                }
+
+                let src = Path::new(trimmed_src);
+                let bytes = match fs::metadata(src) {
+                    Ok(meta) if meta.is_file() => match fs::read(src) {
+                        Ok(data) => data,
+                        Err(err) => {
+                            let app_err = AppError::ErrOutputNotWritable(format!(
+                                "Failed to read source image '{}': {err}",
+                                src.display()
+                            ));
+                            failures.push(SaveImageFailure {
+                                source_path: raw_src.clone(),
+                                error_code: app_err.code().to_string(),
+                                message: app_err.to_string(),
+                            });
+                            continue;
+                        }
+                    },
+                    Ok(_) => {
+                        let app_err = AppError::ErrValidation(format!(
+                            "Source path is not a regular file: {}",
+                            src.display()
+                        ));
+                        failures.push(SaveImageFailure {
+                            source_path: raw_src.clone(),
+                            error_code: app_err.code().to_string(),
+                            message: app_err.to_string(),
+                        });
+                        continue;
+                    }
+                    Err(err) => {
+                        let app_err = AppError::ErrOutputNotWritable(format!(
+                            "Failed to access source image '{}': {err}",
+                            src.display()
+                        ));
+                        failures.push(SaveImageFailure {
+                            source_path: raw_src.clone(),
+                            error_code: app_err.code().to_string(),
+                            message: app_err.to_string(),
+                        });
+                        continue;
+                    }
+                };
+
+                match commit_output_atomically(src, &naming, &bytes) {
+                    Ok(OutputPathResolution::Write(target_path)) => {
+                        saved_paths.push(target_path.to_string_lossy().into_owned());
+                    }
+                    Ok(OutputPathResolution::Skip(_)) => {}
+                    Err(app_err) => {
+                        failures.push(SaveImageFailure {
+                            source_path: raw_src.clone(),
+                            error_code: app_err.code().to_string(),
+                            message: app_err.to_string(),
+                        });
+                    }
+                }
+            }
+
+            Ok(SaveImagesResult {
+                saved_count: saved_paths.len(),
+                saved_paths,
+                destination: dest_dir.to_string_lossy().into_owned(),
+                failures,
+            })
+        }
+    }
 }
 
 fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {

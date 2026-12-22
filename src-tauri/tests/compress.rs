@@ -3,9 +3,9 @@ use image::{
     ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Rgb, RgbImage, Rgba,
     RgbaImage,
 };
+use museum_image_generator_lib::features::compress::codecs::{ExtractedMetadata, encode_image};
 use museum_image_generator_lib::features::compress::dto::{
-    CompressBatchResult, CompressFormat, CompressOptions, CompressPreset, CompressWarning,
-    ResolvedCompressFormat, RgbColor,
+    CompressBatchResult, CompressOptions, CompressPreset, CompressWarning, ResolvedCompressFormat,
 };
 use museum_image_generator_lib::features::compress::service::{
     compress_image, compress_to_memory, run_compress_job,
@@ -284,16 +284,21 @@ fn options_validation_and_presets_work() {
 #[test]
 fn mozjpeg_encodes_valid_jpeg_and_quality_controls_size() {
     let dir = TempDirGuard::new("mozjpeg");
-    let src = dir.path().join("photo.png");
+    let src = dir.path().join("photo.jpg");
     let rgb = build_textured_rgb(160, 120);
-    rgb.save(&src).expect("save source png");
+    // Write a high-quality JPEG source so same-format recompression at q92 and q40 shrinks it.
+    let mut comp = mozjpeg::Compress::new(mozjpeg::ColorSpace::JCS_RGB);
+    comp.set_size(160, 120);
+    comp.set_quality(99.0);
+    let mut started = comp.start_compress(Vec::new()).expect("start");
+    started.write_scanlines(rgb.as_raw()).expect("scanlines");
+    let src_bytes = started.finish().expect("finish");
+    fs::write(&src, &src_bytes).expect("save source jpg");
 
     let high_q = compress_to_memory(
         &src,
         &CompressOptions {
-            format: CompressFormat::Jpeg,
             quality: Some(92),
-            keep_original_if_smaller: false,
             ..Default::default()
         },
     )
@@ -302,9 +307,7 @@ fn mozjpeg_encodes_valid_jpeg_and_quality_controls_size() {
     let low_q = compress_to_memory(
         &src,
         &CompressOptions {
-            format: CompressFormat::Jpeg,
             quality: Some(40),
-            keep_original_if_smaller: false,
             ..Default::default()
         },
     )
@@ -334,10 +337,8 @@ fn oxipng_optimizes_png_losslessly() {
     let res = compress_to_memory(
         &src,
         &CompressOptions {
-            format: CompressFormat::Png,
-            preset: CompressPreset::MaxCompression,
+            preset: CompressPreset::Lossless,
             strip_metadata: true,
-            keep_original_if_smaller: false,
             ..Default::default()
         },
     )
@@ -360,17 +361,18 @@ fn oxipng_optimizes_png_losslessly() {
 #[test]
 fn webp_supports_lossy_and_lossless_modes() {
     let dir = TempDirGuard::new("webp");
-    let src = dir.path().join("graphic.png");
+    let src = dir.path().join("graphic.webp");
     let rgba = build_noisy_rgba(128, 96);
-    rgba.save(&src).expect("save png");
+    let src_webp = webp::Encoder::from_rgba(rgba.as_raw(), rgba.width(), rgba.height())
+        .encode_lossless()
+        .to_vec();
+    fs::write(&src, &src_webp).expect("save lossless webp");
 
     let lossy = compress_to_memory(
         &src,
         &CompressOptions {
-            format: CompressFormat::Webp,
             quality: Some(55),
             lossless: Some(false),
-            keep_original_if_smaller: false,
             ..Default::default()
         },
     )
@@ -379,9 +381,7 @@ fn webp_supports_lossy_and_lossless_modes() {
     let lossless = compress_to_memory(
         &src,
         &CompressOptions {
-            format: CompressFormat::Webp,
-            lossless: Some(true),
-            keep_original_if_smaller: false,
+            preset: CompressPreset::Lossless,
             ..Default::default()
         },
     )
@@ -408,59 +408,173 @@ fn webp_supports_lossy_and_lossless_modes() {
 
 #[test]
 fn ravif_encodes_valid_avif_container_for_rgb_and_rgba() {
-    let dir = TempDirGuard::new("ravif");
-    let src_rgb = dir.path().join("scene.png");
-    build_textured_rgb(96, 64).save(&src_rgb).expect("save rgb");
+    let img_rgb = DynamicImage::ImageRgb8(build_textured_rgb(96, 64));
 
-    let low = compress_to_memory(
-        &src_rgb,
+    let low = encode_image(
+        &img_rgb,
+        ResolvedCompressFormat::Avif,
         &CompressOptions {
-            format: CompressFormat::Avif,
             quality: Some(40),
             avif_speed: Some(9),
-            keep_original_if_smaller: false,
             ..Default::default()
         },
+        &ExtractedMetadata::default(),
+        None,
     )
     .expect("low quality avif");
 
-    let high = compress_to_memory(
-        &src_rgb,
+    let high = encode_image(
+        &img_rgb,
+        ResolvedCompressFormat::Avif,
         &CompressOptions {
-            format: CompressFormat::Avif,
             quality: Some(92),
             avif_speed: Some(9),
-            keep_original_if_smaller: false,
             ..Default::default()
         },
+        &ExtractedMetadata::default(),
+        None,
     )
     .expect("high quality avif");
 
-    assert_eq!(low.format, ResolvedCompressFormat::Avif);
-    assert!(low.bytes.len() > 32);
-    assert_eq!(&low.bytes[4..8], b"ftyp");
+    assert!(low.len() > 32);
+    assert_eq!(&low[4..8], b"ftyp");
     assert!(
-        low.bytes[8..32].windows(4).any(|w| w == b"avif"),
+        low[8..32].windows(4).any(|w| w == b"avif"),
         "AVIF ftyp box must declare avif brand"
     );
-    assert!(low.compressed_size_bytes < high.compressed_size_bytes);
+    assert!(low.len() < high.len());
 
-    let src_rgba = dir.path().join("alpha.png");
-    build_textured_rgba(64, 64)
-        .save(&src_rgba)
-        .expect("save rgba");
-    let alpha_avif = compress_to_memory(
-        &src_rgba,
+    let img_rgba = DynamicImage::ImageRgba8(build_textured_rgba(64, 64));
+    let alpha_avif = encode_image(
+        &img_rgba,
+        ResolvedCompressFormat::Avif,
         &CompressOptions {
-            format: CompressFormat::Avif,
             quality: Some(70),
             avif_speed: Some(9),
-            keep_original_if_smaller: false,
+            ..Default::default()
+        },
+        &ExtractedMetadata::default(),
+        None,
+    )
+    .expect("rgba avif");
+    assert_eq!(&alpha_avif[4..8], b"ftyp");
+}
+
+#[test]
+fn presets_and_quality_change_output_size_per_format() {
+    let dir = TempDirGuard::new("presets-diff");
+
+    // 1. JPEG: MaxCompression < Balanced and q30 < q90
+    let jpg_path = dir.path().join("photo.jpg");
+    let rgb = build_textured_rgb(160, 120);
+    let mut comp = mozjpeg::Compress::new(mozjpeg::ColorSpace::JCS_RGB);
+    comp.set_size(160, 120);
+    comp.set_quality(99.0);
+    let mut started = comp.start_compress(Vec::new()).expect("start");
+    started.write_scanlines(rgb.as_raw()).expect("scanlines");
+    fs::write(&jpg_path, started.finish().expect("finish")).expect("write jpg");
+
+    let jpg_max = compress_to_memory(
+        &jpg_path,
+        &CompressOptions::from_preset(CompressPreset::MaxCompression),
+    )
+    .expect("jpg max");
+    let jpg_bal = compress_to_memory(
+        &jpg_path,
+        &CompressOptions::from_preset(CompressPreset::Balanced),
+    )
+    .expect("jpg bal");
+    assert!(
+        jpg_max.compressed_size_bytes < jpg_bal.compressed_size_bytes,
+        "JPEG max ({}) must be smaller than balanced ({})",
+        jpg_max.compressed_size_bytes,
+        jpg_bal.compressed_size_bytes
+    );
+
+    // 2. PNG: lossy quantization (MaxCompression < Balanced) and Lossless pixel-exact
+    let png_path = dir.path().join("noisy.png");
+    let rgba = build_noisy_rgba(128, 96);
+    write_uncompressed_png(&png_path, &rgba);
+
+    let png_q30 = compress_to_memory(
+        &png_path,
+        &CompressOptions {
+            preset: CompressPreset::Custom,
+            quality: Some(30),
+            lossless: Some(false),
             ..Default::default()
         },
     )
-    .expect("rgba avif");
-    assert_eq!(&alpha_avif.bytes[4..8], b"ftyp");
+    .expect("png q30");
+    let png_q90 = compress_to_memory(
+        &png_path,
+        &CompressOptions {
+            preset: CompressPreset::Custom,
+            quality: Some(90),
+            lossless: Some(false),
+            ..Default::default()
+        },
+    )
+    .expect("png q90");
+    let png_lossless = compress_to_memory(
+        &png_path,
+        &CompressOptions::from_preset(CompressPreset::Lossless),
+    )
+    .expect("png lossless");
+
+    assert!(
+        png_q30.compressed_size_bytes < png_q90.compressed_size_bytes,
+        "PNG q30 ({}) must be smaller than q90 ({})",
+        png_q30.compressed_size_bytes,
+        png_q90.compressed_size_bytes
+    );
+    assert!(
+        png_q90.compressed_size_bytes < png_lossless.compressed_size_bytes,
+        "PNG lossy q90 ({}) must be smaller than lossless ({})",
+        png_q90.compressed_size_bytes,
+        png_lossless.compressed_size_bytes
+    );
+    let decoded_png_lossless = image::load_from_memory(&png_lossless.bytes)
+        .expect("decode lossless png")
+        .to_rgba8();
+    assert_eq!(decoded_png_lossless.as_raw(), rgba.as_raw());
+
+    // 3. WebP: MaxCompression < Balanced
+    let webp_path = dir.path().join("noisy.webp");
+    let webp_src = webp::Encoder::from_rgba(rgba.as_raw(), rgba.width(), rgba.height())
+        .encode_lossless()
+        .to_vec();
+    fs::write(&webp_path, &webp_src).expect("write webp");
+
+    let webp_max = compress_to_memory(
+        &webp_path,
+        &CompressOptions::from_preset(CompressPreset::MaxCompression),
+    )
+    .expect("webp max");
+    let webp_bal = compress_to_memory(
+        &webp_path,
+        &CompressOptions::from_preset(CompressPreset::Balanced),
+    )
+    .expect("webp bal");
+    assert!(
+        webp_max.compressed_size_bytes < webp_bal.compressed_size_bytes,
+        "WebP max ({}) must be smaller than balanced ({})",
+        webp_max.compressed_size_bytes,
+        webp_bal.compressed_size_bytes
+    );
+}
+
+#[test]
+fn rejects_non_native_formats() {
+    let dir = TempDirGuard::new("reject-bmp");
+    let bmp_path = dir.path().join("legacy.bmp");
+    build_textured_rgb(32, 32)
+        .save(&bmp_path)
+        .expect("save bmp");
+
+    let err = compress_to_memory(&bmp_path, &CompressOptions::default())
+        .expect_err("BMP must be rejected by same-format compress");
+    assert_eq!(err.code(), "ErrValidation");
 }
 
 #[test]
@@ -476,10 +590,8 @@ fn strip_metadata_removes_or_preserves_exif_on_jpeg_and_png() {
     let stripped_jpg = compress_to_memory(
         &src_jpg,
         &CompressOptions {
-            format: CompressFormat::Jpeg,
             quality: Some(80),
             strip_metadata: true,
-            keep_original_if_smaller: false,
             ..Default::default()
         },
     )
@@ -504,10 +616,8 @@ fn strip_metadata_removes_or_preserves_exif_on_jpeg_and_png() {
     let preserved_jpg = compress_to_memory(
         &src_jpg,
         &CompressOptions {
-            format: CompressFormat::Jpeg,
             quality: Some(80),
             strip_metadata: false,
-            keep_original_if_smaller: false,
             ..Default::default()
         },
     )
@@ -537,9 +647,7 @@ fn strip_metadata_removes_or_preserves_exif_on_jpeg_and_png() {
     let stripped_png = compress_to_memory(
         &src_png,
         &CompressOptions {
-            format: CompressFormat::Png,
             strip_metadata: true,
-            keep_original_if_smaller: false,
             ..Default::default()
         },
     )
@@ -564,9 +672,7 @@ fn strip_metadata_removes_or_preserves_exif_on_jpeg_and_png() {
     let preserved_png = compress_to_memory(
         &src_png,
         &CompressOptions {
-            format: CompressFormat::Png,
             strip_metadata: false,
-            keep_original_if_smaller: false,
             ..Default::default()
         },
     )
@@ -599,7 +705,6 @@ fn max_dimension_downscales_proportionally_and_never_upscales() {
     let resized = compress_to_memory(
         &wide,
         &CompressOptions {
-            format: CompressFormat::Png,
             max_dimension: Some(100),
             ..Default::default()
         },
@@ -614,7 +719,6 @@ fn max_dimension_downscales_proportionally_and_never_upscales() {
     let untouched = compress_to_memory(
         &small,
         &CompressOptions {
-            format: CompressFormat::Png,
             max_dimension: Some(200),
             ..Default::default()
         },
@@ -625,52 +729,7 @@ fn max_dimension_downscales_proportionally_and_never_upscales() {
 }
 
 #[test]
-fn alpha_png_to_jpeg_composites_onto_configured_fill_color() {
-    let dir = TempDirGuard::new("alpha-fill");
-    let src = dir.path().join("transparent.png");
-    let transparent = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 0]));
-    transparent.save(&src).expect("save transparent png");
-
-    let white_bg = compress_to_memory(
-        &src,
-        &CompressOptions {
-            format: CompressFormat::Jpeg,
-            quality: Some(95),
-            keep_original_if_smaller: false,
-            ..Default::default()
-        },
-    )
-    .expect("jpeg white fill");
-    let decoded_white = image::load_from_memory(&white_bg.bytes)
-        .expect("decode white jpeg")
-        .to_rgb8();
-    let p = decoded_white.get_pixel(16, 16);
-    assert!(p[0] > 245 && p[1] > 245 && p[2] > 245, "got {:?}", p);
-
-    let green_bg = compress_to_memory(
-        &src,
-        &CompressOptions {
-            format: CompressFormat::Jpeg,
-            quality: Some(95),
-            alpha_fill_color: RgbColor {
-                r: 20,
-                g: 180,
-                b: 90,
-            },
-            keep_original_if_smaller: false,
-            ..Default::default()
-        },
-    )
-    .expect("jpeg green fill");
-    let decoded_green = image::load_from_memory(&green_bg.bytes)
-        .expect("decode green jpeg")
-        .to_rgb8();
-    let p = decoded_green.get_pixel(16, 16);
-    assert!(p[0].abs_diff(20) <= 5 && p[1].abs_diff(180) <= 5 && p[2].abs_diff(90) <= 5);
-}
-
-#[test]
-fn keep_original_if_smaller_and_overwrite_protection_hold() {
+fn keeps_original_automatically_when_not_smaller() {
     let dir = TempDirGuard::new("keep-original");
     let src = dir.path().join("already-small.jpg");
     let rgb = build_textured_rgb(96, 96);
@@ -688,16 +747,14 @@ fn keep_original_if_smaller_and_overwrite_protection_hold() {
         &src,
         None,
         &CompressOptions {
-            format: CompressFormat::Auto,
             quality: Some(100),
-            keep_original_if_smaller: true,
             suffix_pattern: Some("_min".to_string()),
             conflict_policy: Some(ConflictPolicy::AutoRename),
             ..Default::default()
         },
         &OutputConfig::default(),
     )
-    .expect("compress with keep_original");
+    .expect("compress with always-on keep_original");
 
     assert!(kept.kept_original);
     assert!(
@@ -712,14 +769,13 @@ fn keep_original_if_smaller_and_overwrite_protection_hold() {
     );
     assert_eq!(fs::read(&src).expect("source intact"), original_bytes);
 
-    // Running again with AutoRename creates a numbered sibling instead of overwriting.
+    // Running again with AutoRename creates a numbered sibling instead of overwriting,
+    // and still keeps the original bytes automatically.
     let second = compress_image(
         &src,
         None,
         &CompressOptions {
-            format: CompressFormat::Auto,
             quality: Some(100),
-            keep_original_if_smaller: false,
             suffix_pattern: Some("_min".to_string()),
             conflict_policy: Some(ConflictPolicy::AutoRename),
             ..Default::default()
@@ -727,14 +783,14 @@ fn keep_original_if_smaller_and_overwrite_protection_hold() {
         &OutputConfig::default(),
     )
     .expect("second compress");
-    assert!(!second.kept_original);
+    assert!(second.kept_original);
     assert!(
         second
             .warnings
             .contains(&CompressWarning::OutputLargerThanOriginal)
     );
     assert!(second.output_path.ends_with("already-small_min (1).jpg"));
-    assert!(second.compressed_size_bytes > original_bytes.len() as u64);
+    assert_eq!(second.compressed_size_bytes, original_bytes.len() as u64);
 }
 
 #[tokio::test]
@@ -755,7 +811,6 @@ async fn run_compress_job_processes_batch_and_emits_telemetry() {
     let emitter: Arc<dyn ProgressEmitter> = recorder.clone();
 
     let mut options = Map::new();
-    options.insert("format".to_string(), Value::String("webp".to_string()));
     options.insert("quality".to_string(), Value::from(75));
     options.insert("strip_metadata".to_string(), Value::Bool(true));
 
@@ -789,7 +844,7 @@ async fn run_compress_job_processes_batch_and_emits_telemetry() {
     assert_eq!(batch.items.len(), 3);
     assert!(batch.total_compressed_bytes > 0);
     for item in &batch.items {
-        assert_eq!(item.format, ResolvedCompressFormat::Webp);
+        assert_eq!(item.format, ResolvedCompressFormat::Png);
         assert!(Path::new(&item.output_path).is_file());
     }
 }
@@ -806,22 +861,25 @@ fn target_size_kb_validation_rejects_zero() {
 
 #[test]
 fn target_size_binary_search_meets_budget_within_five_iterations() {
-    use museum_image_generator_lib::features::compress::codecs::ExtractedMetadata;
     use museum_image_generator_lib::features::compress::target_size::{
         MAX_TARGET_SIZE_ITERATIONS, encode_to_target_size,
     };
 
     let dir = TempDirGuard::new("target-kb-hit");
-    let src_path = dir.path().join("textured.png");
+    let src_path = dir.path().join("textured.jpg");
     let rgb = build_textured_rgb(384, 384);
-    let dyn_img = DynamicImage::ImageRgb8(rgb);
-    dyn_img.save(&src_path).expect("save textured png");
+    let dyn_img = DynamicImage::ImageRgb8(rgb.clone());
+    let mut comp = mozjpeg::Compress::new(mozjpeg::ColorSpace::JCS_RGB);
+    comp.set_size(384, 384);
+    comp.set_quality(98.0);
+    let mut started = comp.start_compress(Vec::new()).expect("start");
+    started.write_scanlines(rgb.as_raw()).expect("scanlines");
+    fs::write(&src_path, started.finish().expect("finish")).expect("save textured jpg");
 
     // Pick a realistic JPEG target budget (25 KB) well below q=100 and above q=1.
     let target_kb = 25u32;
     let target_bytes = u64::from(target_kb) * 1024;
     let options = CompressOptions {
-        format: CompressFormat::Jpeg,
         target_size_kb: Some(target_kb),
         ..CompressOptions::default()
     };
@@ -853,15 +911,17 @@ fn target_size_binary_search_meets_budget_within_five_iterations() {
 #[test]
 fn target_size_binary_search_reports_unreachable_when_budget_too_small() {
     let dir = TempDirGuard::new("target-kb-unreachable");
-    let src_path = dir.path().join("noisy.png");
-    let noisy = build_noisy_rgba(512, 512);
-    DynamicImage::ImageRgba8(noisy)
-        .save(&src_path)
-        .expect("save noisy png");
+    let src_path = dir.path().join("noisy.jpg");
+    let noisy = DynamicImage::ImageRgba8(build_noisy_rgba(512, 512)).to_rgb8();
+    let mut comp = mozjpeg::Compress::new(mozjpeg::ColorSpace::JCS_RGB);
+    comp.set_size(512, 512);
+    comp.set_quality(95.0);
+    let mut started = comp.start_compress(Vec::new()).expect("start");
+    started.write_scanlines(noisy.as_raw()).expect("scanlines");
+    fs::write(&src_path, started.finish().expect("finish")).expect("save noisy jpg");
 
     // 1 KB is unattainable for a 512x512 high-entropy image without resizing.
     let options = CompressOptions {
-        format: CompressFormat::Jpeg,
         target_size_kb: Some(1),
         ..CompressOptions::default()
     };

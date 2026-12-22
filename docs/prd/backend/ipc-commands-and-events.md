@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Domain** | `backend/` · [PRD Index](../README.md) |
-| **Scope** | Complete 21-command Tauri IPC surface (`commands/*.rs`) and emitted event payloads (`job://progress`, `model://download-progress`, `runtime://download-progress`) |
+| **Scope** | Complete 22-command Tauri IPC surface (`commands/*.rs`) and emitted event payloads (`job://progress`, `model://download-progress`, `runtime://download-progress`) |
 
 **Related docs**: [Frontend State & IPC](../frontend/state-and-ipc.md) · [Job Queue & Errors](./job-queue-and-errors.md) · [Architecture & Modules](./architecture-and-modules.md)
 
@@ -17,6 +17,7 @@
 | `cancel_job` | `job_id: String` | `bool` | `job://progress` (`cancelled`) |
 | `list_jobs` | *(none)* | `Vec<JobSummary>` | — |
 | `get_image_info` | `path: String` | `ImageInfo { width, height, format, size_bytes, has_alpha, preview_path }` | — |
+| `save_images` | `target: SaveImagesTarget` (`single_file` or `directory` with `AutoRename`) | `SaveImagesResult { saved_count, saved_paths, destination, failures }` | — |
 | `list_models` | *(none)* | `Vec<ModelInfo>` | — |
 | `download_model` | `model_id: String` | `()` | `model://download-progress` |
 | `cancel_model_download` | `model_id: String` | `bool` | `model://download-progress` |
