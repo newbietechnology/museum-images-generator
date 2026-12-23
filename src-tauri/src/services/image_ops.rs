@@ -9,7 +9,8 @@ use image::{
     AnimationDecoder, ColorType, DynamicImage, ImageEncoder, ImageFormat, ImageReader, Limits, Rgb,
     RgbImage,
 };
-use ravif::{Encoder as AvifEncoder, Img, RGB8, RGBA8};
+use ravif::{BitDepth, Encoder as AvifEncoder, Img, RGB8, RGBA8};
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::panic::AssertUnwindSafe;
@@ -659,13 +660,21 @@ pub fn encode_avif_ravif(
     let encoder = AvifEncoder::new()
         .with_quality(f32::from(quality))
         .with_alpha_quality(f32::from(quality))
-        .with_speed(speed);
+        .with_speed(speed)
+        .with_num_threads(None)
+        .with_bit_depth(BitDepth::Eight);
 
     let encoded = if image.color().has_alpha() {
-        let rgba = image.to_rgba8();
+        let rgba = match image.as_rgba8() {
+            Some(buf) => Cow::Borrowed(buf),
+            None => Cow::Owned(image.to_rgba8()),
+        };
         let pixels: Vec<RGBA8> = rgba
-            .pixels()
-            .map(|p| RGBA8::new(p.0[0], p.0[1], p.0[2], p.0[3]))
+            .as_raw()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| RGBA8::new(c[0], c[1], c[2], c[3]))
             .collect();
         encoder
             .encode_rgba(Img::new(pixels.as_slice(), width, height))
@@ -673,10 +682,16 @@ pub fn encode_avif_ravif(
                 AppError::ErrImageDecode(format!("Failed to encode AVIF image: {err}"))
             })?
     } else {
-        let rgb = image.to_rgb8();
+        let rgb = match image.as_rgb8() {
+            Some(buf) => Cow::Borrowed(buf),
+            None => Cow::Owned(image.to_rgb8()),
+        };
         let pixels: Vec<RGB8> = rgb
-            .pixels()
-            .map(|p| RGB8::new(p.0[0], p.0[1], p.0[2]))
+            .as_raw()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|c| RGB8::new(c[0], c[1], c[2]))
             .collect();
         encoder
             .encode_rgb(Img::new(pixels.as_slice(), width, height))
