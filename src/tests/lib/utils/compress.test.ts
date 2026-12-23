@@ -11,10 +11,7 @@ import {
   createDefaultCompressOptions,
   formatPercentDelta,
   formatSavedPercentNumber,
-  formatSupportsLossless,
-  hexToRgb,
   parseCompressBatchResult,
-  rgbToHex,
 } from "$lib/utils/compress";
 
 describe("compress utils", () => {
@@ -44,35 +41,26 @@ describe("compress utils", () => {
     expect(clampCompressQuality(Number.NaN)).toBe(BALANCED_DEFAULT_QUALITY);
   });
 
-  it("identifies lossless-capable formats", () => {
-    expect(formatSupportsLossless("auto")).toBe(true);
-    expect(formatSupportsLossless("png")).toBe(true);
-    expect(formatSupportsLossless("webp")).toBe(true);
-    expect(formatSupportsLossless("jpeg")).toBe(false);
-    expect(formatSupportsLossless("avif")).toBe(false);
-  });
-
-  it("builds Rust-compatible JobPayload.options with global-default nulls for max_dimension and output overrides", () => {
+  it("builds Rust-compatible same-format JobPayload.options without removed fields", () => {
     const options = {
       ...createDefaultCompressOptions(),
-      format: "webp" as const,
       quality: 72,
       strip_metadata: true,
     };
 
     const payload = buildCompressJobOptions(options);
     expect(payload).toEqual({
-      format: "webp",
       preset: "balanced",
       quality: 72,
       lossless: false,
       strip_metadata: true,
       max_dimension: null,
-      alpha_fill_color: { r: 255, g: 255, b: 255 },
-      keep_original_if_smaller: true,
       suffix_pattern: null,
       conflict_policy: null,
     });
+    expect("format" in payload).toBe(false);
+    expect("alpha_fill_color" in payload).toBe(false);
+    expect("keep_original_if_smaller" in payload).toBe(false);
   });
 
   it("formats signed percent deltas and unsigned saved numbers", () => {
@@ -84,13 +72,6 @@ describe("compress utils", () => {
     expect(formatSavedPercentNumber(91.0)).toBe("91");
     expect(formatSavedPercentNumber(42.55)).toBe("42.6");
     expect(formatSavedPercentNumber(-5)).toBe("0");
-  });
-
-  it("converts RGB <-> hex colors safely", () => {
-    expect(rgbToHex({ r: 255, g: 255, b: 255 })).toBe("#ffffff");
-    expect(rgbToHex({ r: 15, g: 160, b: 0 })).toBe("#0fa000");
-    expect(hexToRgb("#0FA000")).toEqual({ r: 15, g: 160, b: 0 });
-    expect(hexToRgb("invalid")).toBeNull();
   });
 
   it("parses valid CompressBatchResult payloads and rejects malformed ones", () => {

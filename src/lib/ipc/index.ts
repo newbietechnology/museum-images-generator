@@ -13,15 +13,18 @@ export {
   normalizeIpcError,
   pickFilesDialog,
   pickFolderDialog,
+  pickSaveFileDialog,
   resolveAppError,
   revealInExplorer,
   safeInvoke,
+  saveImages,
   submitSupportTicket,
   syncWindowTheme,
   toAssetSrc,
   updateSettings,
   type FileDropHandlers,
   type PickFilesDialogOptions,
+  type PickSaveFileDialogOptions,
 } from "./client";
 export {
   listenJobProgress,

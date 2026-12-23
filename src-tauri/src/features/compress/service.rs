@@ -1,6 +1,6 @@
 use crate::features::compress::codecs::{ExtractedMetadata, encode_image, resize_if_needed};
 use crate::features::compress::dto::{
-    CompressBatchResult, CompressFormat, CompressItemResult, CompressMemoryResult, CompressOptions,
+    CompressBatchResult, CompressItemResult, CompressMemoryResult, CompressOptions,
     CompressWarning, DEFAULT_COMPRESS_SUFFIX, ResolvedCompressFormat, compute_savings,
 };
 use crate::features::compress::target_size::encode_to_target_size;
@@ -12,8 +12,7 @@ use crate::services::file_ops::{
     expand_batch_inputs, resolve_mirrored_output_dir,
 };
 use crate::services::image_ops::{
-    is_animated_gif, open_validated_reader, supported_format_name, validate_dimensions,
-    validate_input_path,
+    open_validated_reader, supported_format_name, validate_dimensions, validate_input_path,
 };
 use crate::services::job_queue::{JobContext, JobResultMap};
 use image::metadata::Orientation;
@@ -58,10 +57,8 @@ pub fn compress_to_memory(
         ));
     }
 
+    let target_format = source_target_format(source_format)?;
     let mut warnings = Vec::new();
-    if source_format == ImageFormat::Gif && is_animated_gif(input_path) {
-        warnings.push(CompressWarning::AnimatedGifFirstFrameOnly);
-    }
 
     let mut decoder = reader.into_decoder().map_err(|err| {
         AppError::ErrImageDecode(format!("Failed to initialize image decoder: {err}"))
@@ -84,9 +81,6 @@ pub fn compress_to_memory(
         ));
     }
     validate_dimensions(decoded_w, decoded_h)?;
-
-    let target_format =
-        resolve_target_format(options.format, source_format, decoded.color().has_alpha());
 
     if options.effective_lossless()
         && matches!(
@@ -153,20 +147,20 @@ pub fn compress_to_memory(
         (bytes, None)
     };
 
-    let same_format = source_matches_target(source_format, target_format);
     let output_is_larger = (encoded_bytes.len() as u64) > original_size_bytes;
+    let not_smaller = (encoded_bytes.len() as u64) >= original_size_bytes;
     let original_within_target =
         target_bytes_limit.is_none_or(|limit| original_size_bytes <= limit);
 
-    let can_keep_original = output_is_larger
-        && options.keep_original_if_smaller
+    let can_keep_original = not_smaller
         && original_within_target
-        && same_format
         && !resized
         && (!options.strip_metadata || metadata.exif.is_none());
 
     let (final_bytes, kept_original) = if can_keep_original {
-        warnings.push(CompressWarning::OutputLargerThanOriginal);
+        if output_is_larger {
+            warnings.push(CompressWarning::OutputLargerThanOriginal);
+        }
         let original_bytes = match source_png_bytes {
             Some(bytes) => bytes,
             None => fs::read(input_path).map_err(|err| {
@@ -334,33 +328,17 @@ pub fn run_compress_job(
     Ok(Some(map))
 }
 
-fn resolve_target_format(
-    requested: CompressFormat,
-    source_format: ImageFormat,
-    has_alpha: bool,
-) -> ResolvedCompressFormat {
-    match requested {
-        CompressFormat::Jpeg => ResolvedCompressFormat::Jpeg,
-        CompressFormat::Png => ResolvedCompressFormat::Png,
-        CompressFormat::Webp => ResolvedCompressFormat::Webp,
-        CompressFormat::Avif => ResolvedCompressFormat::Avif,
-        CompressFormat::Auto => match source_format {
-            ImageFormat::Jpeg => ResolvedCompressFormat::Jpeg,
-            ImageFormat::Png => ResolvedCompressFormat::Png,
-            ImageFormat::WebP => ResolvedCompressFormat::Webp,
-            ImageFormat::Avif => ResolvedCompressFormat::Avif,
-            _ if has_alpha => ResolvedCompressFormat::Png,
-            _ => ResolvedCompressFormat::Jpeg,
-        },
+fn source_target_format(source_format: ImageFormat) -> Result<ResolvedCompressFormat, AppError> {
+    match source_format {
+        ImageFormat::Jpeg => Ok(ResolvedCompressFormat::Jpeg),
+        ImageFormat::Png => Ok(ResolvedCompressFormat::Png),
+        ImageFormat::WebP => Ok(ResolvedCompressFormat::Webp),
+        ImageFormat::Avif => Ok(ResolvedCompressFormat::Avif),
+        other => {
+            let name = supported_format_name(other).unwrap_or("unknown");
+            Err(AppError::ErrValidation(format!(
+                "Format '{name}' is not supported for same-format compression; use Convert Format instead"
+            )))
+        }
     }
-}
-
-fn source_matches_target(source: ImageFormat, target: ResolvedCompressFormat) -> bool {
-    matches!(
-        (source, target),
-        (ImageFormat::Jpeg, ResolvedCompressFormat::Jpeg)
-            | (ImageFormat::Png, ResolvedCompressFormat::Png)
-            | (ImageFormat::WebP, ResolvedCompressFormat::Webp)
-            | (ImageFormat::Avif, ResolvedCompressFormat::Avif)
-    )
 }

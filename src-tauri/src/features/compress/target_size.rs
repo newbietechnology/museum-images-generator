@@ -13,7 +13,7 @@ pub const MAX_TARGET_SIZE_ITERATIONS: usize = 5;
 pub struct TargetSizeEncodeOutcome {
     /// Final encoded image bytes (highest quality under target, or minimum achievable bytes).
     pub bytes: Vec<u8>,
-    /// Quality value (`1..=100`) selected for lossy formats, or `None` for lossless/PNG encodes.
+    /// Quality value (`1..=100`) selected for lossy formats, or `None` for lossless encodes.
     pub quality_used: Option<u8>,
     /// Number of codec encode iterations performed (`1..=MAX_TARGET_SIZE_ITERATIONS`).
     pub iterations: usize,
@@ -24,11 +24,12 @@ pub struct TargetSizeEncodeOutcome {
 /// Encodes `image` toward `target_bytes` using bounded binary search over lossy quality
 /// (`1..=100`, at most [`MAX_TARGET_SIZE_ITERATIONS`] encodes per `FR-CMP-06`).
 ///
-/// - For lossless modes or PNG (which has no lossy quality slider), performs a single encode and
-///   reports whether the result fits within `target_bytes`.
-/// - For lossy JPEG, WebP, and AVIF targets, searches for the highest quality whose encoded output
-///   is `<= target_bytes`. If no candidate fits by the final iteration, probes `MIN_COMPRESS_QUALITY`
-///   (`1`) so the caller receives the minimum achievable byte size alongside `target_met = false`.
+/// - For lossless modes, performs a single encode and reports whether the result fits within
+///   `target_bytes`.
+/// - For lossy JPEG, PNG, WebP, and AVIF targets, searches for the highest quality whose encoded
+///   output is `<= target_bytes`. If no candidate fits by the final iteration, probes
+///   `MIN_COMPRESS_QUALITY` (`1`) so the caller receives the minimum achievable byte size alongside
+///   `target_met = false`.
 pub fn encode_to_target_size(
     image: &DynamicImage,
     format: ResolvedCompressFormat,
@@ -37,7 +38,7 @@ pub fn encode_to_target_size(
     source_png_bytes: Option<&[u8]>,
     target_bytes: u64,
 ) -> Result<TargetSizeEncodeOutcome, AppError> {
-    if format == ResolvedCompressFormat::Png || options.effective_lossless() {
+    if options.effective_lossless() {
         let bytes = encode_image(image, format, options, metadata, source_png_bytes)?;
         let target_met = (bytes.len() as u64) <= target_bytes;
         return Ok(TargetSizeEncodeOutcome {

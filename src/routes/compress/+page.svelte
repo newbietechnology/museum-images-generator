@@ -3,7 +3,6 @@
     AlertCircle,
     ArrowRight,
     Image as ImageIcon,
-    RotateCcw,
     Trash2,
   } from "@lucide/svelte";
   import CompressOptionsPanel from "$lib/components/compress/CompressOptionsPanel.svelte";
@@ -11,7 +10,6 @@
   import { Button } from "$lib/components/ui/button";
   import BatchQueueList from "$lib/components/workspace/BatchQueueList.svelte";
   import BatchThumbnailGrid from "$lib/components/workspace/BatchThumbnailGrid.svelte";
-  import BeforeAfterSlider from "$lib/components/workspace/BeforeAfterSlider.svelte";
   import OptionsSidebar from "$lib/components/workspace/OptionsSidebar.svelte";
   import ToolLoadingStep from "$lib/components/workspace/ToolLoadingStep.svelte";
   import ToolProcessLayout from "$lib/components/workspace/ToolProcessLayout.svelte";
@@ -20,7 +18,12 @@
   import { useCompressWorkspace } from "$lib/hooks/useCompressWorkspace.svelte";
   import { toAssetSrc } from "$lib/ipc";
   import * as m from "$lib/paraglide/messages";
-  import type { CompressOptions, CompressPreset } from "$lib/types/compress";
+  import {
+    COMPRESS_SUPPORTED_EXTENSIONS,
+    COMPRESS_SUPPORTED_FORMAT_LABELS,
+    type CompressOptions,
+    type CompressPreset,
+  } from "$lib/types/compress";
   import { DEFAULT_APP_SETTINGS } from "$lib/types/settings";
   import type { WorkspaceSelectedFiles } from "$lib/types/workspace";
   import { formatPercentDelta } from "$lib/utils/compress";
@@ -42,44 +45,61 @@
     workspace.selectedItem?.previewSrc ||
       toAssetSrc(workspace.selectedItem?.inputPath),
   );
-
-  const activeItemAfterSrc = $derived(
-    workspace.selectedItem?.outputPath
-      ? toAssetSrc(workspace.selectedItem.outputPath)
-      : activeItemBeforeSrc,
-  );
-
-  const activeItemBeforeMeta = $derived(
-    workspace.selectedItem?.originalSizeBytes !== null &&
-      workspace.selectedItem?.originalSizeBytes !== undefined
-      ? formatBytes(workspace.selectedItem.originalSizeBytes)
-      : undefined,
-  );
-
-  const activeItemAfterMeta = $derived.by(() => {
-    const item = workspace.selectedItem;
-    if (
-      !item ||
-      item.outputSizeBytes === null ||
-      item.outputSizeBytes === undefined
-    ) {
-      return undefined;
-    }
-    const sizeText = formatBytes(item.outputSizeBytes);
-    if (item.percentSaved !== null && item.percentSaved !== undefined) {
-      return `${sizeText} (${formatPercentDelta(item.percentSaved)})`;
-    }
-    return sizeText;
-  });
 </script>
 
 <svelte:head>
   <title>{m.tools_compress_page_title()} — {m.common_head_title()}</title>
 </svelte:head>
 
+{#snippet configureSidebar()}
+  <OptionsSidebar
+    outputConfig={DEFAULT_APP_SETTINGS.output}
+    onOutputConfigChange={() => {}}
+    showOutputSettings={false}
+    disabled={isControlsDisabled}
+  >
+    <CompressOptionsPanel
+      options={workspace.options}
+      disabled={isControlsDisabled}
+      onPresetChange={(preset: CompressPreset) => workspace.setPreset(preset)}
+      onOptionsChange={(patch: Partial<CompressOptions>) =>
+        workspace.updateOptions(patch)}
+    />
+
+    {#snippet footer()}
+      <Button
+        type="button"
+        variant="default"
+        disabled={isControlsDisabled}
+        onclick={() => void workspace.startCompress()}
+        class="w-full justify-center gap-2"
+      >
+        <span>{processLabel}</span>
+        <ArrowRight class="size-4" strokeWidth={1.75} aria-hidden="true" />
+      </Button>
+    {/snippet}
+  </OptionsSidebar>
+{/snippet}
+
+{#snippet configureBatchStrip()}
+  <BatchThumbnailGrid
+    items={workspace.items}
+    selectedId={workspace.selectedItemId}
+    disabled={workspace.isRunning}
+    onSelectItem={(id: string) => workspace.selectItem(id)}
+    onRemoveItem={(id: string) => workspace.removeItem(id)}
+    onAddMore={() => void workspace.pickMoreFiles()}
+  />
+{/snippet}
+
 <ToolProcessLayout
   title={m.tools_compress_page_title()}
   batchCount={workspace.isBatchMode ? workspace.items.length : undefined}
+  onBack={workspace.step === "result"
+    ? () => workspace.backToConfigure()
+    : undefined}
+  batchStrip={workspace.step === "configure" ? configureBatchStrip : undefined}
+  sidebar={workspace.step === "configure" ? configureSidebar : undefined}
 >
   {#snippet banner()}
     {#if workspace.activeError}
@@ -136,6 +156,8 @@
 
   {#if workspace.step === "upload"}
     <ToolUploadStep
+      accept={COMPRESS_SUPPORTED_EXTENSIONS}
+      formatsLabel={COMPRESS_SUPPORTED_FORMAT_LABELS}
       multiple={true}
       allowFolder={false}
       onFilesSelected={(selected: WorkspaceSelectedFiles) =>
@@ -151,38 +173,108 @@
     <ToolResultStep
       summary={workspace.resultSummary}
       isWarning={workspace.hasLargerOutputWarning}
-      onProcessAnother={() => workspace.clearAll()}
+      showStatusBanner={false}
+      showActionsBar={false}
     >
-      {#if workspace.isBatchMode}
-        <div class="flex h-full w-full flex-col gap-3 overflow-y-auto">
-          <CompressSavingsBanner
-            batchResult={workspace.batchResult}
-            hasLargerWarning={workspace.hasLargerOutputWarning}
-          />
+      <div
+        data-testid="compress-result-content"
+        class="flex h-full w-full flex-col gap-3 overflow-y-auto"
+      >
+        <CompressSavingsBanner
+          batchResult={workspace.batchResult}
+          hasLargerWarning={workspace.hasLargerOutputWarning}
+          keptOriginalCount={workspace.keptOriginalCount}
+          isSaving={workspace.isSaving}
+          canSave={workspace.canSave}
+          saveResult={workspace.saveResult}
+          onSave={() => void workspace.saveCompressedImages()}
+          onProcessAnother={() => workspace.clearAll()}
+          onDismissSaveResult={() => workspace.dismissSaveResult()}
+        />
+
+        {#if workspace.isBatchMode}
           <BatchQueueList
             items={workspace.items}
             selectedId={workspace.selectedItemId}
             onSelectItem={(id: string) => workspace.selectItem(id)}
-            onReveal={(path: string) => workspace.revealItem(path)}
+            onRemoveItem={(id: string) => workspace.removeItem(id)}
           />
-        </div>
-      {:else if workspace.selectedItem}
-        <div class="flex h-full w-full flex-col gap-3">
-          <CompressSavingsBanner
-            batchResult={workspace.batchResult}
-            hasLargerWarning={workspace.hasLargerOutputWarning}
-          />
-          <div class="min-h-0 flex-1">
-            <BeforeAfterSlider
-              beforeSrc={activeItemBeforeSrc}
-              afterSrc={activeItemAfterSrc}
-              beforeMeta={activeItemBeforeMeta}
-              afterMeta={activeItemAfterMeta}
-              footerMeta={getBasename(workspace.selectedItem.inputPath)}
-            />
+        {:else if workspace.selectedItem}
+          {@const selectedFileName = getBasename(
+            workspace.selectedItem.inputPath,
+          )}
+          <div
+            data-testid="compress-single-result-summary"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3 text-xs text-muted-foreground tabular-nums"
+          >
+            <div class="flex min-w-0 items-center gap-3">
+              <div
+                class="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-viewport"
+              >
+                {#if workspace.selectedItem.previewSrc}
+                  <img
+                    src={workspace.selectedItem.previewSrc}
+                    alt={selectedFileName}
+                    class="size-full object-cover"
+                  />
+                {:else}
+                  <ImageIcon
+                    class="size-4 text-muted-foreground"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                {/if}
+              </div>
+
+              <div class="flex min-w-0 flex-wrap items-center gap-2">
+                <span class="truncate font-medium text-foreground">
+                  {selectedFileName}
+                </span>
+                {#if workspace.selectedItem.width && workspace.selectedItem.height}
+                  <span>
+                    {workspace.selectedItem.width}×{workspace.selectedItem.height}
+                  </span>
+                {/if}
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              {#if workspace.selectedItem.originalSizeBytes !== null && workspace.selectedItem.originalSizeBytes !== undefined && workspace.selectedItem.outputSizeBytes !== null && workspace.selectedItem.outputSizeBytes !== undefined}
+                <span>
+                  {formatBytes(workspace.selectedItem.originalSizeBytes)} →
+                  {formatBytes(workspace.selectedItem.outputSizeBytes)}
+                </span>
+              {/if}
+              {#if workspace.selectedItem.percentSaved !== null && workspace.selectedItem.percentSaved !== undefined}
+                <span class="font-semibold text-foreground">
+                  ({formatPercentDelta(workspace.selectedItem.percentSaved)})
+                </span>
+              {/if}
+              {#if workspace.selectedItem.warningText}
+                <span
+                  class="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+                >
+                  {workspace.selectedItem.warningText}
+                </span>
+              {/if}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={m.tools_compress_batch_remove_aria({
+                  name: selectedFileName,
+                })}
+                title={m.tools_compress_batch_remove_aria({
+                  name: selectedFileName,
+                })}
+                onclick={() => workspace.removeItem(workspace.selectedItem!.id)}
+              >
+                <Trash2 class="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+              </Button>
+            </div>
           </div>
-        </div>
-      {/if}
+        {/if}
+      </div>
     </ToolResultStep>
   {:else}
     <!-- Configure step -->
@@ -249,64 +341,4 @@
       {/if}
     </div>
   {/if}
-
-  {#snippet batchStrip()}
-    {#if workspace.step === "configure" || workspace.step === "result"}
-      <BatchThumbnailGrid
-        items={workspace.items}
-        selectedId={workspace.selectedItemId}
-        disabled={workspace.isRunning}
-        onSelectItem={(id: string) => workspace.selectItem(id)}
-        onRemoveItem={workspace.step === "configure"
-          ? (id: string) => workspace.removeItem(id)
-          : undefined}
-        onAddMore={workspace.step === "configure"
-          ? () => void workspace.pickMoreFiles()
-          : undefined}
-      />
-    {/if}
-  {/snippet}
-
-  {#snippet sidebar()}
-    <OptionsSidebar
-      outputConfig={DEFAULT_APP_SETTINGS.output}
-      onOutputConfigChange={() => {}}
-      showOutputSettings={false}
-      disabled={isControlsDisabled}
-    >
-      <CompressOptionsPanel
-        options={workspace.options}
-        disabled={isControlsDisabled}
-        onPresetChange={(preset: CompressPreset) => workspace.setPreset(preset)}
-        onOptionsChange={(patch: Partial<CompressOptions>) =>
-          workspace.updateOptions(patch)}
-      />
-
-      {#snippet footer()}
-        {#if workspace.step === "result"}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onclick={() => workspace.backToConfigure()}
-            class="w-full"
-          >
-            <RotateCcw class="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-            <span>{m.common_action_options()}</span>
-          </Button>
-        {/if}
-
-        <Button
-          type="button"
-          variant="default"
-          disabled={isControlsDisabled}
-          onclick={() => void workspace.startCompress()}
-          class="w-full justify-center gap-2"
-        >
-          <span>{processLabel}</span>
-          <ArrowRight class="size-4" strokeWidth={1.75} aria-hidden="true" />
-        </Button>
-      {/snippet}
-    </OptionsSidebar>
-  {/snippet}
 </ToolProcessLayout>

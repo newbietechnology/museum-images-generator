@@ -1,7 +1,4 @@
-import type { RgbColor } from "$lib/types/ipc";
 import type { ConflictPolicy } from "$lib/types/settings";
-
-export type { RgbColor };
 
 /**
  * TypeScript DTOs mirroring `src-tauri/src/features/compress/dto.rs`.
@@ -13,7 +10,15 @@ export const BALANCED_DEFAULT_QUALITY = 80;
 export const MAX_COMPRESSION_DEFAULT_QUALITY = 60;
 export const DEFAULT_COMPRESS_SUFFIX = "_compressed";
 
-export type CompressFormat = "auto" | "jpeg" | "png" | "webp" | "avif";
+export const COMPRESS_SUPPORTED_EXTENSIONS = [
+  "jpg",
+  "jpeg",
+  "png",
+  "webp",
+  "avif",
+] as const;
+
+export const COMPRESS_SUPPORTED_FORMAT_LABELS = "JPEG, PNG, WebP, AVIF";
 
 export type ResolvedCompressFormat = "jpeg" | "png" | "webp" | "avif";
 
@@ -25,19 +30,15 @@ export type CompressPreset =
 
 export type CompressWarning =
   | "output_larger_than_original"
-  | "animated_gif_first_frame_only"
   | "lossless_not_supported_for_format"
   | "target_size_unreachable";
 
 export interface CompressOptions {
-  format: CompressFormat;
   preset: CompressPreset;
   quality: number | null;
   lossless: boolean | null;
   strip_metadata: boolean;
   max_dimension: number | null;
-  alpha_fill_color: RgbColor;
-  keep_original_if_smaller: boolean;
   suffix_pattern?: string | null;
   conflict_policy?: ConflictPolicy | null;
   avif_speed?: number | null;

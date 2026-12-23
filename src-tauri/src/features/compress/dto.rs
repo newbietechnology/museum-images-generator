@@ -25,20 +25,7 @@ pub const MAX_PNG_OPTIMIZATION_LEVEL: u8 = 6;
 /// Default suffix used when neither options nor settings specify a suffix.
 pub const DEFAULT_COMPRESS_SUFFIX: &str = "_compressed";
 
-/// Requested target format for image compression.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CompressFormat {
-    /// Keep JPEG/PNG/WebP/AVIF source format; otherwise select PNG (with alpha) or JPEG (opaque).
-    #[default]
-    Auto,
-    Jpeg,
-    Png,
-    Webp,
-    Avif,
-}
-
-/// Concrete target format chosen after resolving [`CompressFormat::Auto`].
+/// Concrete target format chosen for same-format compression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResolvedCompressFormat {
@@ -86,17 +73,13 @@ pub enum CompressPreset {
     Custom,
 }
 
-pub use crate::model::image::RgbColor;
-
 /// Machine-readable non-fatal warnings emitted for compressed items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompressWarning {
     /// Encoded output exceeded original file size.
     OutputLargerThanOriginal,
-    /// Input was an animated GIF; only the first frame was compressed (`v1.0` scope).
-    AnimatedGifFirstFrameOnly,
-    /// Lossless mode was requested for JPEG; encoded at maximum quality (100) instead.
+    /// Lossless mode was requested for JPEG or AVIF; encoded at maximum quality (100) instead.
     LosslessNotSupportedForFormat,
     /// Target file size (`FR-CMP-06`) could not be met at current dimensions even at minimum quality.
     TargetSizeUnreachable,
@@ -106,7 +89,6 @@ pub enum CompressWarning {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompressOptions {
-    pub format: CompressFormat,
     pub preset: CompressPreset,
     /// Optional explicit quality (`1..=100`). When `None`, derived from `preset`.
     pub quality: Option<u8>,
@@ -116,11 +98,6 @@ pub struct CompressOptions {
     pub strip_metadata: bool,
     /// Optional max width/height cap preserving aspect ratio (never upscales).
     pub max_dimension: Option<u32>,
-    /// Fill color applied when flattening alpha onto non-alpha outputs (JPEG).
-    pub alpha_fill_color: RgbColor,
-    /// When `true` and output format matches source without resizing, keep the original bytes
-    /// if re-encoding produces a larger file.
-    pub keep_original_if_smaller: bool,
     /// Optional filename suffix/pattern override (`_compressed` or `{name}_min`).
     pub suffix_pattern: Option<String>,
     /// Optional output collision policy override.
@@ -139,14 +116,11 @@ pub struct CompressOptions {
 impl Default for CompressOptions {
     fn default() -> Self {
         Self {
-            format: CompressFormat::Auto,
             preset: CompressPreset::Balanced,
             quality: None,
             lossless: None,
             strip_metadata: true,
             max_dimension: None,
-            alpha_fill_color: RgbColor::default(),
-            keep_original_if_smaller: true,
             suffix_pattern: None,
             conflict_policy: None,
             avif_speed: None,

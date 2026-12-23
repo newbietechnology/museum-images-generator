@@ -199,7 +199,6 @@ async fn run_compress_job_mirrors_nested_folders_when_enabled() {
     let emitter: Arc<dyn ProgressEmitter> = recorder.clone();
 
     let mut options = Map::new();
-    options.insert("format".to_string(), Value::String("webp".to_string()));
     options.insert("quality".to_string(), Value::from(80));
     options.insert(
         "suffix_pattern".to_string(),
@@ -231,25 +230,26 @@ async fn run_compress_job_mirrors_nested_folders_when_enabled() {
         serde_json::from_value(Value::Object(last.result.clone().expect("result")))
             .expect("deserialize compress batch");
     assert_eq!(batch.processed_count, 3);
-    assert!(
-        batch
-            .items
-            .iter()
-            .all(|i| i.format == ResolvedCompressFormat::Webp)
-    );
+    assert!(batch.items.iter().all(|i| {
+        if i.input_path.ends_with(".jpg") {
+            i.format == ResolvedCompressFormat::Jpeg
+        } else {
+            i.format == ResolvedCompressFormat::Png
+        }
+    }));
 
-    assert!(out_root.join("root_compressed.webp").is_file());
+    assert!(out_root.join("root_compressed.png").is_file());
     assert!(
         out_root
             .join("album_a")
-            .join("photo_compressed.webp")
+            .join("photo_compressed.png")
             .is_file()
     );
     assert!(
         out_root
             .join("album_b")
             .join("deep")
-            .join("photo_compressed.webp")
+            .join("photo_compressed.jpg")
             .is_file()
     );
 }

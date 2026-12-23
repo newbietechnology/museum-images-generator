@@ -4,31 +4,20 @@ import {
   MAX_COMPRESS_QUALITY,
   MIN_COMPRESS_QUALITY,
   type CompressBatchResult,
-  type CompressFormat,
   type CompressItemResult,
   type CompressOptions,
   type CompressPreset,
   type CompressWarning,
   type ResolvedCompressFormat,
 } from "$lib/types/compress";
-import {
-  DEFAULT_ALPHA_FILL_COLOR,
-  hexToRgb,
-  rgbToHex,
-} from "$lib/utils/color";
-
-export { DEFAULT_ALPHA_FILL_COLOR, hexToRgb, rgbToHex };
 
 export function createDefaultCompressOptions(): CompressOptions {
   return {
-    format: "auto",
     preset: "balanced",
     quality: BALANCED_DEFAULT_QUALITY,
     lossless: false,
     strip_metadata: true,
     max_dimension: null,
-    alpha_fill_color: { ...DEFAULT_ALPHA_FILL_COLOR },
-    keep_original_if_smaller: true,
   };
 }
 
@@ -80,13 +69,6 @@ export function applyCompressPreset(
 }
 
 /**
- * Returns whether lossless mode is natively supported by the chosen format.
- */
-export function formatSupportsLossless(format: CompressFormat): boolean {
-  return format === "auto" || format === "png" || format === "webp";
-}
-
-/**
  * Serializes UI compress options into the Rust `CompressOptions` JSON object
  * expected inside `JobPayload.options`.
  *
@@ -98,19 +80,12 @@ export function buildCompressJobOptions(
   options: CompressOptions,
 ): Record<string, unknown> {
   return {
-    format: options.format,
     preset: options.preset,
     quality:
       options.quality !== null ? clampCompressQuality(options.quality) : null,
     lossless: options.lossless,
     strip_metadata: options.strip_metadata,
     max_dimension: null,
-    alpha_fill_color: {
-      r: options.alpha_fill_color.r,
-      g: options.alpha_fill_color.g,
-      b: options.alpha_fill_color.b,
-    },
-    keep_original_if_smaller: options.keep_original_if_smaller,
     suffix_pattern: null,
     conflict_policy: null,
   };
@@ -153,8 +128,8 @@ function isResolvedCompressFormat(
 function isCompressWarning(value: unknown): value is CompressWarning {
   return (
     value === "output_larger_than_original" ||
-    value === "animated_gif_first_frame_only" ||
-    value === "lossless_not_supported_for_format"
+    value === "lossless_not_supported_for_format" ||
+    value === "target_size_unreachable"
   );
 }
 

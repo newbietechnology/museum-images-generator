@@ -33,6 +33,7 @@ tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 mozjpeg = { version = "0.10", default-features = false }
 oxipng = { version = "10", default-features = false, features = ["parallel", "zopfli"] }
+color_quant = "1.1.0"
 webp = { version = "0.3.1", default-features = false }
 ravif = { version = "0.13", default-features = false, features = ["threading"] }
 

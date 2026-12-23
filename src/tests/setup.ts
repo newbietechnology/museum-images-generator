@@ -31,6 +31,7 @@ vi.mock("@tauri-apps/plugin-dialog", async () => {
   const mocks = await import("./tauri-mocks");
   return {
     open: mocks.mockOpenDialog,
+    save: mocks.mockSaveDialog,
   };
 });
 

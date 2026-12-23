@@ -21,6 +21,7 @@ type ListenFn = <T>(
 ) => Promise<UnlistenFn>;
 type RevealItemInDirFn = (path: string | string[]) => Promise<void>;
 type OpenDialogFn = (options?: Record<string, unknown>) => Promise<string | string[] | null>;
+type SaveDialogFn = (options?: Record<string, unknown>) => Promise<string | null>;
 export type MockDragDropPayload =
   | { type: "enter"; paths: string[]; position: { x: number; y: number } }
   | { type: "over"; position: { x: number; y: number } }
@@ -94,6 +95,7 @@ function defaultEmit<T>(event: string, payload?: T): Promise<void> {
 
 const defaultRevealItemInDir: RevealItemInDirFn = () => Promise.resolve();
 const defaultOpenDialog: OpenDialogFn = () => Promise.resolve(null);
+const defaultSaveDialog: SaveDialogFn = () => Promise.resolve(null);
 const defaultOnDragDropEvent: OnDragDropEventFn = (handler) => {
   dragDropListeners.add(handler);
   return Promise.resolve(() => {
@@ -109,6 +111,7 @@ export const mockOnce = vi.fn(defaultOnce);
 export const mockEmit = vi.fn(defaultEmit);
 export const mockRevealItemInDir = vi.fn(defaultRevealItemInDir);
 export const mockOpenDialog = vi.fn(defaultOpenDialog);
+export const mockSaveDialog = vi.fn(defaultSaveDialog);
 export const mockOnDragDropEvent = vi.fn(defaultOnDragDropEvent);
 
 /**
@@ -173,6 +176,9 @@ export function resetTauriMocks(): void {
 
   mockOpenDialog.mockReset();
   mockOpenDialog.mockImplementation(defaultOpenDialog);
+
+  mockSaveDialog.mockReset();
+  mockSaveDialog.mockImplementation(defaultSaveDialog);
 
   mockOnDragDropEvent.mockReset();
   mockOnDragDropEvent.mockImplementation(defaultOnDragDropEvent);
