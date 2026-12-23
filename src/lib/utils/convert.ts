@@ -49,9 +49,7 @@ export function createDefaultConvertOptions(): ConvertOptions {
     quality: DEFAULT_CONVERT_QUALITY,
     lossless: false,
     strip_metadata: false,
-    alpha_fill_color: { ...DEFAULT_ALPHA_FILL_COLOR },
     ico_sizes: [...DEFAULT_ICO_SIZES],
-    keep_folder_tree: true,
   };
 }
 
@@ -155,13 +153,9 @@ export function buildConvertJobOptions(
     quality: clampConvertQuality(options.quality),
     lossless: options.lossless,
     strip_metadata: options.strip_metadata,
-    alpha_fill_color: {
-      r: options.alpha_fill_color.r,
-      g: options.alpha_fill_color.g,
-      b: options.alpha_fill_color.b,
-    },
+    alpha_fill_color: { ...DEFAULT_ALPHA_FILL_COLOR },
     ico_sizes: normalizeIcoSizes(options.ico_sizes),
-    keep_folder_tree: options.keep_folder_tree,
+    preserve_folder_structure: false,
     suffix_pattern:
       options.suffix_pattern !== undefined
         ? options.suffix_pattern

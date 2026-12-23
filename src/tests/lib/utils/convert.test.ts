@@ -68,9 +68,7 @@ describe("convert utils", () => {
       quality: DEFAULT_CONVERT_QUALITY,
       lossless: false,
       strip_metadata: false,
-      alpha_fill_color: { r: 255, g: 255, b: 255 },
       ico_sizes: [...DEFAULT_ICO_SIZES],
-      keep_folder_tree: true,
     });
   });
 
@@ -99,7 +97,7 @@ describe("convert utils", () => {
     expect(toggleIcoSize([16], 16)).toEqual([16]);
   });
 
-  it("builds Rust-compatible JobPayload.options honoring output settings and color fill", () => {
+  it("builds Rust-compatible JobPayload.options with default white alpha fill and output settings", () => {
     const fill = hexToRgb("#F0E8D8");
     expect(fill).toEqual({ r: 240, g: 232, b: 216 });
     expect(rgbToHex(fill!)).toBe("#f0e8d8");
@@ -111,9 +109,7 @@ describe("convert utils", () => {
         format: "jpeg",
         quality: 90,
         strip_metadata: true,
-        alpha_fill_color: fill!,
         ico_sizes: [256, 32, 16],
-        keep_folder_tree: false,
       },
       {
         filename_suffix: "_converted",
@@ -126,9 +122,9 @@ describe("convert utils", () => {
       quality: 90,
       lossless: false,
       strip_metadata: true,
-      alpha_fill_color: { r: 240, g: 232, b: 216 },
+      alpha_fill_color: { r: 255, g: 255, b: 255 },
       ico_sizes: [16, 32, 256],
-      keep_folder_tree: false,
+      preserve_folder_structure: false,
       suffix_pattern: "_converted",
       conflict_policy: "auto_rename",
     });

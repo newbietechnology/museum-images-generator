@@ -42,7 +42,7 @@ describe("/convert route", () => {
     settingsStore.reset();
   });
 
-  it("converts a batch to JPEG with alpha fill color, quality, suffix, and keep-folder-tree controls", async () => {
+  it("converts a batch to JPEG with quality while hiding alpha-fill, folder-tree, and output settings", async () => {
     mockOpenDialog.mockResolvedValue([
       "C:\\images\\icon1.png",
       "C:\\images\\icon2.webp",
@@ -85,15 +85,13 @@ describe("/convert route", () => {
     // Step 2: Switch target format to JPEG
     await selectTargetFormat("JPEG");
 
-    // Non-alpha warning + fill color picker + quality slider appear
-    expect(screen.getByTestId("convert-alpha-warning")).toHaveTextContent(
-      /JPEG does not support transparency/i,
-    );
-    const colorInput = screen.getByLabelText(/Transparency Fill Color/i);
-    await fireEvent.input(colorInput, { target: { value: "#f5efe6" } });
-    expect(screen.getByTestId("convert-alpha-fill-hex")).toHaveTextContent(
-      "#f5efe6",
-    );
+    // Transparency fill color warning/picker, Keep Folder Structure, and Output Settings are removed from /convert sidebar
+    expect(
+      screen.queryByTestId("convert-alpha-warning"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByLabelText(/Transparency Fill Color/i),
+    ).not.toBeInTheDocument();
 
     const qualitySlider = screen.getByLabelText(/Quality/i);
     await fireEvent.input(qualitySlider, { target: { value: "92" } });
@@ -101,16 +99,13 @@ describe("/convert route", () => {
       "92%",
     );
 
-    // Toggle Keep Folder Structure off and edit Filename Suffix
-    const keepTreeCheckbox = screen.getByRole("checkbox", {
-      name: /Keep Folder Structure/i,
-    });
-    expect(keepTreeCheckbox).toBeChecked();
-    await fireEvent.click(keepTreeCheckbox);
-    expect(keepTreeCheckbox).not.toBeChecked();
-
-    const suffixInput = screen.getByLabelText(/Filename Suffix/i);
-    await fireEvent.input(suffixInput, { target: { value: "_web" } });
+    expect(
+      screen.queryByRole("checkbox", { name: /Keep Folder Structure/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Output Settings/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Filename Suffix/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Output Folder/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/If File Exists/i)).not.toBeInTheDocument();
 
     // Start conversion
     await fireEvent.click(
@@ -139,9 +134,9 @@ describe("/convert route", () => {
       expect(invokeArgs.payload.options).toMatchObject({
         format: "jpeg",
         quality: 92,
-        alpha_fill_color: { r: 245, g: 239, b: 230 },
-        keep_folder_tree: false,
-        suffix_pattern: "_web",
+        alpha_fill_color: { r: 255, g: 255, b: 255 },
+        preserve_folder_structure: false,
+        suffix_pattern: "_processed",
         conflict_policy: "auto_rename",
       });
     });
@@ -355,7 +350,7 @@ describe("/convert route", () => {
         payload: { inputs: string[]; options: Record<string, unknown> };
       };
       expect(invokeArgs.payload.inputs).toEqual(["D:\\Catalog\\Products"]);
-      expect(invokeArgs.payload.options.keep_folder_tree).toBe(true);
+      expect(invokeArgs.payload.options.preserve_folder_structure).toBe(false);
     });
 
     emitMockTauriEvent(JOB_PROGRESS_EVENT, {

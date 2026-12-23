@@ -20,7 +20,6 @@ import {
   type IpcError,
   type JobProgressEvent,
 } from "$lib/types/ipc";
-import type { OutputConfig } from "$lib/types/settings";
 import {
   SUPPORTED_IMAGE_EXTENSIONS,
   type BatchQueueItem,
@@ -76,15 +75,10 @@ export function useConvertWorkspace() {
   let folderPaths = $state<Record<string, true | undefined>>({});
   let selectedItemId = $state<string | null>(null);
   let options = $state<ConvertOptions>(createDefaultConvertOptions());
-  let customOutputConfig = $state<OutputConfig | null>(null);
   let activeJobId = $state<string | null>(null);
   let cancelling = $state(false);
   let invokeError = $state<IpcError | null>(null);
   let skippedUploadCount = $state(0);
-
-  const outputConfig = $derived<OutputConfig>(
-    customOutputConfig ?? settingsStore.settings.output,
-  );
 
   const activeJob = $derived<JobProgressEvent | undefined>(
     activeJobId ? jobsStore.getJob(activeJobId) : undefined,
@@ -427,10 +421,6 @@ export function useConvertWorkspace() {
     };
   }
 
-  function updateOutputConfig(next: OutputConfig): void {
-    customOutputConfig = { ...next };
-  }
-
   async function startConvert(): Promise<void> {
     if (rawItems.length === 0 || isRunning) {
       return;
@@ -438,6 +428,7 @@ export function useConvertWorkspace() {
 
     invokeError = null;
     try {
+      const outputConfig = settingsStore.settings.output;
       const handle = await jobsStore.enqueue("convert", {
         inputs: rawItems.map((item) => item.inputPath),
         output_dir: outputConfig.default_output_dir,
@@ -513,9 +504,6 @@ export function useConvertWorkspace() {
     get options(): ConvertOptions {
       return options;
     },
-    get outputConfig(): OutputConfig {
-      return outputConfig;
-    },
     get activeJob(): JobProgressEvent | undefined {
       return activeJob;
     },
@@ -552,7 +540,6 @@ export function useConvertWorkspace() {
     clearAll,
     updateOptions,
     toggleIcoSize: handleToggleIcoSize,
-    updateOutputConfig,
     startConvert,
     cancelConvert,
     backToConfigure,

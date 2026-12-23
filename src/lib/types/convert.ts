@@ -38,9 +38,7 @@ export interface ConvertOptions {
   quality: number;
   lossless: boolean;
   strip_metadata: boolean;
-  alpha_fill_color: RgbColor;
   ico_sizes: number[];
-  keep_folder_tree: boolean;
   suffix_pattern?: string | null;
   conflict_policy?: ConflictPolicy | null;
   avif_speed?: number | null;

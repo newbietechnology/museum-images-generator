@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { TriangleAlert } from "@lucide/svelte";
   import * as Select from "$lib/components/ui/select";
   import * as m from "$lib/paraglide/messages";
   import {
@@ -11,14 +10,11 @@
   } from "$lib/types/convert";
   import {
     CONVERT_FORMAT_LABELS,
-    convertFormatSupportsAlpha,
     convertFormatSupportsLossless,
     convertFormatSupportsQuality,
     convertFormatSupportsStripMetadata,
-    hexToRgb,
     isConvertFormat,
     normalizeIcoSizes,
-    rgbToHex,
   } from "$lib/utils/convert";
   import { cn } from "$lib/utils.js";
 
@@ -46,13 +42,11 @@
   const stripMetadataSupported = $derived(
     convertFormatSupportsStripMetadata(options.format),
   );
-  const alphaSupported = $derived(convertFormatSupportsAlpha(options.format));
   const isIcoTarget = $derived(options.format === "ico");
   const isWebpLossless = $derived(
     options.format === "webp" && options.lossless,
   );
   const activeIcoSizes = $derived(normalizeIcoSizes(options.ico_sizes));
-  const fillHex = $derived(rgbToHex(options.alpha_fill_color));
 
   function handleFormatChange(next: string): void {
     if (disabled || !isConvertFormat(next)) {
@@ -77,19 +71,6 @@
   function handleStripMetadataChange(event: Event): void {
     const target = event.currentTarget as HTMLInputElement;
     onOptionsChange({ strip_metadata: target.checked });
-  }
-
-  function handleFillColorInput(event: Event): void {
-    const target = event.currentTarget as HTMLInputElement;
-    const rgb = hexToRgb(target.value);
-    if (rgb) {
-      onOptionsChange({ alpha_fill_color: rgb });
-    }
-  }
-
-  function handleKeepTreeChange(event: Event): void {
-    const target = event.currentTarget as HTMLInputElement;
-    onOptionsChange({ keep_folder_tree: target.checked });
   }
 </script>
 
@@ -184,51 +165,6 @@
     </label>
   {/if}
 
-  <!-- Non-alpha target warning + fill color picker (JPEG / BMP) -->
-  {#if !alphaSupported}
-    <div class="flex flex-col gap-2.5">
-      <div
-        role="note"
-        data-testid="convert-alpha-warning"
-        class="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-[11px] leading-snug text-warning-subtle-foreground"
-      >
-        <TriangleAlert
-          class="mt-0.5 size-3.5 shrink-0"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
-        <span>
-          {m.tools_convert_alpha_warning({ format: selectedFormatLabel })}
-        </span>
-      </div>
-
-      <div class="flex items-center justify-between gap-2">
-        <label
-          for="convert-alpha-fill"
-          class="text-xs font-medium text-muted-foreground"
-        >
-          {m.tools_convert_fill_color_label()}
-        </label>
-        <div class="flex items-center gap-2">
-          <input
-            id="convert-alpha-fill"
-            type="color"
-            value={fillHex}
-            {disabled}
-            oninput={handleFillColorInput}
-            class="size-7 cursor-pointer rounded border border-border bg-card p-0.5"
-          />
-          <span
-            data-testid="convert-alpha-fill-hex"
-            class="text-xs font-medium text-foreground uppercase tabular-nums"
-          >
-            {fillHex}
-          </span>
-        </div>
-      </div>
-    </div>
-  {/if}
-
   <!-- Multi-resolution .ico size checkboxes -->
   {#if isIcoTarget}
     <div class="flex flex-col gap-2">
@@ -270,23 +206,4 @@
       </p>
     </div>
   {/if}
-
-  <!-- Keep folder structure toggle -->
-  <div class="flex flex-col gap-1">
-    <label
-      class="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium text-foreground"
-    >
-      <span>{m.tools_convert_keep_tree_label()}</span>
-      <input
-        type="checkbox"
-        checked={options.keep_folder_tree}
-        {disabled}
-        onchange={handleKeepTreeChange}
-        class="size-4 accent-primary"
-      />
-    </label>
-    <p class="text-[11px] text-muted-foreground">
-      {m.tools_convert_keep_tree_hint()}
-    </p>
-  </div>
 </div>
