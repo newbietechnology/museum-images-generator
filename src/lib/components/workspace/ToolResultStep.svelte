@@ -4,6 +4,7 @@
     CheckCircle2,
     Download,
     FolderOpen,
+    Loader2,
     RotateCcw,
     TriangleAlert,
   } from "@lucide/svelte";
@@ -20,6 +21,10 @@
     showActionsBar?: boolean;
     showStatusBanner?: boolean;
     onReveal?: (paths: string[]) => void | Promise<void>;
+    onSave?: () => void | Promise<void>;
+    saveLabel?: string;
+    isSaving?: boolean;
+    canSave?: boolean;
     onExport?: () => void;
     onProcessAnother?: () => void;
     children?: Snippet;
@@ -33,6 +38,10 @@
     showActionsBar = true,
     showStatusBanner = true,
     onReveal,
+    onSave,
+    saveLabel,
+    isSaving = false,
+    canSave = true,
     onExport,
     onProcessAnother,
     children,
@@ -66,6 +75,9 @@
   });
 
   const canReveal = $derived(summary.outputPaths.length > 0);
+  const isSaveEnabled = $derived(
+    Boolean(onSave) && canSave && !isSaving && summary.outputPaths.length > 0,
+  );
 
   async function handleReveal(): Promise<void> {
     if (!canReveal) {
@@ -79,7 +91,7 @@
   }
 
   $effect(() => {
-    if (!onExport || typeof window === "undefined") {
+    if ((!onExport && !onSave) || typeof window === "undefined") {
       return;
     }
 
@@ -91,7 +103,13 @@
         event.key.toLowerCase() === "s"
       ) {
         event.preventDefault();
-        onExport();
+        if (onSave) {
+          if (isSaveEnabled) {
+            void onSave();
+          }
+          return;
+        }
+        onExport?.();
       }
     };
 
@@ -167,16 +185,37 @@
         </Button>
       {/if}
 
-      <Button
-        type="button"
-        variant="default"
-        size="sm"
-        disabled={!canReveal}
-        onclick={() => void handleReveal()}
-      >
-        <FolderOpen class="size-4" strokeWidth={1.75} aria-hidden="true" />
-        {m.common_action_reveal_explorer()}
-      </Button>
+      {#if onSave}
+        <Button
+          type="button"
+          variant="default"
+          size="sm"
+          disabled={!isSaveEnabled}
+          onclick={() => void onSave()}
+        >
+          {#if isSaving}
+            <Loader2
+              class="size-4 animate-spin"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          {:else}
+            <Download class="size-4" strokeWidth={1.75} aria-hidden="true" />
+          {/if}
+          {saveLabel ?? m.common_action_save()}
+        </Button>
+      {:else}
+        <Button
+          type="button"
+          variant="default"
+          size="sm"
+          disabled={!canReveal}
+          onclick={() => void handleReveal()}
+        >
+          <FolderOpen class="size-4" strokeWidth={1.75} aria-hidden="true" />
+          {m.common_action_reveal_explorer()}
+        </Button>
+      {/if}
     </div>
   {/if}
 </div>

@@ -29,6 +29,7 @@ Converts single images or batch folders cleanly between all supported raster for
 2. User selects target output format (`PNG`, `JPEG`, `WebP`, `AVIF`, `BMP`, `TIFF`, `ICO`, `GIF`).
 3. User adjusts conditional format-specific controls (quality, lossless mode, EXIF strip, or icon dimensions for `.ico`).
 4. User clicks Convert; output directory, filename suffix, and conflict handling use global Settings defaults.
+5. On the result view, the user clicks **Save Image** (single: opens OS Save dialog with target-format extension filter and writes atomically via `save_images`) or **Save Images** (batch: opens OS Folder dialog and writes all converted outputs atomically via `save_images` with `ConflictPolicy::AutoRename`), or presses `Ctrl+S`. Cancelling either dialog is a clean no-op, and inline post-save feedback confirms the destination (or reports per-file failures).
 
 ## Functional Requirements
 
@@ -39,6 +40,8 @@ Converts single images or batch folders cleanly between all supported raster for
 | `FR-CNV-03` | P0 | **Batch & Folder Conversion**: Convert multiple files or dropped folders in a single batch job. | All supported images inside dropped files/folders convert cleanly using global output defaults (`preserve_folder_structure: false`). |
 
 ## Out of Scope / Deferred (UI)
+- **Reveal in Explorer Buttons**: Replaced on `/convert` (`ToolResultStep` actions bar and batch result rows) by the **Save Image(s)** (`save_images`) action so users explicitly save converted outputs via native OS Save/Folder dialogs.
+- **Sidebar "Opsi" (`Options`) Back Button**: Removed from the `/convert` `OptionsSidebar` footer on the result step; the sidebar remains focused on format controls and the primary Convert CTA.
 - **Transparency Fill Color Picker & Non-Alpha Warning**: Removed from the `/convert` options sidebar UI to keep the panel focused on format conversion; transparent pixels targeting JPEG/BMP automatically flatten onto default white (`#FFFFFF`, `alpha_fill_color: { r: 255, g: 255, b: 255 }`) in the backend.
 - **Keep Folder Structure (Subfolder Mirroring Toggle)**: Removed from the `/convert` options sidebar UI; folder batches run with `preserve_folder_structure: false` by default (backend capability retained for future use).
 - **Per-Screen Output Settings Section**: Removed from the `/convert` options sidebar (`OptionsSidebar` rendered with `showOutputSettings={false}`), including **Output Folder**, **Filename Suffix** (`_processed`), and **Conflict Policy** (auto-numbering `(1)`). Output defaults are managed globally in `/settings`.
@@ -50,7 +53,7 @@ Converts single images or batch folders cleanly between all supported raster for
 - **Multi-page TIFF or animated GIF**: Extracts page/frame 0 and informs the user in the UI tooltip.
 
 ## Dependencies
-- **Frontend**: `routes/convert/+page.svelte`, `OptionsSidebar`, `BatchQueueList` ([Components Inventory](../frontend/components-inventory.md))
-- **Backend**: `features/convert/` (`dto.rs`, `service.rs`) ([Backend Image Pipeline](../backend/image-pipeline.md))
+- **Frontend**: `routes/convert/+page.svelte` (no sidebar **Opsi** button, no `Reveal in Explorer` buttons), `ConvertOptionsPanel`, `OptionsSidebar` (`showOutputSettings={false}`), `ToolResultStep` (`onSave` → `save_images`), `BatchQueueList` ([Components Inventory](../frontend/components-inventory.md))
+- **Backend**: `features/convert/` (`dto.rs`, `service.rs`), `save_images` IPC command ([Backend Image Pipeline](../backend/image-pipeline.md))
 
 [← Back to PRD Index](../README.md)

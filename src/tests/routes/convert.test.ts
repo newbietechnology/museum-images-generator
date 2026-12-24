@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import ConvertPage from "../../routes/convert/+page.svelte";
 import { setLocale } from "$lib/paraglide/runtime";
@@ -10,6 +10,7 @@ import {
   mockInvoke,
   mockIsTauri,
   mockOpenDialog,
+  mockSaveDialog,
   resetTauriMocks,
 } from "../tauri-mocks";
 
@@ -65,6 +66,17 @@ describe("/convert route", () => {
       }
       if (cmd === "enqueue_job") {
         return Promise.resolve({ job_id: "job-cnv-jpeg" });
+      }
+      if (cmd === "save_images") {
+        return Promise.resolve({
+          saved_count: 2,
+          destination: "D:\\Saved\\Converted",
+          saved_paths: [
+            "D:\\Saved\\Converted\\icon1_web.jpg",
+            "D:\\Saved\\Converted\\icon2_web.jpg",
+          ],
+          failures: [],
+        });
       }
       return Promise.resolve(undefined);
     });
@@ -206,6 +218,47 @@ describe("/convert route", () => {
     });
     expect(screen.getByText("png → jpeg")).toBeInTheDocument();
     expect(screen.getByText("webp → jpeg")).toBeInTheDocument();
+
+    // Reveal in Explorer & sidebar Options ("Opsi") buttons are removed
+    expect(
+      screen.queryByRole("button", { name: /Reveal in Explorer/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Reveal .* in Explorer/i }),
+    ).not.toBeInTheDocument();
+    const sidebar = screen.getByRole("complementary");
+    expect(
+      within(sidebar).queryByRole("button", { name: /^Options$/i }),
+    ).not.toBeInTheDocument();
+
+    // Batch Save Images picks a destination folder and calls save_images
+    mockOpenDialog.mockResolvedValueOnce("D:\\Saved\\Converted");
+    await fireEvent.click(
+      screen.getByRole("button", { name: /^Save Images$/i }),
+    );
+
+    await waitFor(() => {
+      const saveCall = mockInvoke.mock.calls.find(
+        ([cmd]) => cmd === "save_images",
+      );
+      expect(saveCall).toBeDefined();
+      expect(saveCall?.[1]).toEqual({
+        target: {
+          mode: "directory",
+          source_paths: [
+            "C:\\images\\icon1_web.jpg",
+            "C:\\images\\icon2_web.jpg",
+          ],
+          destination_dir: "D:\\Saved\\Converted",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("convert-save-feedback")).toHaveTextContent(
+        /Saved 2 images to D:\\Saved\\Converted/i,
+      );
+    });
   });
 
   it("configures multi-resolution .ico size checkboxes and renders single-file ICO result metadata", async () => {
@@ -227,6 +280,14 @@ describe("/convert route", () => {
       }
       if (cmd === "enqueue_job") {
         return Promise.resolve({ job_id: "job-cnv-ico" });
+      }
+      if (cmd === "save_images") {
+        return Promise.resolve({
+          saved_count: 1,
+          destination: "D:\\Exports\\app-logo.ico",
+          saved_paths: ["D:\\Exports\\app-logo.ico"],
+          failures: [],
+        });
       }
       return Promise.resolve(undefined);
     });
@@ -313,6 +374,48 @@ describe("/convert route", () => {
     expect(screen.getByTestId("convert-result-ico-sizes")).toHaveTextContent(
       "16, 32, 48, 64 px",
     );
+
+    // Reveal in Explorer & sidebar Options ("Opsi") buttons are removed
+    expect(
+      screen.queryByRole("button", { name: /Reveal in Explorer/i }),
+    ).not.toBeInTheDocument();
+    const sidebar = screen.getByRole("complementary");
+    expect(
+      within(sidebar).queryByRole("button", { name: /^Options$/i }),
+    ).not.toBeInTheDocument();
+
+    const saveButton = screen.getByRole("button", { name: /^Save Image$/i });
+
+    // Cancelling the save dialog is a clean no-op
+    mockSaveDialog.mockResolvedValueOnce(null);
+    await fireEvent.click(saveButton);
+    expect(
+      mockInvoke.mock.calls.some(([cmd]) => cmd === "save_images"),
+    ).toBe(false);
+
+    // Confirming the save dialog invokes save_images in single_file mode
+    mockSaveDialog.mockResolvedValueOnce("D:\\Exports\\app-logo.ico");
+    await fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      const saveCall = mockInvoke.mock.calls.find(
+        ([cmd]) => cmd === "save_images",
+      );
+      expect(saveCall).toBeDefined();
+      expect(saveCall?.[1]).toEqual({
+        target: {
+          mode: "single_file",
+          source_path: "C:\\images\\app-logo_processed.ico",
+          destination_path: "D:\\Exports\\app-logo.ico",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("convert-save-feedback")).toHaveTextContent(
+        /Saved image to D:\\Exports\\app-logo\.ico/i,
+      );
+    });
   });
 
   it("queues a picked folder and expands folder conversion results cleanly", async () => {

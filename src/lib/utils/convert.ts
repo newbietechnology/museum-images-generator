@@ -141,6 +141,20 @@ export function formatConvertFormatLabel(format: string): string {
 }
 
 /**
+ * Maps a `ConvertFormat` to OS save-dialog file extensions.
+ */
+export function extensionsForConvertFormat(format: ConvertFormat): string[] {
+  switch (format) {
+    case "jpeg":
+      return ["jpg", "jpeg"];
+    case "tiff":
+      return ["tif", "tiff"];
+    default:
+      return [format];
+  }
+}
+
+/**
  * Serializes UI convert options + active output settings into the Rust `ConvertOptions`
  * JSON payload expected inside `JobPayload.options`.
  */

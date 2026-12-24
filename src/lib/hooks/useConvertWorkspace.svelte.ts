@@ -3,8 +3,9 @@ import {
   isIpcAppError,
   pickFilesDialog,
   pickFolderDialog,
+  pickSaveFileDialog,
   resolveAppError,
-  revealInExplorer,
+  saveImages,
   toAssetSrc,
 } from "$lib/ipc";
 import * as m from "$lib/paraglide/messages";
@@ -19,6 +20,7 @@ import {
   isTerminalJobStatus,
   type IpcError,
   type JobProgressEvent,
+  type SaveImagesResult,
 } from "$lib/types/ipc";
 import {
   SUPPORTED_IMAGE_EXTENSIONS,
@@ -30,6 +32,7 @@ import {
 import {
   buildConvertJobOptions,
   createDefaultConvertOptions,
+  extensionsForConvertFormat,
   formatConvertFormatLabel,
   normalizeIcoSizes,
   parseConvertBatchResult,
@@ -77,6 +80,8 @@ export function useConvertWorkspace() {
   let options = $state<ConvertOptions>(createDefaultConvertOptions());
   let activeJobId = $state<string | null>(null);
   let cancelling = $state(false);
+  let isSaving = $state(false);
+  let saveResult = $state<SaveImagesResult | null>(null);
   let invokeError = $state<IpcError | null>(null);
   let skippedUploadCount = $state(0);
 
@@ -93,6 +98,16 @@ export function useConvertWorkspace() {
       ? parseConvertBatchResult(activeJob.result)
       : null,
   );
+
+  const saveableItems = $derived<ConvertItemResult[]>(
+    batchResult
+      ? batchResult.items.filter(
+          (entry) => !entry.skipped && entry.output_path.length > 0,
+        )
+      : [],
+  );
+
+  const canSave = $derived<boolean>(saveableItems.length > 0 && !isSaving);
 
   const jobError = $derived<IpcError | null>(
     activeJob?.status === "failed"
@@ -274,6 +289,7 @@ export function useConvertWorkspace() {
     }
 
     invokeError = null;
+    saveResult = null;
     if (batchResult !== null || activeJob?.status === "failed") {
       activeJobId = null;
     }
@@ -319,6 +335,7 @@ export function useConvertWorkspace() {
 
     skippedUploadCount = 0;
     invokeError = null;
+    saveResult = null;
     if (batchResult !== null || activeJob?.status === "failed") {
       activeJobId = null;
     }
@@ -372,6 +389,7 @@ export function useConvertWorkspace() {
     const removed = rawItems.find((item) => item.id === id);
     const next = rawItems.filter((item) => item.id !== id);
     rawItems = next;
+    saveResult = null;
 
     if (removed && folderPaths[removed.inputPath]) {
       const nextFolders = { ...folderPaths };
@@ -398,6 +416,7 @@ export function useConvertWorkspace() {
     selectedItemId = null;
     activeJobId = null;
     invokeError = null;
+    saveResult = null;
     skippedUploadCount = 0;
   }
 
@@ -427,6 +446,7 @@ export function useConvertWorkspace() {
     }
 
     invokeError = null;
+    saveResult = null;
     try {
       const outputConfig = settingsStore.settings.output;
       const handle = await jobsStore.enqueue("convert", {
@@ -463,6 +483,7 @@ export function useConvertWorkspace() {
   function backToConfigure(): void {
     activeJobId = null;
     invokeError = null;
+    saveResult = null;
   }
 
   function dismissError(): void {
@@ -472,8 +493,75 @@ export function useConvertWorkspace() {
     }
   }
 
-  async function revealItem(path: string): Promise<void> {
-    await revealInExplorer(path);
+  function dismissSaveResult(): void {
+    saveResult = null;
+  }
+
+  async function saveConvertedImages(): Promise<void> {
+    if (isSaving || saveableItems.length === 0) {
+      return;
+    }
+
+    invokeError = null;
+
+    if (saveableItems.length === 1) {
+      const targetItem = saveableItems[0];
+      const destinationPath = await pickSaveFileDialog({
+        defaultPath: targetItem.output_path,
+        extensions: extensionsForConvertFormat(targetItem.target_format),
+      });
+      if (!destinationPath) {
+        return;
+      }
+
+      isSaving = true;
+      try {
+        saveResult = await saveImages({
+          mode: "single_file",
+          source_path: targetItem.output_path,
+          destination_path: destinationPath,
+        });
+      } catch (err) {
+        invokeError = isIpcAppError(err)
+          ? {
+              code: err.code,
+              messageKey: err.messageKey,
+              message: err.message,
+              recovery: err.recovery,
+              details: err.details,
+            }
+          : resolveAppError("ErrOutputNotWritable");
+      } finally {
+        isSaving = false;
+      }
+      return;
+    }
+
+    const destinationDir = await pickFolderDialog();
+    if (!destinationDir) {
+      return;
+    }
+
+    isSaving = true;
+    try {
+      saveResult = await saveImages({
+        mode: "directory",
+        source_paths: saveableItems.map((item) => item.output_path),
+        destination_dir: destinationDir,
+      });
+    } catch (err) {
+      invokeError = isIpcAppError(err)
+        ? {
+            code: err.code,
+            messageKey: err.messageKey,
+            message: err.message,
+            recovery: err.recovery,
+            details: err.details,
+          }
+        : resolveAppError("ErrOutputNotWritable");
+    } finally {
+      isSaving = false;
+    }
   }
 
   return {
@@ -513,6 +601,15 @@ export function useConvertWorkspace() {
     get cancelling(): boolean {
       return cancelling;
     },
+    get isSaving(): boolean {
+      return isSaving;
+    },
+    get canSave(): boolean {
+      return canSave;
+    },
+    get saveResult(): SaveImagesResult | null {
+      return saveResult;
+    },
     get batchResult(): ConvertBatchResult | null {
       return batchResult;
     },
@@ -544,6 +641,7 @@ export function useConvertWorkspace() {
     cancelConvert,
     backToConfigure,
     dismissError,
-    revealItem,
+    dismissSaveResult,
+    saveConvertedImages,
   };
 }
