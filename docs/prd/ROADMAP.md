@@ -119,13 +119,15 @@ flowchart LR
 - [x] **`M1-FE-02`** *(Frontend · 2.5d · dep: `M0-FE-04, M1-BE-02`)* — Build `/convert` page with per-format controls (`.ico` size checkboxes, JPEG fill color, keep folder tree). `[FR-CNV-01..03]`
 
 ### QA & Verification
-> **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [backend/image-pipeline.md](./backend/image-pipeline.md)
-- [ ] **`M1-QA-01`** *(Rust/QA · 2.0d · dep: `M1-BE-02`)* — Create `src-tauri/tests/fixtures/` golden images and automated 8×8 format round-trip integration suite. `[FR-CORE-01, FR-CNV-01]`
-- [ ] **`M1-QA-02`** *(QA · 1.5d · dep: `M1-FE-01, M1-FE-02`)* — Verify 50-image batch compress/convert, mid-batch cancel, folder mirroring, and EXIF GPS stripping. `[FR-CMP-03, FR-CORE-07]`
+> **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [testing/qa-checklist.md](./testing/qa-checklist.md) · [backend/image-pipeline.md](./backend/image-pipeline.md) · [features/compress.md](./features/compress.md) · [features/convert.md](./features/convert.md)
+- [ ] **`M1-QA-01`** *(Rust/QA · 2.0d · dep: `M1-BE-02`)* — Create `src-tauri/tests/fixtures/` golden images (`sample_rgb.jpg`, `sample_alpha.png`, `sample_anim.gif`, `sample_cmyk.jpg`, `sample_webp.webp`, `sample_avif.avif`, `sample.bmp`, `sample.tiff`, `sample_multipage.tiff`, `sample.ico`, `sample_exif_gps.jpg`) and automated 7×8 format round-trip integration suite (56 pairs) + typed AVIF input `ErrImageDecode` boundary, CMYK/16-bit sRGB normalization, alpha-to-white flattening, and multi-size `.ico` validation. `[FR-CORE-01, FR-CNV-01, FR-CNV-02]`
+- [ ] **`M1-QA-02`** *(Rust/QA · 1.5d · dep: `M1-FE-01, M1-FE-02, M1-QA-01`)* — Verify 50-image batch compress/convert integration suite, mid-batch cancel (`<= 1s`, zero leftover `.tmp`, completed items preserved), backend recursive folder mirroring (`preserve_folder_structure: true`), and EXIF/GPS metadata stripping on golden fixtures. `[FR-CMP-03, FR-CMP-05, FR-CNV-03, FR-CORE-07]`
+- [ ] **`M1-QA-03`** *(Full-Stack/QA · 1.5d · dep: `M1-QA-02`)* — Add Windows WebdriverIO + `tauri-driver` E2E suite (`e2e/specs/m1-compress-convert.e2e.ts`) covering real desktop `/compress` and `/convert` flows (single & multi-file jobs, live `job://progress`, byte/`%` savings & `kept_original`, format-specific `.ico`/quality options, `save_images` output validation, and mid-batch `cancel_job`). `[FR-CMP-01..05, FR-CNV-01..03, FR-CORE-07]`
 
 ### M1 Exit Criteria
-- [ ] Automated round-trip tests pass for all 8 input/output formats without color inversion.
-- [ ] 50-image batch compress/convert completes reliably with accurate byte savings and instant cancel.
+- [ ] Automated golden-fixture round-trip tests pass for all 7 natively decodable input formats × 8 target output formats (56 pairs) without color inversion, plus typed `ErrImageDecode` for AVIF input.
+- [ ] 50-image batch compress/convert, backend folder mirroring, EXIF GPS stripping, and mid-batch cancel (`<= 1s`, zero leftover `.tmp`) pass reliably with accurate byte savings.
+- [ ] Windows WebdriverIO + `tauri-driver` M1 E2E suite (`e2e/specs/m1-compress-convert.e2e.ts`) passes via `pnpm test:e2e`.
 
 ---
 

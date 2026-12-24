@@ -11,7 +11,7 @@
 
 ## Image Processing Pipeline (`features/compress/` & `features/convert/`)
 
-1. **Decode**: Read source via `image` crate (`0.25.10`) with AVIF decoder support; normalize CMYK/16-bit inputs cleanly to 8-bit `RgbaImage` / `RgbImage` in sRGB.
+1. **Decode**: Read source via `image` crate (`0.25.10`), natively decoding 7 raster formats (`PNG`, `JPEG`, `WebP`, `BMP`, `TIFF`, `GIF`, `ICO`) and normalizing CMYK/16-bit inputs cleanly to 8-bit `RgbaImage` / `RgbImage` in sRGB. AVIF input decoding returns typed `ErrImageDecode` until a native AVIF decoder feature/crate is enabled (AVIF output encoding is supported via pure-Rust `ravif`).
 2. **Transform**: Optional proportional downscale (`Lanczos3` filter) if `max_dimension` is set; alpha compositing against user fill color when targeting non-alpha formats (`JPEG`, `BMP`).
 3. **Encode**:
    - **JPEG**: `mozjpeg` crate (progressive, chroma subsampling, trellis quantization, no EXIF when strip enabled).

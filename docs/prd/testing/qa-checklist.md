@@ -36,6 +36,6 @@
 
 ## Tasks
 
-- QA tasks across `M0`–`M5`: [ROADMAP.md](../ROADMAP.md) (filter `QA` tasks: `M0-QA-01`, `M1-QA-01`..`M1-QA-02`, `M2-QA-01`, `M3-QA-01`, `M4-QA-01`, `M5-QA-01`..`M5-QA-04`).
+- QA tasks across `M0`–`M5`: [ROADMAP.md](../ROADMAP.md) (filter `QA` tasks: `M0-QA-01`, `M1-QA-01`..`M1-QA-03`, `M2-QA-01`, `M3-QA-01`, `M4-QA-01`, `M5-QA-01`..`M5-QA-04`).
 
 [← Back to PRD Index](../README.md)
