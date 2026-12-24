@@ -57,7 +57,7 @@
 | File | Role | What It Covers |
 | :--- | :--- | :--- |
 | [product-overview.md](./product-overview.md) | Core Spec | Problem statement, repo baseline, goals/non-goals, personas, `US-01`–`US-13`, KPIs. |
-| [ROADMAP.md](./ROADMAP.md) | Tracker | Team roles, 13-week timeline (`M0`–`M5`), 73 actionable `- [ ]` tasks, P0/P1 cut lines, post-v1.0 roadmap. |
+| [ROADMAP.md](./ROADMAP.md) | Tracker | Team roles, 13-week timeline (`M0`–`M5`), 74 actionable `- [ ]` tasks, P0/P1 cut lines, post-v1.0 roadmap. |
 | [risks-dependencies.md](./risks-dependencies.md) | Core Spec | Risk register & mitigations, third-party licenses, open questions, glossary. |
 
 ### Context-Scoped Subfolders (`29` Atomic Specs)

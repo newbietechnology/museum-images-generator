@@ -31,9 +31,10 @@ flowchart TD
 
 ### Rust Unit & Integration Tests (`src-tauri/tests/`, `cargo test`)
 - **Dedicated Test Suites (`src-tauri/tests/*.rs`)**: Pure helpers in `src-tauri/src/utils/`, output filename conflict resolution (`Auto-rename (1)`), EXIF stripping verification, model manifest JSON parsing & SHA-256 checksum validation, `CancellationToken` state transitions, `JobQueue` concurrency/progress, and `AppError`/`HardwareInfo` serialization—importing the library crate (`museum_image_generator_lib`).
-- **Golden-Image Integration Tests (`src-tauri/tests/fixtures/`)**:
-  - Store small canonical test images (`sample_rgb.jpg`, `sample_alpha.png`, `sample_anim.gif`, `sample_cmyk.jpg`, `sample_webp.webp`, `sample_avif.avif`, `sample.bmp`, `sample.tiff`, `sample.ico`).
-  - **Format Round-Trip Matrix**: Verify all 8 supported input formats decode and convert cleanly to all 8 target formats (`FR-CNV-01`), including multi-size `.ico` header checks and alpha-to-JPEG fill verification.
+- **Golden-Image Integration Tests (`src-tauri/tests/fixtures/`, `M1-QA-01`, `M1-QA-02`)**:
+  - Store small canonical test images (`sample_rgb.jpg`, `sample_alpha.png`, `sample_anim.gif`, `sample_cmyk.jpg`, `sample_webp.webp`, `sample_avif.avif`, `sample.bmp`, `sample.tiff`, `sample_multipage.tiff`, `sample.ico`, `sample_exif_gps.jpg`).
+  - **Format Round-Trip Matrix (`M1-QA-01`)**: Verify all 7 natively decodable input formats (`PNG`, `JPEG`, `WebP`, `BMP`, `TIFF`, `GIF`, `ICO`) decode and convert cleanly to all 8 target formats (`56` pairs, `FR-CNV-01`), including multi-size `.ico` header checks, CMYK/16-bit sRGB normalization, animated GIF/multi-page TIFF first-frame warnings, and alpha-to-JPEG/BMP white (`#FFFFFF`) fill verification. Verify `sample_avif.avif` returns typed `ErrImageDecode` cleanly until an AVIF decoder is enabled.
+  - **Batch, Cancellation & Privacy Suite (`M1-QA-02`)**: Verify 50-image batch compress/convert execution, mid-batch cancellation (`<= 1s`, zero leftover `.tmp` files, already-completed outputs preserved), backend recursive folder mirroring (`preserve_folder_structure: true`), and EXIF/GPS metadata removal on `sample_exif_gps.jpg`.
   - **AI Pipeline Smoke Tests**: Run `ort_runtime` inference on tiny fixture images (cached in CI or mocked in PRs, full weights in nightly/manual benchmark runs).
 
 ### Frontend Unit & Component Tests (`src/tests/`, `Vitest`)
@@ -54,7 +55,8 @@ flowchart TD
 - **Windows Prerequisites**: `tauri-driver` (`cargo install tauri-driver --locked`) and `msedgedriver.exe` matching the installed Edge WebView2 version on `PATH` (or via `MSEDGEDRIVER_PATH`).
 - Executed on `windows-latest` / Windows QA runner against the compiled desktop binary for critical P0 flows:
   1. **M0 Baseline (`e2e/specs/m0-exit-criteria.e2e.ts`)**: App boots, Home catalog loads, language switches `en ↔ id`, theme switches `light ↔ dark ↔ system` with true restart persistence (`browser.reloadSession()`), and mock background job runs end-to-end with live `job://progress` updates and instant cancellation.
-  2. **M1–M5 Regression (`M5-QA-02`)**: Compress single image → verify output file created + byte reduction displayed; batch convert 5 fixture images with subfolder preservation; Settings → check Model Manager list renders & output folder updates.
+  2. **M1 Compress & Convert E2E (`e2e/specs/m1-compress-convert.e2e.ts`, `M1-QA-03`)**: Navigate from Home to `/compress` and `/convert`; run single & multi-file compress jobs (presets, quality slider, EXIF strip, live `job://progress`, accurate byte/`%` savings & `kept_original`, `save_images` disk write); run single & multi-file convert jobs (format matrix, `.ico` multi-size options, alpha-to-JPEG white flattening, `save_images` output validation); verify mid-batch `cancel_job` (`<= 1s`, `ErrCancelled`, zero leftover `.tmp` files).
+  3. **M2–M5 Regression (`M5-QA-02`)**: Full release-candidate desktop regression across Compress, Convert, AI tools, and Settings (Model Manager list renders & output folder updates).
 
 ### Performance Benchmarks (`criterion`)
 - Rust `criterion` benchmarks under `src-tauri/benches/` tracking KPI targets from [Product Overview](../product-overview.md) and [AI Hardware & Budgets](../model/hardware-and-budgets.md):

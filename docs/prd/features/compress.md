@@ -55,4 +55,9 @@ Reduces image file sizes locally using **same-format** high-efficiency Rust/C-AB
 - **Frontend**: `routes/compress/+page.svelte` (sidebar and bottom thumbnail strip rendered only in `configure`; top-aligned full-width `result` with per-card removal, no `BeforeAfterSlider`, no `Reveal in Explorer`, and no bottom strip/footer bar), `CompressOptionsPanel`, `CompressSavingsBanner`, `OptionsSidebar` (`showOutputSettings={false}`), `ToolLoadingStep`, `ToolResultStep` (`showStatusBanner={false}`, `showActionsBar={false}`), `BatchQueueList` ([Components Inventory](../frontend/components-inventory.md))
 - **Backend**: `features/compress/` (`dto.rs`, `service.rs`, `codecs.rs`, `target_size.rs`), `commands/image_ops.rs` (`save_images`), `services/file_ops.rs` (`save_images_to_target`) ([Backend Image Pipeline](../backend/image-pipeline.md))
 
+## Verification & QA Tasks
+- **`M1-QA-01`** ([ROADMAP.md](../ROADMAP.md)): Golden fixtures (`src-tauri/tests/fixtures/`, including `sample_exif_gps.jpg` and `sample_avif.avif` decode-boundary check; AVIF input decoding returns typed `ErrImageDecode` until a native AVIF decoder is enabled).
+- **`M1-QA-02`** ([ROADMAP.md](../ROADMAP.md)): 50-image batch compression, mid-batch cancel (`<= 1s`, zero leftover `.tmp`), backend folder mirroring (`preserve_folder_structure: true`), and EXIF/GPS stripping verification ([Testing Strategy](../testing/testing-strategy.md)).
+- **`M1-QA-03`** ([ROADMAP.md](../ROADMAP.md)): Windows WebdriverIO + `tauri-driver` E2E (`e2e/specs/m1-compress-convert.e2e.ts`) covering `/compress` presets, quality slider, EXIF toggle, live `job://progress`, savings banner & `kept_original`, `save_images`, and mid-batch cancel.
+
 [← Back to PRD Index](../README.md)

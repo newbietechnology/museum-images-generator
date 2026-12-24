@@ -16,7 +16,7 @@
 Converts single images or batch folders cleanly between all supported raster formats, including multi-resolution `.ico` generation and safe alpha flattening.
 
 ## Core Functionality
-- Converts any of the 8 supported input formats (`ConvertFormat`) into PNG, JPEG, WebP, AVIF, BMP, TIFF, ICO, or GIF.
+- Converts any of the 7 natively decodable input formats (`PNG`, `JPEG`, `WebP`, `BMP`, `TIFF`, `GIF`, `ICO`) into all 8 `ConvertFormat` targets (`PNG`, `JPEG`, `WebP`, `AVIF`, `BMP`, `TIFF`, `ICO`, `GIF`); AVIF input decoding returns typed `ErrImageDecode` until a native AVIF decoder feature/crate is enabled.
 - Exposes conditional per-format options: lossy quality slider (JPEG/WebP/AVIF), lossless toggle (WebP), EXIF metadata strip toggle (JPEG/PNG), and multi-size `.ico` selection (`16`–`256 px`).
 - Preserves sRGB color consistency and flattens transparent pixels onto a default white (`#FFFFFF`) background when targeting non-alpha formats (JPEG/BMP), delegating output path, suffix, and conflict defaults to global Settings.
 
@@ -35,7 +35,7 @@ Converts single images or batch folders cleanly between all supported raster for
 
 | ID | Priority | Requirement | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `FR-CNV-01` | P0 | **Broad Format Matrix**: Convert any supported input format to PNG, JPEG, WebP, AVIF, BMP, TIFF, ICO, or GIF. | All valid input-to-output pairs succeed without color-space inversion (sRGB preserved; CMYK TIFF/JPEG handled gracefully). |
+| `FR-CNV-01` | P0 | **Broad Format Matrix**: Convert any natively decodable raster input (`PNG`, `JPEG`, `WebP`, `BMP`, `TIFF`, `GIF`, `ICO`) to `PNG`, `JPEG`, `WebP`, `AVIF`, `BMP`, `TIFF`, `ICO`, or `GIF`. | All 7×8 input-to-output pairs (`56` pairs) succeed without color-space inversion (sRGB preserved; CMYK TIFF/JPEG handled gracefully); AVIF input returns typed `ErrImageDecode` until an AVIF decoder is enabled. |
 | `FR-CNV-02` | P0 | **Format-Specific Options**: Quality slider for JPEG/WebP/AVIF; lossless toggle for WebP; EXIF metadata strip for JPEG/PNG; automatic default white (`#FFFFFF`) alpha flattening when converting alpha images (PNG/WebP) to non-alpha targets (JPEG/BMP); multi-resolution icon sizes (`16, 32, 48, 64, 128, 256px`) for `.ico`. | Generated `.ico` validates as a true multi-resolution Windows icon; transparent-to-JPEG/BMP conversion never produces random black artifacts. |
 | `FR-CNV-03` | P0 | **Batch & Folder Conversion**: Convert multiple files or dropped folders in a single batch job. | All supported images inside dropped files/folders convert cleanly using global output defaults (`preserve_folder_structure: false`). |
 
@@ -55,5 +55,10 @@ Converts single images or batch folders cleanly between all supported raster for
 ## Dependencies
 - **Frontend**: `routes/convert/+page.svelte` (no sidebar **Opsi** button, no `Reveal in Explorer` buttons), `ConvertOptionsPanel`, `OptionsSidebar` (`showOutputSettings={false}`), `ToolResultStep` (`onSave` → `save_images`), `BatchQueueList` ([Components Inventory](../frontend/components-inventory.md))
 - **Backend**: `features/convert/` (`dto.rs`, `service.rs`), `save_images` IPC command ([Backend Image Pipeline](../backend/image-pipeline.md))
+
+## Verification & QA Tasks
+- **`M1-QA-01`** ([ROADMAP.md](../ROADMAP.md)): Golden fixtures (`src-tauri/tests/fixtures/`) and automated 7×8 format round-trip matrix (`56` pairs) + typed AVIF input `ErrImageDecode` boundary, CMYK/16-bit sRGB normalization, alpha-to-white flattening, and multi-size `.ico` validation.
+- **`M1-QA-02`** ([ROADMAP.md](../ROADMAP.md)): 50-image batch conversion, mid-batch cancel (`<= 1s`, zero leftover `.tmp`), and backend folder mirroring (`preserve_folder_structure: true`) verification ([Testing Strategy](../testing/testing-strategy.md)).
+- **`M1-QA-03`** ([ROADMAP.md](../ROADMAP.md)): Windows WebdriverIO + `tauri-driver` E2E (`e2e/specs/m1-compress-convert.e2e.ts`) covering `/convert` format selection, `.ico`/quality controls, alpha-to-JPEG flattening, live `job://progress`, `save_images`, and mid-batch cancel.
 
 [← Back to PRD Index](../README.md)
