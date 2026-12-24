@@ -38,6 +38,19 @@ webp = { version = "0.3.1", default-features = false }
 ravif = { version = "0.13", default-features = false, features = ["threading"] }
 
 
+# Optimize heavy pure-Rust AVIF/image codec crates in dev & test builds (no NASM required)
+[profile.dev.package.rav1e]
+opt-level = 3
+
+[profile.dev.package.ravif]
+opt-level = 3
+
+[profile.dev.package.v_frame]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1

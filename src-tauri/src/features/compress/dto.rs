@@ -17,7 +17,7 @@ pub const MIN_AVIF_SPEED: u8 = 1;
 /// Maximum allowed `ravif` encoder speed (`1..=10`).
 pub const MAX_AVIF_SPEED: u8 = 10;
 /// Default `ravif` speed for balanced encoding.
-pub const DEFAULT_AVIF_SPEED: u8 = 6;
+pub const DEFAULT_AVIF_SPEED: u8 = 8;
 /// Default `ravif` speed for maximum compression preset.
 pub const MAX_COMPRESSION_AVIF_SPEED: u8 = 4;
 /// Maximum `oxipng` preset optimization level (`0..=6`).

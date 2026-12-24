@@ -21,7 +21,7 @@
   import { toAssetSrc } from "$lib/ipc";
   import * as m from "$lib/paraglide/messages";
   import type { ConvertOptions } from "$lib/types/convert";
-  import type { OutputConfig } from "$lib/types/settings";
+  import { DEFAULT_APP_SETTINGS } from "$lib/types/settings";
   import type { WorkspaceSelectedFiles } from "$lib/types/workspace";
   import {
     convertFormatSupportsAlpha,
@@ -366,9 +366,9 @@
 
   {#snippet sidebar()}
     <OptionsSidebar
-      outputConfig={workspace.outputConfig}
-      onOutputConfigChange={(next: OutputConfig) =>
-        workspace.updateOutputConfig(next)}
+      outputConfig={DEFAULT_APP_SETTINGS.output}
+      onOutputConfigChange={() => {}}
+      showOutputSettings={false}
       disabled={isControlsDisabled}
     >
       <ConvertOptionsPanel

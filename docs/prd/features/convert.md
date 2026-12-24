@@ -13,12 +13,12 @@
 ---
 
 ## Summary
-Converts single images or entire directory trees cleanly between all supported raster formats, including multi-resolution `.ico` generation and safe alpha flattening.
+Converts single images or batch folders cleanly between all supported raster formats, including multi-resolution `.ico` generation and safe alpha flattening.
 
 ## Core Functionality
-- Converts any of the 8 supported input formats into PNG, JPEG, WebP, AVIF, BMP, TIFF, ICO, or GIF.
-- Exposes per-format options (lossy quality, transparency fill color for non-alpha targets, multi-size `.ico` selection).
-- Preserves sRGB color consistency and handles batch folder mirroring.
+- Converts any of the 8 supported input formats (`ConvertFormat`) into PNG, JPEG, WebP, AVIF, BMP, TIFF, ICO, or GIF.
+- Exposes conditional per-format options: lossy quality slider (JPEG/WebP/AVIF), lossless toggle (WebP), EXIF metadata strip toggle (JPEG/PNG), and multi-size `.ico` selection (`16`–`256 px`).
+- Preserves sRGB color consistency and flattens transparent pixels onto a default white (`#FFFFFF`) background when targeting non-alpha formats (JPEG/BMP), delegating output path, suffix, and conflict defaults to global Settings.
 
 ## Inputs & Outputs
 - **Inputs**: Any supported input format (single or batch/folder)
@@ -27,16 +27,21 @@ Converts single images or entire directory trees cleanly between all supported r
 ## User Flow
 1. User drops files or a folder into `/convert`.
 2. User selects target output format (`PNG`, `JPEG`, `WebP`, `AVIF`, `BMP`, `TIFF`, `ICO`, `GIF`).
-3. User adjusts format-specific controls (e.g., transparency fill color for JPEG/BMP, or icon dimensions for `.ico`).
-4. User toggles "Keep folder structure" (if folder batch) and clicks Convert.
+3. User adjusts conditional format-specific controls (quality, lossless mode, EXIF strip, or icon dimensions for `.ico`).
+4. User clicks Convert; output directory, filename suffix, and conflict handling use global Settings defaults.
 
 ## Functional Requirements
 
 | ID | Priority | Requirement | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
 | `FR-CNV-01` | P0 | **Broad Format Matrix**: Convert any supported input format to PNG, JPEG, WebP, AVIF, BMP, TIFF, ICO, or GIF. | All valid input-to-output pairs succeed without color-space inversion (sRGB preserved; CMYK TIFF/JPEG handled gracefully). |
-| `FR-CNV-02` | P0 | **Format-Specific Options**: Quality slider for JPEG/WebP/AVIF; transparency background fill color when converting alpha images (PNG/WebP) to non-alpha targets (JPEG/BMP); multi-resolution icon sizes (`16, 32, 48, 64, 128, 256px`) for `.ico`. | Generated `.ico` validates as a true multi-resolution Windows icon; transparent-to-JPEG conversion never produces random black artifacts. |
-| `FR-CNV-03` | P0 | **Batch Conversion & Folder Structure**: Convert multiple files or entire directory trees with optional "Keep folder structure". | Source directory structure is mirrored accurately under target output directory when toggled on. |
+| `FR-CNV-02` | P0 | **Format-Specific Options**: Quality slider for JPEG/WebP/AVIF; lossless toggle for WebP; EXIF metadata strip for JPEG/PNG; automatic default white (`#FFFFFF`) alpha flattening when converting alpha images (PNG/WebP) to non-alpha targets (JPEG/BMP); multi-resolution icon sizes (`16, 32, 48, 64, 128, 256px`) for `.ico`. | Generated `.ico` validates as a true multi-resolution Windows icon; transparent-to-JPEG/BMP conversion never produces random black artifacts. |
+| `FR-CNV-03` | P0 | **Batch & Folder Conversion**: Convert multiple files or dropped folders in a single batch job. | All supported images inside dropped files/folders convert cleanly using global output defaults (`preserve_folder_structure: false`). |
+
+## Out of Scope / Deferred (UI)
+- **Transparency Fill Color Picker & Non-Alpha Warning**: Removed from the `/convert` options sidebar UI to keep the panel focused on format conversion; transparent pixels targeting JPEG/BMP automatically flatten onto default white (`#FFFFFF`, `alpha_fill_color: { r: 255, g: 255, b: 255 }`) in the backend.
+- **Keep Folder Structure (Subfolder Mirroring Toggle)**: Removed from the `/convert` options sidebar UI; folder batches run with `preserve_folder_structure: false` by default (backend capability retained for future use).
+- **Per-Screen Output Settings Section**: Removed from the `/convert` options sidebar (`OptionsSidebar` rendered with `showOutputSettings={false}`), including **Output Folder**, **Filename Suffix** (`_processed`), and **Conflict Policy** (auto-numbering `(1)`). Output defaults are managed globally in `/settings`.
 
 ## Edge Cases & Error Handling
 - **Non-square image converted to `.ico`**: Scales proportionally and pads transparently onto square canvas before encoding each requested icon size.

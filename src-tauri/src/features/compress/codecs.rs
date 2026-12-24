@@ -32,7 +32,7 @@ fn quantize_for_lossy_png(image: &DynamicImage, quality: u8) -> DynamicImage {
     let palette = nq.color_map_rgba();
 
     let mut out = Vec::with_capacity(rgba.as_raw().len());
-    for px in rgba.as_raw().chunks_exact(4) {
+    for px in rgba.as_raw().as_chunks::<4>().0 {
         let idx = nq.index_of(px);
         let base = idx * 4;
         out.extend_from_slice(&palette[base..base + 4]);
