@@ -13,6 +13,7 @@ import {
   convertFormatSupportsQuality,
   convertFormatSupportsStripMetadata,
   createDefaultConvertOptions,
+  extensionsForConvertFormat,
   formatConvertFormatLabel,
   hexToRgb,
   isConvertFormat,
@@ -59,6 +60,11 @@ describe("convert utils", () => {
     expect(convertFormatSupportsStripMetadata("jpeg")).toBe(true);
     expect(convertFormatSupportsStripMetadata("png")).toBe(true);
     expect(convertFormatSupportsStripMetadata("webp")).toBe(false);
+
+    expect(extensionsForConvertFormat("jpeg")).toEqual(["jpg", "jpeg"]);
+    expect(extensionsForConvertFormat("tiff")).toEqual(["tif", "tiff"]);
+    expect(extensionsForConvertFormat("ico")).toEqual(["ico"]);
+    expect(extensionsForConvertFormat("png")).toEqual(["png"]);
   });
 
   it("creates default convert options matching Rust ConvertOptions::default()", () => {

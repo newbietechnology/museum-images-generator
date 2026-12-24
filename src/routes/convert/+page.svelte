@@ -2,11 +2,12 @@
   import {
     AlertCircle,
     ArrowRight,
+    CheckCircle2,
     FolderOpen,
     Image as ImageIcon,
-    RotateCcw,
     Trash2,
     TriangleAlert,
+    X,
   } from "@lucide/svelte";
   import ConvertOptionsPanel from "$lib/components/convert/ConvertOptionsPanel.svelte";
   import { Button } from "$lib/components/ui/button";
@@ -73,6 +74,38 @@
   const targetFormatBadgeLabel = $derived(
     formatConvertFormatLabel(workspace.options.format),
   );
+
+  const saveActionLabel = $derived.by(() => {
+    if (workspace.isSaving) {
+      return m.tools_convert_saving_label();
+    }
+    return workspace.isBatchMode
+      ? m.tools_convert_action_save_batch()
+      : m.tools_convert_action_save_single();
+  });
+
+  const saveFeedbackText = $derived.by(() => {
+    const result = workspace.saveResult;
+    if (!result) {
+      return null;
+    }
+    if (result.failures.length > 0) {
+      return m.tools_convert_save_partial_warning({
+        saved: result.saved_count,
+        destination: result.destination,
+        failed: result.failures.length,
+      });
+    }
+    if (result.saved_count > 1) {
+      return m.tools_convert_save_success_batch({
+        count: result.saved_count,
+        destination: result.destination,
+      });
+    }
+    return m.tools_convert_save_success_single({
+      destination: result.destination,
+    });
+  });
 </script>
 
 <svelte:head>
@@ -124,6 +157,41 @@
           </Button>
         </div>
       </div>
+    {:else if saveFeedbackText && workspace.saveResult}
+      <div
+        role="status"
+        aria-live="polite"
+        data-testid="convert-save-feedback"
+        class={workspace.saveResult.failures.length > 0
+          ? "flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-subtle px-3.5 py-2 text-xs font-medium text-warning-subtle-foreground"
+          : "flex items-center justify-between gap-3 rounded-lg border border-success/25 bg-success-subtle px-3.5 py-2 text-xs font-medium text-success-subtle-foreground"}
+      >
+        <div class="flex min-w-0 items-center gap-2">
+          {#if workspace.saveResult.failures.length > 0}
+            <TriangleAlert
+              class="size-4 shrink-0"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          {:else}
+            <CheckCircle2
+              class="size-4 shrink-0"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          {/if}
+          <span class="truncate">{saveFeedbackText}</span>
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={m.common_action_close()}
+          onclick={() => workspace.dismissSaveResult()}
+        >
+          <X class="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+        </Button>
+      </div>
     {:else if workspace.skippedUploadCount > 0}
       <div
         role="status"
@@ -155,6 +223,10 @@
       summary={workspace.resultSummary}
       checkerboard={activeResultHasAlphaBackdrop && !workspace.isBatchMode}
       isWarning={workspace.hasConversionWarning}
+      saveLabel={saveActionLabel}
+      isSaving={workspace.isSaving}
+      canSave={workspace.canSave}
+      onSave={() => void workspace.saveConvertedImages()}
       onProcessAnother={() => workspace.clearAll()}
     >
       {#if workspace.isBatchMode}
@@ -163,7 +235,6 @@
             items={workspace.items}
             selectedId={workspace.selectedItemId}
             onSelectItem={(id: string) => workspace.selectItem(id)}
-            onReveal={(path: string) => workspace.revealItem(path)}
           />
         </div>
       {:else if workspace.selectedItem}
@@ -380,19 +451,6 @@
       />
 
       {#snippet footer()}
-        {#if workspace.step === "result"}
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onclick={() => workspace.backToConfigure()}
-            class="w-full"
-          >
-            <RotateCcw class="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-            <span>{m.common_action_options()}</span>
-          </Button>
-        {/if}
-
         <Button
           type="button"
           variant="default"
