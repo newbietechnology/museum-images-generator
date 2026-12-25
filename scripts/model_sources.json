@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "allowed_licenses": ["MIT", "Apache-2.0", "BSD-3-Clause"],
+  "banned_patterns": ["rmbg-1.4", "rmbg-2.0", "rmbg_1.4", "rmbg_2.0", "briaai/rmbg"],
+  "sources": [
+    {
+      "id": "birefnet-lite",
+      "name": "BiRefNet-lite",
+      "feature": "remove_bg",
+      "format": "onnx",
+      "repo_id": "onnx-community/BiRefNet_lite-ONNX",
+      "file_path": "onnx/model_fp16.onnx",
+      "license": "MIT",
+      "default": true,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "realesr-general-x4v3",
+      "name": "Real-ESRGAN General x4v3",
+      "feature": "upscale",
+      "format": "onnx",
+      "repo_id": "CoderViking/realesr-general-x4v3-onnx",
+      "file_path": "realesr-general-x4v3.onnx",
+      "license": "BSD-3-Clause",
+      "default": true,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "yunet-face-detection",
+      "name": "YuNet Face Detection",
+      "feature": "yt_face_scoring",
+      "format": "onnx",
+      "repo_id": "opencv/face_detection_yunet",
+      "file_path": "face_detection_yunet_2023mar.onnx",
+      "license": "MIT",
+      "default": true,
+      "min_ram_mb": 2048
+    },
+    {
+      "id": "smolvlm-500m-instruct",
+      "name": "SmolVLM-500M-Instruct (Q8_0)",
+      "feature": "yt_context_vlm",
+      "format": "gguf",
+      "repo_id": "ggml-org/SmolVLM-500M-Instruct-GGUF",
+      "file_path": "SmolVLM-500M-Instruct-Q8_0.gguf",
+      "license": "Apache-2.0",
+      "default": true,
+      "min_ram_mb": 4096
+    }
+  ]
+}

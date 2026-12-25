@@ -46,11 +46,22 @@
 
 ---
 
-## 4. Model Manifest Schema (`manifest.json`)
+## 4. Model Manifest Schema (`src-tauri/resources/model_manifest.json`) & 3-Tier Sync Strategy
+
+Because this repository is public, `src-tauri/resources/model_manifest.json` serves as the single source of truth for the curated model catalog and is auto-updated via a weekly GitHub Action (`.github/workflows/update-model-manifest.yml`) that fetches metadata from curated Hugging Face repos, enforces the OSI-permissive license allowlist (excluding `RMBG-1.4` / `RMBG-2.0`), verifies SHA-256 digests, and opens a Pull Request (never auto-pushing to `main`).
+
+### 3-Tier Manifest Loading Strategy (`services/model_manager/manifest.rs`)
+
+1. **Embedded Fallback**: `src-tauri/resources/model_manifest.json` compiled into the Rust binary via `include_str!` so first-run and 100% offline launches always have a verified catalog.
+2. **Local Cache**: `$APPDATA/models/manifest_cache.json` — loaded automatically when present, schema-valid, license/SHA-256 compliant, and carrying a newer `manifest_version` than the embedded fallback.
+3. **Public Remote Sync**: Unauthenticated raw fetch from `https://raw.githubusercontent.com/newbietechnology/museum-images-generator/main/src-tauri/resources/model_manifest.json` (no auth token or backend server required). On success, validates schema, license allowlist, and SHA-256 format before atomically updating `$APPDATA/models/manifest_cache.json`.
+
+### Schema
 
 ```json
 {
   "manifest_version": 1,
+  "updated_at": "2026-12-25T00:00:00Z",
   "models": [
     {
       "id": "birefnet-lite",
@@ -68,5 +79,10 @@
   ]
 }
 ```
+
+- **`manifest_version`** *(integer, monotonic)*: Incremented whenever model entries change so clients only promote newer cached/remote manifests.
+- **`updated_at`** *(ISO-8601 UTC string)*: Timestamp of the last manifest update.
+- **`models[].sha256`** *(required 64-char lowercase hex)*: Mandatory digest verified against downloaded `.part` files before atomic promotion.
+- **`models[].license`** *(required OSI-permissive allowlist)*: Must be one of `MIT`, `Apache-2.0`, `BSD-3-Clause`; non-commercial models (`RMBG-1.4`, `RMBG-2.0`) are strictly rejected.
 
 [← Back to PRD Index](../README.md)

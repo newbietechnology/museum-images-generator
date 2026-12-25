@@ -56,6 +56,6 @@ Central 5-tab configuration hub (`General`, `Hardware`, `Runtime`, `Model`, `Abo
 
 ## Dependencies
 - **Frontend**: `routes/settings/+page.svelte` (5 tabs: `General`, `Hardware`, `Runtime`, `Model`, `About`), `SettingsHardwareTab`, `SettingsRuntimeTab`, `RuntimeCard`, `ModelStorageSelector`, `ModelCard`, `ThemeSwitcher`, `LanguageSwitcher` ([Components Inventory](../frontend/components-inventory.md), [i18n & Theming](../frontend/i18n-and-theming.md))
-- **Backend & AI**: `services/model_manager.rs`, `services/runtime_manager.rs`, `services/config_store.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), Model Manifest Schema ([Model Catalog & Licensing](../model/catalog-and-licensing.md))
+- **Backend & AI**: `services/model_manager/{mod.rs, manifest.rs, download.rs}` (shared platform layer using 3-tier manifest resolution: embedded `src-tauri/resources/model_manifest.json` fallback → `$APPDATA/models/manifest_cache.json` → public raw GitHub `main` sync), `services/runtime_manager.rs`, `services/config_store.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), Model Manifest Schema ([Model Catalog & Licensing](../model/catalog-and-licensing.md))
 
 [← Back to PRD Index](../README.md)

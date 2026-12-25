@@ -1,0 +1,58 @@
+{
+  "manifest_version": 1,
+  "updated_at": "2026-12-25T15:30:25.329Z",
+  "models": [
+    {
+      "id": "birefnet-lite",
+      "name": "BiRefNet-lite",
+      "feature": "remove_bg",
+      "version": "de15b22ba131",
+      "format": "onnx",
+      "url": "https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/main/onnx/model_fp16.onnx",
+      "sha256": "d39b897ceb16ae654c1731f3dba0cf9b368d9cae74b5a57459b455cc8bfec402",
+      "size_bytes": 114538221,
+      "license": "MIT",
+      "default": true,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "realesr-general-x4v3",
+      "name": "Real-ESRGAN General x4v3",
+      "feature": "upscale",
+      "version": "c6a971706797",
+      "format": "onnx",
+      "url": "https://huggingface.co/CoderViking/realesr-general-x4v3-onnx/resolve/main/realesr-general-x4v3.onnx",
+      "sha256": "1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112",
+      "size_bytes": 4866417,
+      "license": "BSD-3-Clause",
+      "default": true,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "yunet-face-detection",
+      "name": "YuNet Face Detection",
+      "feature": "yt_face_scoring",
+      "version": "3cc26e7f1014",
+      "format": "onnx",
+      "url": "https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "size_bytes": 232589,
+      "license": "MIT",
+      "default": true,
+      "min_ram_mb": 2048
+    },
+    {
+      "id": "smolvlm-500m-instruct",
+      "name": "SmolVLM-500M-Instruct (Q8_0)",
+      "feature": "yt_context_vlm",
+      "version": "72e986006ef5",
+      "format": "gguf",
+      "url": "https://huggingface.co/ggml-org/SmolVLM-500M-Instruct-GGUF/resolve/main/SmolVLM-500M-Instruct-Q8_0.gguf",
+      "sha256": "9d4612de6a42214499e301494a3ecc2be0abdd9de44e663bda63f1152fad1bf4",
+      "size_bytes": 436806912,
+      "license": "Apache-2.0",
+      "default": true,
+      "min_ram_mb": 4096
+    }
+  ]
+}
