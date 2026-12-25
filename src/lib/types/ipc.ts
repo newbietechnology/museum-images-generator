@@ -5,6 +5,7 @@
 
 export const JOB_PROGRESS_EVENT = "job://progress" as const;
 export const MODEL_DOWNLOAD_PROGRESS_EVENT = "model://download-progress" as const;
+export const MODEL_MANIFEST_UPDATED_EVENT = "model://manifest-updated" as const;
 export const RUNTIME_DOWNLOAD_PROGRESS_EVENT = "runtime://download-progress" as const;
 
 export type KnownAppErrorCode =
@@ -134,6 +135,43 @@ export interface SaveImagesResult {
   failures: SaveImageFailure[];
 }
 
+export type ModelFeature =
+  | "remove_bg"
+  | "upscale"
+  | "erase_object"
+  | "yt_face_scoring"
+  | "yt_context_vlm"
+  | "yt_transcript";
+
+export type ModelFormat = "onnx" | "gguf" | "ggml";
+
+export type ModelInstallStatus =
+  | "not_installed"
+  | "downloading"
+  | "verifying"
+  | "installed"
+  | "update_available";
+
+export type ModelManifestSource = "embedded" | "cache" | "remote";
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  feature: ModelFeature;
+  version: string;
+  format: ModelFormat;
+  url: string;
+  sha256: string;
+  size_bytes: number;
+  license: string;
+  default: boolean;
+  is_active_default: boolean;
+  min_ram_mb: number;
+  status: ModelInstallStatus;
+  installed_path: string | null;
+  bytes_on_disk: number;
+}
+
 export type ModelDownloadStatus =
   | "downloading"
   | "verifying"
@@ -148,6 +186,13 @@ export interface ModelDownloadProgressEvent {
   total_bytes: number;
   speed_bps: number;
   error_code?: string | null;
+}
+
+export interface ModelManifestUpdatedEvent {
+  manifest_version: number;
+  updated_at: string;
+  source: ModelManifestSource;
+  model_count: number;
 }
 
 export type RuntimeDownloadStatus =

@@ -26,6 +26,7 @@ export interface AppSettings {
   font_size: FontSize;
   execution_provider: ExecutionProvider;
   model_storage_dir: string | null;
+  default_models: Record<string, string>;
   output: OutputConfig;
   max_concurrent_jobs: number;
 }
@@ -42,6 +43,7 @@ export interface PartialAppSettings {
   font_size?: FontSize;
   execution_provider?: ExecutionProvider;
   model_storage_dir?: string | null;
+  default_models?: Record<string, string>;
   output?: PartialOutputConfig;
   max_concurrent_jobs?: number;
 }
@@ -52,6 +54,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   font_size: "md",
   execution_provider: "auto",
   model_storage_dir: null,
+  default_models: {},
   output: {
     default_output_dir: null,
     filename_suffix: "_processed",
