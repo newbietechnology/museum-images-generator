@@ -1,6 +1,7 @@
 use crate::model::catalog::ModelInfo;
 use crate::model::error::AppError;
 use crate::services::model_manager::ModelManager;
+use crate::services::ort_runtime::OrtRuntime;
 use tauri::State;
 
 /// Lists curated local AI models merged with installation status and active defaults.
@@ -37,7 +38,12 @@ pub fn cancel_model_download(
 
 /// Deletes an installed model from `model_storage_dir` unless locked by an active job or download.
 #[tauri::command]
-pub fn delete_model(manager: State<'_, ModelManager>, model_id: String) -> Result<(), AppError> {
+pub fn delete_model(
+    manager: State<'_, ModelManager>,
+    ort_runtime: State<'_, OrtRuntime>,
+    model_id: String,
+) -> Result<(), AppError> {
+    ort_runtime.unload_model(&model_id);
     manager
         .delete_model(&model_id)
         .map_err(|err| err.logged("commands::models::delete_model"))

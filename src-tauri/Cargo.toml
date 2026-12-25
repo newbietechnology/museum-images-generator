@@ -37,6 +37,10 @@ oxipng = { version = "10", default-features = false, features = ["parallel", "zo
 color_quant = "1.1.0"
 webp = { version = "0.3.1", default-features = false }
 ravif = { version = "0.13", default-features = false, features = ["threading"] }
+ort = "=2.0.0-rc.15"
+
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.15", features = ["directml"] }
 
 
 # Optimize heavy pure-Rust AVIF/image codec crates in dev & test builds (no NASM required)
