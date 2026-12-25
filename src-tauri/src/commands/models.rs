@@ -54,3 +54,20 @@ pub fn set_default_model(
         .set_default_model(&feature, &model_id)
         .map_err(|err| err.logged("commands::models::set_default_model"))
 }
+
+/// Validates and imports a local `.onnx` or `.gguf` model file into canonical `model_storage_dir`
+/// on a blocking worker thread so large weight files never block the async runtime.
+#[tauri::command]
+pub async fn import_model(
+    manager: State<'_, ModelManager>,
+    feature: String,
+    source_path: String,
+) -> Result<ModelInfo, AppError> {
+    let model_manager = manager.inner().clone();
+
+    tokio::task::spawn_blocking(move || model_manager.import_model(&feature, &source_path))
+        .await
+        .map_err(|err| AppError::ErrOutputNotWritable(format!("Model import task failed: {err}")))
+        .and_then(|res| res)
+        .map_err(|err| err.logged("commands::models::import_model"))
+}

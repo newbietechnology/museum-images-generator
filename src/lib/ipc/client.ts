@@ -17,6 +17,7 @@ import type {
   AppErrorCode,
   AppErrorDetails,
   FrontendLogEntry,
+  HardwareInfo,
   ImageInfo,
   IpcError,
   JobHandle,
@@ -355,6 +356,13 @@ export async function updateSettings(
 }
 
 /**
+ * Probes host hardware capabilities offline (OS, arch, cores, RAM, GPU, DirectML readiness).
+ */
+export async function getHardwareInfo(): Promise<HardwareInfo> {
+  return safeInvoke<HardwareInfo>("get_hardware_info");
+}
+
+/**
  * Clears cached temporary files under `$APPCACHE` and returns the total bytes freed.
  */
 export async function clearCache(): Promise<number> {
@@ -397,6 +405,16 @@ export async function setDefaultModel(
   modelId: string,
 ): Promise<void> {
   return safeInvoke<void>("set_default_model", { feature, modelId });
+}
+
+/**
+ * Validates and imports a local `.onnx` or `.gguf` model file into canonical `model_storage_dir`.
+ */
+export async function importModel(
+  feature: ModelFeature,
+  sourcePath: string,
+): Promise<ModelInfo> {
+  return safeInvoke<ModelInfo>("import_model", { feature, sourcePath });
 }
 
 /**

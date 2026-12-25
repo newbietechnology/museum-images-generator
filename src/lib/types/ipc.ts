@@ -1,3 +1,5 @@
+import type { ExecutionProvider } from "./settings";
+
 /**
  * Centralized TypeScript IPC, error, image, job, download, and support DTOs
  * mirroring `src-tauri/src/model/*.rs`.
@@ -133,6 +135,16 @@ export interface SaveImagesResult {
   saved_paths: string[];
   destination: string;
   failures: SaveImageFailure[];
+}
+
+export interface HardwareInfo {
+  os: string;
+  arch: string;
+  logicalCores: number;
+  totalMemoryMb: number | null;
+  gpuName: string | null;
+  directmlAvailable: boolean;
+  recommendedProvider: ExecutionProvider;
 }
 
 export type ModelFeature =

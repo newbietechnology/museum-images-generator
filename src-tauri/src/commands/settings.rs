@@ -1,7 +1,10 @@
 use crate::model::error::AppError;
+use crate::model::provider::HardwareInfo;
 use crate::model::settings::{AppSettings, PartialAppSettings};
 use crate::services::config_store::ConfigStore;
 use crate::services::file_ops::AppCacheDir;
+use crate::services::hardware::detect_hardware_info;
+use crate::services::model_manager::ModelManager;
 use tauri::State;
 
 /// Returns the current application settings from `$APPCONFIG/settings.json`.
@@ -12,15 +15,28 @@ pub fn get_settings(store: State<'_, ConfigStore>) -> Result<AppSettings, AppErr
         .map_err(|err| err.logged("commands::settings::get_settings"))
 }
 
-/// Applies a partial settings patch, validates it, and persists it atomically.
+/// Applies a partial settings patch, validates it, migrates managed AI models if
+/// `model_storage_dir` changed, and persists `$APPCONFIG/settings.json` atomically.
 #[tauri::command]
-pub fn update_settings(
-    store: State<'_, ConfigStore>,
+pub async fn update_settings(
+    manager: State<'_, ModelManager>,
     patch: PartialAppSettings,
 ) -> Result<AppSettings, AppError> {
-    store
-        .update(patch)
+    let model_manager = manager.inner().clone();
+
+    tokio::task::spawn_blocking(move || model_manager.update_settings_with_migration(patch))
+        .await
+        .map_err(|err| {
+            AppError::ErrOutputNotWritable(format!("Settings update task failed: {err}"))
+        })
+        .and_then(|res| res)
         .map_err(|err| err.logged("commands::settings::update_settings"))
+}
+
+/// Probes host hardware capabilities offline (OS, arch, cores, RAM, GPU, DirectML readiness).
+#[tauri::command]
+pub fn get_hardware_info() -> Result<HardwareInfo, AppError> {
+    Ok(detect_hardware_info())
 }
 
 /// Clears all temporary/cached files under `$APPCACHE` on a blocking worker thread

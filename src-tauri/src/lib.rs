@@ -64,8 +64,10 @@ pub fn run() {
             commands::models::cancel_model_download,
             commands::models::delete_model,
             commands::models::set_default_model,
+            commands::models::import_model,
             commands::settings::get_settings,
             commands::settings::update_settings,
+            commands::settings::get_hardware_info,
             commands::settings::clear_cache,
             commands::support::log_frontend_error,
             commands::support::submit_support_ticket
