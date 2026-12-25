@@ -5,11 +5,12 @@ pub mod migration;
 
 use crate::model::catalog::{
     ModelDownloadStatus, ModelFeature, ModelInfo, ModelInstallStatus, ModelManifest,
-    ModelManifestEntry, ModelManifestSource,
+    ModelManifestEntry, ModelManifestSource, ModelManifestUpdatedEvent,
 };
 use crate::model::error::AppError;
 use crate::model::settings::{AppSettings, PartialAppSettings};
 use crate::services::config_store::ConfigStore;
+use crate::services::logger::{LogLevel, log_backend};
 use crate::services::model_manager::download::{
     DiskSpaceChecker, ModelDownloadEmitter, SystemDiskSpaceChecker, download_and_verify_model,
 };
@@ -17,7 +18,8 @@ use crate::services::model_manager::import::{
     import_local_model_file, load_imported_models, remove_imported_model,
 };
 use crate::services::model_manager::manifest::{
-    ResolvedManifest, load_effective_manifest, validate_manifest,
+    PUBLIC_MANIFEST_URL, RemoteManifestSyncResult, ResolvedManifest, load_effective_manifest,
+    sync_remote_manifest as sync_remote_manifest_file, validate_manifest,
 };
 use crate::services::model_manager::migration::{directories_differ, stage_storage_migration};
 use std::collections::HashMap;
@@ -92,6 +94,7 @@ struct ModelManagerInner {
     active_downloads: Arc<Mutex<HashMap<String, ActiveDownload>>>,
     active_leases: Arc<Mutex<HashMap<String, usize>>>,
     storage_mutation_lock: Arc<Mutex<()>>,
+    manifest_sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Shared platform service managing the curated AI model catalog, local `.onnx`/`.gguf` imports,
@@ -144,6 +147,7 @@ impl ModelManager {
                 active_downloads: Arc::new(Mutex::new(HashMap::new())),
                 active_leases: Arc::new(Mutex::new(HashMap::new())),
                 storage_mutation_lock: Arc::new(Mutex::new(())),
+                manifest_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
             }),
         }
     }
@@ -179,6 +183,60 @@ impl ModelManager {
             });
         }
         load_effective_manifest(&self.inner.default_models_dir)
+    }
+
+    /// Synchronizes the model catalog against the public raw GitHub `main` manifest without
+    /// authentication, atomically updating `$APPDATA/models/manifest_cache.json` and emitting
+    /// `model://manifest-updated` whenever a strictly newer valid version is promoted.
+    pub async fn sync_remote_manifest(&self) -> Result<RemoteManifestSyncResult, AppError> {
+        self.sync_remote_manifest_from(PUBLIC_MANIFEST_URL).await
+    }
+
+    /// Synchronizes the model catalog from `url` (`https://` or loopback `http://` in tests),
+    /// atomically promoting `$APPDATA/models/manifest_cache.json` and emitting
+    /// `model://manifest-updated` when a strictly newer valid manifest is retrieved.
+    pub async fn sync_remote_manifest_from(
+        &self,
+        url: &str,
+    ) -> Result<RemoteManifestSyncResult, AppError> {
+        let _sync_guard = self.inner.manifest_sync_lock.lock().await;
+
+        if let Some(ref custom) = self.inner.manifest_override {
+            validate_manifest(custom)?;
+            return Ok(RemoteManifestSyncResult {
+                resolved: ResolvedManifest {
+                    manifest: custom.clone(),
+                    source: ModelManifestSource::Embedded,
+                },
+                updated: false,
+            });
+        }
+
+        let result =
+            sync_remote_manifest_file(&self.inner.http_client, &self.inner.default_models_dir, url)
+                .await?;
+
+        if result.updated {
+            let event = ModelManifestUpdatedEvent {
+                manifest_version: result.resolved.manifest.manifest_version,
+                updated_at: result.resolved.manifest.updated_at.clone(),
+                source: result.resolved.source,
+                model_count: result.resolved.manifest.models.len(),
+            };
+            self.inner.emitter.emit_manifest_updated(event);
+            log_backend(
+                LogLevel::Info,
+                "services::model_manager::manifest",
+                None,
+                &format!(
+                    "Updated model manifest cache to v{} ({} models)",
+                    result.resolved.manifest.manifest_version,
+                    result.resolved.manifest.models.len()
+                ),
+            );
+        }
+
+        Ok(result)
     }
 
     /// Acquires an active-use lease for `model_id`, blocking `delete_model`, storage migration,

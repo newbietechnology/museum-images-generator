@@ -8,7 +8,7 @@ use crate::services::config_store::{ConfigStore, SETTINGS_FILENAME};
 use crate::services::file_ops::AppCacheDir;
 use crate::services::image_ops::{PREVIEW_CACHE_SUBDIR, PreviewCache};
 use crate::services::job_queue::JobQueue;
-use crate::services::logger::init_logger;
+use crate::services::logger::{LogLevel, init_logger, log_backend};
 use crate::services::model_manager::download::TauriModelDownloadEmitter;
 use crate::services::model_manager::{DEFAULT_MODELS_SUBDIR, ModelManager};
 use std::sync::Arc;
@@ -41,7 +41,22 @@ pub fn run() {
 
             let default_models_dir = app.path().app_data_dir()?.join(DEFAULT_MODELS_SUBDIR);
             let model_emitter = Arc::new(TauriModelDownloadEmitter::new(app.handle().clone()));
-            app.manage(ModelManager::new(store, default_models_dir, model_emitter));
+            let model_manager = ModelManager::new(store, default_models_dir, model_emitter);
+            app.manage(model_manager.clone());
+
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = model_manager.sync_remote_manifest().await {
+                    log_backend(
+                        LogLevel::Warn,
+                        "services::model_manager::manifest",
+                        None,
+                        &format!(
+                            "Skipping background model manifest sync ({}): {err}",
+                            err.code()
+                        ),
+                    );
+                }
+            });
 
             let cache_dir = app.path().app_cache_dir()?;
             let preview_cache_dir = cache_dir.join(PREVIEW_CACHE_SUBDIR);
