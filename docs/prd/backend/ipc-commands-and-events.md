@@ -53,6 +53,16 @@
   }
   ```
 
+- **`model://manifest-updated`**:
+  ```json
+  {
+    "manifest_version": 2,
+    "updated_at": "2026-12-25T00:00:00Z",
+    "source": "embedded | cache | remote",
+    "model_count": 10
+  }
+  ```
+
 - **`runtime://download-progress`**:
   ```json
   {

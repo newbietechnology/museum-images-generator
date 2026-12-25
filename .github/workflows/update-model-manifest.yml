@@ -1,0 +1,85 @@
+name: Update Model Manifest
+
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run sync script in --dry-run mode without opening a PR'
+        required: false
+        default: false
+        type: boolean
+      stream_sha256:
+        description: 'Stream model artifacts to independently recompute SHA-256'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  sync-model-manifest:
+    name: Sync Curated HF Model Manifest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (Locked to v24.x)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+
+      - name: Run Model Manifest Sync Script
+        env:
+          DRY_RUN: ${{ inputs.dry_run || false }}
+          STREAM_SHA256: ${{ inputs.stream_sha256 || false }}
+        run: |
+          ARGS=""
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS="$ARGS --dry-run"
+          fi
+          if [ "$STREAM_SHA256" = "true" ]; then
+            ARGS="$ARGS --stream-sha256"
+          fi
+          node scripts/sync_model_manifest.mjs $ARGS
+
+      - name: Check for Manifest Changes
+        id: diff
+        run: |
+          if git diff --quiet -- src-tauri/resources/model_manifest.json; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or Update Pull Request
+        if: steps.diff.outputs.changed == 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH="chore/auto-update-model-manifest"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add src-tauri/resources/model_manifest.json
+          git commit -m "chore(models): auto-sync model_manifest.json from Hugging Face"
+          git push --force-with-lease origin "$BRANCH"
+
+          EXISTING_PR=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$EXISTING_PR" ]; then
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore(models): auto-sync model_manifest.json" \
+              --body "Automated weekly sync of \`src-tauri/resources/model_manifest.json\` from curated Hugging Face sources (\`scripts/model_sources.json\`).\n\n- Enforces OSI-permissive license allowlist (\`MIT\`, \`Apache-2.0\`, \`BSD-3-Clause\`)\n- Excludes non-commercial models (\`RMBG-1.4\`, \`RMBG-2.0\`)\n- Verifies SHA-256 digests and bumps \`manifest_version\` / \`updated_at\`"
+          else
+            echo "Updated existing PR #$EXISTING_PR on branch $BRANCH"
+          fi
