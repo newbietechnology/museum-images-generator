@@ -1,6 +1,6 @@
 use crate::model::catalog::{
-    MODEL_DOWNLOAD_PROGRESS_EVENT, ModelDownloadProgressEvent, ModelDownloadStatus,
-    ModelManifestEntry,
+    MODEL_DOWNLOAD_PROGRESS_EVENT, MODEL_MANIFEST_UPDATED_EVENT, ModelDownloadProgressEvent,
+    ModelDownloadStatus, ModelManifestEntry, ModelManifestUpdatedEvent,
 };
 use crate::model::error::AppError;
 use reqwest::StatusCode;
@@ -24,12 +24,16 @@ const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 const PROGRESS_EMIT_BYTES: u64 = 256 * 1024;
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 
-/// Sink for `model://download-progress` events, decoupled from `AppHandle` for offline tests.
+/// Sink for `model://download-progress` and `model://manifest-updated` events,
+/// decoupled from `AppHandle` for offline tests.
 pub trait ModelDownloadEmitter: Send + Sync + 'static {
     fn emit_progress(&self, event: ModelDownloadProgressEvent);
+
+    fn emit_manifest_updated(&self, _event: ModelManifestUpdatedEvent) {}
 }
 
-/// Production emitter backed by Tauri's `model://download-progress` event bus.
+/// Production emitter backed by Tauri's `model://download-progress` and `model://manifest-updated`
+/// event channels.
 pub struct TauriModelDownloadEmitter {
     app: AppHandle,
 }
@@ -43,6 +47,10 @@ impl TauriModelDownloadEmitter {
 impl ModelDownloadEmitter for TauriModelDownloadEmitter {
     fn emit_progress(&self, event: ModelDownloadProgressEvent) {
         let _ = self.app.emit(MODEL_DOWNLOAD_PROGRESS_EVENT, event);
+    }
+
+    fn emit_manifest_updated(&self, event: ModelManifestUpdatedEvent) {
+        let _ = self.app.emit(MODEL_MANIFEST_UPDATED_EVENT, event);
     }
 }
 

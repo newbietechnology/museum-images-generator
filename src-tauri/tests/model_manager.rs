@@ -1,6 +1,6 @@
 use museum_image_generator_lib::model::catalog::{
     ModelDownloadProgressEvent, ModelDownloadStatus, ModelFeature, ModelFormat, ModelInstallStatus,
-    ModelManifest, ModelManifestEntry, ModelManifestSource,
+    ModelManifest, ModelManifestEntry, ModelManifestSource, ModelManifestUpdatedEvent,
 };
 use museum_image_generator_lib::model::error::AppError;
 use museum_image_generator_lib::model::settings::{PartialAppSettings, ThemeMode};
@@ -14,8 +14,9 @@ use museum_image_generator_lib::services::model_manager::import::{
     IMPORTED_MODELS_FILENAME, LOCAL_IMPORT_LICENSE,
 };
 use museum_image_generator_lib::services::model_manager::manifest::{
-    ALLOWED_LICENSES, MANIFEST_CACHE_FILENAME, load_effective_manifest, load_embedded_manifest,
-    parse_and_validate_manifest, write_manifest_cache,
+    ALLOWED_LICENSES, MANIFEST_CACHE_FILENAME, MAX_REMOTE_MANIFEST_BYTES, PUBLIC_MANIFEST_URL,
+    load_effective_manifest, load_embedded_manifest, parse_and_validate_manifest,
+    write_manifest_cache,
 };
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -62,17 +63,32 @@ impl DiskSpaceChecker for MockDiskChecker {
 #[derive(Default)]
 struct RecordingEmitter {
     events: Mutex<Vec<ModelDownloadProgressEvent>>,
+    manifest_events: Mutex<Vec<ModelManifestUpdatedEvent>>,
 }
 
 impl RecordingEmitter {
     fn snapshot(&self) -> Vec<ModelDownloadProgressEvent> {
         self.events.lock().expect("lock emitter").clone()
     }
+
+    fn manifest_snapshot(&self) -> Vec<ModelManifestUpdatedEvent> {
+        self.manifest_events
+            .lock()
+            .expect("lock manifest emitter")
+            .clone()
+    }
 }
 
 impl ModelDownloadEmitter for RecordingEmitter {
     fn emit_progress(&self, event: ModelDownloadProgressEvent) {
         self.events.lock().expect("lock emitter").push(event);
+    }
+
+    fn emit_manifest_updated(&self, event: ModelManifestUpdatedEvent) {
+        self.manifest_events
+            .lock()
+            .expect("lock manifest emitter")
+            .push(event);
     }
 }
 
@@ -1214,4 +1230,414 @@ fn migrate_storage_dir_guards_overlap_low_disk_active_lease_and_reindexes_destin
     );
     assert!(target_dir.join("birefnet-lite.onnx").is_file());
     assert!(!default_dir.join("birefnet-lite.onnx").exists());
+}
+
+type RecordedHeaders = Vec<Vec<(String, String)>>;
+
+struct MockManifestServer {
+    base_url: String,
+    received_headers: Arc<Mutex<RecordedHeaders>>,
+    shutdown: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl MockManifestServer {
+    fn start(status_line: &'static str, body: Vec<u8>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind manifest mock listener");
+        listener
+            .set_nonblocking(true)
+            .expect("set nonblocking manifest listener");
+        let addr = listener.local_addr().expect("manifest listener addr");
+
+        let received_headers = Arc::new(Mutex::new(Vec::new()));
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let headers_clone = Arc::clone(&received_headers);
+        let shutdown_clone = Arc::clone(&shutdown);
+
+        let handle = thread::spawn(move || {
+            while !shutdown_clone.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+                        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                        let mut line = String::new();
+                        let mut first = true;
+                        let mut req_headers = Vec::new();
+
+                        while let Ok(read) = reader.read_line(&mut line) {
+                            if read == 0 || line == "\r\n" || line == "\n" {
+                                break;
+                            }
+                            if !first && let Some((k, v)) = line.trim().split_once(':') {
+                                req_headers
+                                    .push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+                            }
+                            first = false;
+                            line.clear();
+                        }
+
+                        headers_clone
+                            .lock()
+                            .expect("lock manifest headers")
+                            .push(req_headers);
+
+                        let response_head = format!(
+                            "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        if stream.write_all(response_head.as_bytes()).is_ok() {
+                            let _ = stream.write_all(&body);
+                            let _ = stream.flush();
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            base_url: format!("http://127.0.0.1:{}", addr.port()),
+            received_headers,
+            shutdown,
+            handle: Some(handle),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("{}/src-tauri/resources/model_manifest.json", self.base_url)
+    }
+
+    fn recorded_headers(&self) -> RecordedHeaders {
+        self.received_headers
+            .lock()
+            .expect("lock manifest headers")
+            .clone()
+    }
+}
+
+impl Drop for MockManifestServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn build_manifest_with_version(version: u32, extra_model_id: Option<&str>) -> ModelManifest {
+    let mut manifest = load_embedded_manifest().expect("load embedded manifest");
+    manifest.manifest_version = version;
+    manifest.updated_at = "2026-12-26T00:00:00Z".to_string();
+    if let Some(id) = extra_model_id {
+        manifest.models.push(ModelManifestEntry {
+            id: id.to_string(),
+            name: format!("Remote Synced Model {id}"),
+            feature: ModelFeature::EraseObject,
+            version: "2.0.0".to_string(),
+            format: ModelFormat::Onnx,
+            url: format!("https://huggingface.co/example/{id}.onnx"),
+            sha256: "b".repeat(64),
+            size_bytes: 31_457_280,
+            license: "MIT".to_string(),
+            default: true,
+            min_ram_mb: 4096,
+        });
+    }
+    manifest
+}
+
+#[tokio::test]
+async fn remote_manifest_sync_promotes_newer_version_atomically_and_emits_event() {
+    let tmp = TempDirGuard::new("remote-sync-promote");
+    let settings_path = tmp.path().join("config/settings.json");
+    let default_dir = tmp.path().join("models");
+    let embedded = load_embedded_manifest().expect("embedded manifest");
+
+    let remote_manifest =
+        build_manifest_with_version(embedded.manifest_version + 1, Some("migan-inpaint"));
+    let expected_count = remote_manifest.models.len();
+    let payload = serde_json::to_vec(&remote_manifest).expect("serialize remote manifest");
+    let server = MockManifestServer::start("HTTP/1.1 200 OK", payload);
+
+    let store = ConfigStore::load_or_default(settings_path).expect("init store");
+    let emitter = Arc::new(RecordingEmitter::default());
+    let manager = ModelManager::with_dependencies(
+        store,
+        default_dir.clone(),
+        None,
+        Arc::new(MockDiskChecker {
+            available: 500 * 1024 * 1024,
+        }),
+        emitter.clone(),
+    );
+
+    let result = manager
+        .sync_remote_manifest_from(&server.url())
+        .await
+        .expect("remote sync should succeed");
+
+    assert!(result.updated);
+    assert_eq!(result.resolved.source, ModelManifestSource::Remote);
+    assert_eq!(
+        result.resolved.manifest.manifest_version,
+        embedded.manifest_version + 1
+    );
+    assert_eq!(result.resolved.manifest.models.len(), expected_count);
+
+    // Public sync must never send any Authorization header.
+    let requests = server.recorded_headers();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        !requests[0]
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("authorization")),
+        "remote manifest sync must remain unauthenticated"
+    );
+
+    // Cache file written atomically with zero leftover temp files.
+    let cache_path = default_dir.join(MANIFEST_CACHE_FILENAME);
+    assert!(cache_path.is_file());
+    let leftover_tmp = fs::read_dir(&default_dir)
+        .expect("read models dir")
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"));
+    assert!(!leftover_tmp, "no leftover .tmp files after atomic write");
+
+    // Emitted `model://manifest-updated` event matches the promoted manifest.
+    let manifest_events = emitter.manifest_snapshot();
+    assert_eq!(manifest_events.len(), 1);
+    assert_eq!(
+        manifest_events[0],
+        ModelManifestUpdatedEvent {
+            manifest_version: embedded.manifest_version + 1,
+            updated_at: "2026-12-26T00:00:00Z".to_string(),
+            source: ModelManifestSource::Remote,
+            model_count: expected_count,
+        }
+    );
+
+    // Subsequent offline loads & list_models() immediately see the promoted cache.
+    let reloaded = manager.load_manifest().expect("reload manifest");
+    assert_eq!(reloaded.source, ModelManifestSource::Cache);
+    assert_eq!(
+        reloaded.manifest.manifest_version,
+        embedded.manifest_version + 1
+    );
+
+    let listed = manager.list_models().expect("list models");
+    assert!(
+        listed.iter().any(|model| model.id == "migan-inpaint"),
+        "newly synced model should appear in list_models"
+    );
+}
+
+#[tokio::test]
+async fn remote_manifest_sync_skips_equal_or_older_version_without_overwriting_cache() {
+    let tmp = TempDirGuard::new("remote-sync-no-downgrade");
+    let settings_path = tmp.path().join("config/settings.json");
+    let default_dir = tmp.path().join("models");
+    let embedded = load_embedded_manifest().expect("embedded manifest");
+
+    let cached_v3 =
+        build_manifest_with_version(embedded.manifest_version + 2, Some("cached-latest-model"));
+    write_manifest_cache(&default_dir, &cached_v3).expect("seed v3 cache");
+
+    let store = ConfigStore::load_or_default(settings_path).expect("init store");
+    let emitter = Arc::new(RecordingEmitter::default());
+    let manager = ModelManager::with_dependencies(
+        store,
+        default_dir.clone(),
+        None,
+        Arc::new(MockDiskChecker {
+            available: 500 * 1024 * 1024,
+        }),
+        emitter.clone(),
+    );
+
+    // Equal version does not overwrite cache or emit an update event.
+    let equal_manifest =
+        build_manifest_with_version(embedded.manifest_version + 2, Some("different-equal"));
+    let equal_server = MockManifestServer::start(
+        "HTTP/1.1 200 OK",
+        serde_json::to_vec(&equal_manifest).expect("serialize equal"),
+    );
+    let equal_res = manager
+        .sync_remote_manifest_from(&equal_server.url())
+        .await
+        .expect("equal sync succeeds as no-op");
+    assert!(!equal_res.updated);
+    assert_eq!(equal_res.resolved.source, ModelManifestSource::Cache);
+    assert_eq!(
+        equal_res.resolved.manifest.manifest_version,
+        embedded.manifest_version + 2
+    );
+
+    // Older version (downgrade attempt) is ignored and preserves existing cache.
+    let older_manifest =
+        build_manifest_with_version(embedded.manifest_version + 1, Some("stale-downgrade"));
+    let older_server = MockManifestServer::start(
+        "HTTP/1.1 200 OK",
+        serde_json::to_vec(&older_manifest).expect("serialize older"),
+    );
+    let older_res = manager
+        .sync_remote_manifest_from(&older_server.url())
+        .await
+        .expect("older sync succeeds as no-op");
+    assert!(!older_res.updated);
+    assert_eq!(older_res.resolved.source, ModelManifestSource::Cache);
+    assert!(
+        older_res
+            .resolved
+            .manifest
+            .models
+            .iter()
+            .any(|m| m.id == "cached-latest-model")
+    );
+    assert!(emitter.manifest_snapshot().is_empty());
+}
+
+#[tokio::test]
+async fn remote_manifest_sync_rejects_invalid_catalog_preserving_cache() {
+    let tmp = TempDirGuard::new("remote-sync-validation");
+    let settings_path = tmp.path().join("config/settings.json");
+    let default_dir = tmp.path().join("models");
+    let embedded = load_embedded_manifest().expect("embedded manifest");
+
+    let seeded =
+        build_manifest_with_version(embedded.manifest_version + 1, Some("trusted-cached-model"));
+    write_manifest_cache(&default_dir, &seeded).expect("seed valid cache");
+
+    let store = ConfigStore::load_or_default(settings_path).expect("init store");
+    let emitter = Arc::new(RecordingEmitter::default());
+    let manager = ModelManager::with_dependencies(
+        store,
+        default_dir.clone(),
+        None,
+        Arc::new(MockDiskChecker {
+            available: 500 * 1024 * 1024,
+        }),
+        emitter.clone(),
+    );
+
+    let mut bad_license = build_manifest_with_version(embedded.manifest_version + 5, None);
+    bad_license.models[0].license = "GPL-3.0".to_string();
+
+    let mut banned_rmbg = build_manifest_with_version(embedded.manifest_version + 5, None);
+    banned_rmbg.models[0].id = "rmbg-2-0".to_string();
+    banned_rmbg.models[0].name = "RMBG-2.0".to_string();
+
+    let mut bad_sha = build_manifest_with_version(embedded.manifest_version + 5, None);
+    bad_sha.models[0].sha256 = "A".repeat(64);
+
+    let mut bad_model_url = build_manifest_with_version(embedded.manifest_version + 5, None);
+    bad_model_url.models[0].url = "http://example.com/untrusted.onnx".to_string();
+
+    let invalid_payloads = vec![
+        b"{not-valid-json".to_vec(),
+        serde_json::to_vec(&bad_license).expect("serialize bad license"),
+        serde_json::to_vec(&banned_rmbg).expect("serialize banned rmbg"),
+        serde_json::to_vec(&bad_sha).expect("serialize bad sha"),
+        serde_json::to_vec(&bad_model_url).expect("serialize bad url"),
+    ];
+
+    for payload in invalid_payloads {
+        let server = MockManifestServer::start("HTTP/1.1 200 OK", payload);
+        let err = manager
+            .sync_remote_manifest_from(&server.url())
+            .await
+            .expect_err("invalid remote manifest must be rejected");
+        assert!(
+            matches!(err, AppError::ErrValidation(_)),
+            "expected ErrValidation, got {err:?}"
+        );
+    }
+
+    // Prior valid cache remained untouched and zero update events were emitted.
+    let effective = load_effective_manifest(&default_dir).expect("reload intact cache");
+    assert_eq!(effective.source, ModelManifestSource::Cache);
+    assert_eq!(
+        effective.manifest.manifest_version,
+        embedded.manifest_version + 1
+    );
+    assert!(
+        effective
+            .manifest
+            .models
+            .iter()
+            .any(|m| m.id == "trusted-cached-model")
+    );
+    assert!(emitter.manifest_snapshot().is_empty());
+}
+
+#[tokio::test]
+async fn remote_manifest_sync_enforces_url_scheme_size_cap_and_maps_network_errors() {
+    assert_eq!(
+        PUBLIC_MANIFEST_URL,
+        "https://raw.githubusercontent.com/newbietechnology/museum-images-generator/main/src-tauri/resources/model_manifest.json"
+    );
+
+    let tmp = TempDirGuard::new("remote-sync-network");
+    let settings_path = tmp.path().join("config/settings.json");
+    let default_dir = tmp.path().join("models");
+
+    let store = ConfigStore::load_or_default(settings_path).expect("init store");
+    let emitter = Arc::new(RecordingEmitter::default());
+    let manager = ModelManager::with_dependencies(
+        store,
+        default_dir.clone(),
+        None,
+        Arc::new(MockDiskChecker {
+            available: 500 * 1024 * 1024,
+        }),
+        emitter.clone(),
+    );
+
+    // Non-HTTPS public URL rejected before network I/O.
+    assert!(matches!(
+        manager
+            .sync_remote_manifest_from("http://raw.githubusercontent.com/example/manifest.json")
+            .await,
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Oversized body (> MAX_REMOTE_MANIFEST_BYTES) rejected cleanly.
+    let oversized_server =
+        MockManifestServer::start("HTTP/1.1 200 OK", vec![b' '; MAX_REMOTE_MANIFEST_BYTES + 1]);
+    assert!(matches!(
+        manager
+            .sync_remote_manifest_from(&oversized_server.url())
+            .await,
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Non-200 HTTP response maps to ErrNetworkOffline.
+    let unavailable_server = MockManifestServer::start(
+        "HTTP/1.1 503 Service Unavailable",
+        b"upstream error".to_vec(),
+    );
+    assert_eq!(
+        manager
+            .sync_remote_manifest_from(&unavailable_server.url())
+            .await,
+        Err(AppError::ErrNetworkOffline)
+    );
+
+    // Closed loopback port (simulating offline/unreachable host) maps to ErrNetworkOffline.
+    let unused_listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let closed_port = unused_listener.local_addr().expect("local addr").port();
+    drop(unused_listener);
+    let unreachable_url = format!("http://127.0.0.1:{closed_port}/model_manifest.json");
+    assert_eq!(
+        manager.sync_remote_manifest_from(&unreachable_url).await,
+        Err(AppError::ErrNetworkOffline)
+    );
+
+    assert!(!default_dir.join(MANIFEST_CACHE_FILENAME).exists());
+    assert!(emitter.manifest_snapshot().is_empty());
 }
