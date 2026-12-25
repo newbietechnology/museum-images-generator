@@ -7,7 +7,9 @@ import {
   deleteModel,
   downloadModel,
   enqueueJob,
+  getHardwareInfo,
   getImageInfo,
+  importModel,
   isIpcAppError,
   listJobs,
   listModels,
@@ -21,6 +23,7 @@ import {
 } from "$lib/ipc/client";
 import * as m from "$lib/paraglide/messages";
 import type {
+  HardwareInfo,
   ImageInfo,
   JobHandle,
   JobSummary,
@@ -491,6 +494,61 @@ describe("IPC client — model manager command wrappers", () => {
     await expect(downloadModel("birefnet-lite")).rejects.toMatchObject({
       code: "ErrDiskSpace",
       message: m.errors_disk_space_message({ neededMb: 256 }),
+    });
+  });
+
+  it("invokes get_hardware_info and import_model with typed payloads", async () => {
+    const hardware: HardwareInfo = {
+      os: "windows",
+      arch: "x86_64",
+      logicalCores: 16,
+      totalMemoryMb: 32768,
+      gpuName: "NVIDIA GeForce RTX 4070",
+      directmlAvailable: true,
+      recommendedProvider: "direct_ml",
+    };
+
+    mockInvoke.mockResolvedValueOnce(hardware);
+    await expect(getHardwareInfo()).resolves.toEqual(hardware);
+    expect(mockInvoke).toHaveBeenLastCalledWith("get_hardware_info");
+
+    const imported: ModelInfo = {
+      id: "local-custom-birefnet-12345678",
+      name: "custom-birefnet",
+      feature: "remove_bg",
+      version: "local",
+      format: "onnx",
+      url: "",
+      sha256: "a".repeat(64),
+      size_bytes: 1048576,
+      license: "Local Import",
+      default: false,
+      is_active_default: false,
+      min_ram_mb: 0,
+      status: "installed",
+      installed_path: "D:\\AI\\Models\\local-custom-birefnet-12345678.onnx",
+      bytes_on_disk: 1048576,
+    };
+
+    mockInvoke.mockResolvedValueOnce(imported);
+    await expect(
+      importModel("remove_bg", "C:\\Downloads\\custom-birefnet.onnx"),
+    ).resolves.toEqual(imported);
+    expect(mockInvoke).toHaveBeenLastCalledWith("import_model", {
+      feature: "remove_bg",
+      sourcePath: "C:\\Downloads\\custom-birefnet.onnx",
+    });
+
+    mockIsTauri.mockReturnValue(false);
+    mockInvoke.mockRejectedValueOnce({
+      code: "ErrValidation",
+      details: "Invalid ONNX file",
+    });
+    await expect(
+      importModel("remove_bg", "C:\\Downloads\\bad.onnx"),
+    ).rejects.toMatchObject({
+      code: "ErrValidation",
+      message: m.errors_validation_message(),
     });
   });
 });

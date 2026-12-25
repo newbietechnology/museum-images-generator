@@ -3,12 +3,15 @@ use museum_image_generator_lib::model::catalog::{
     ModelManifest, ModelManifestEntry, ModelManifestSource,
 };
 use museum_image_generator_lib::model::error::AppError;
-use museum_image_generator_lib::model::settings::PartialAppSettings;
+use museum_image_generator_lib::model::settings::{PartialAppSettings, ThemeMode};
 use museum_image_generator_lib::services::config_store::ConfigStore;
 use museum_image_generator_lib::services::model_manager::ModelManager;
 use museum_image_generator_lib::services::model_manager::download::{
     DiskSpaceChecker, ModelDownloadEmitter, SystemDiskSpaceChecker, compute_file_sha256,
     required_disk_bytes,
+};
+use museum_image_generator_lib::services::model_manager::import::{
+    IMPORTED_MODELS_FILENAME, LOCAL_IMPORT_LICENSE,
 };
 use museum_image_generator_lib::services::model_manager::manifest::{
     ALLOWED_LICENSES, MANIFEST_CACHE_FILENAME, load_effective_manifest, load_embedded_manifest,
@@ -809,4 +812,406 @@ fn system_disk_space_checker_reports_positive_bytes_on_temp_dir() {
         .available_bytes(&nested)
         .expect("system disk check should walk to existing ancestor");
     assert!(available > 0);
+}
+
+fn sample_valid_onnx_bytes() -> Vec<u8> {
+    // Valid ONNX ModelProto prefix: field 1 (ir_version=9) + field 2 (producer_name="test").
+    let mut bytes = vec![0x08, 0x09, 0x12, 0x04];
+    bytes.extend_from_slice(b"test");
+    bytes.extend_from_slice(&[0x3a, 0x04, 0x0a, 0x02, 0x67, 0x31]);
+    bytes
+}
+
+fn sample_valid_gguf_bytes() -> Vec<u8> {
+    // Valid GGUF v3 header: magic "GGUF", version=3u32 LE, tensor_count=0u64, metadata_kv=0u64.
+    let mut bytes = Vec::with_capacity(64);
+    bytes.extend_from_slice(b"GGUF");
+    bytes.extend_from_slice(&3u32.to_le_bytes());
+    bytes.extend_from_slice(&0u64.to_le_bytes());
+    bytes.extend_from_slice(&0u64.to_le_bytes());
+    bytes.extend_from_slice(b"museum-local-vlm-weights");
+    bytes
+}
+
+#[tokio::test]
+async fn import_local_onnx_and_gguf_models_registers_lists_defaults_and_deletes() {
+    let tmp = TempDirGuard::new("local-import");
+    let settings_path = tmp.path().join("config/settings.json");
+    let models_dir = tmp.path().join("models");
+    let imports_src_dir = tmp.path().join("external");
+    fs::create_dir_all(&imports_src_dir).expect("create external dir");
+
+    let onnx_bytes = sample_valid_onnx_bytes();
+    let gguf_bytes = sample_valid_gguf_bytes();
+    let onnx_src = imports_src_dir.join("Custom BiRefNet v2.onnx");
+    let gguf_src = imports_src_dir.join("Custom SmolVLM.gguf");
+    fs::write(&onnx_src, &onnx_bytes).expect("write onnx fixture");
+    fs::write(&gguf_src, &gguf_bytes).expect("write gguf fixture");
+
+    let store = ConfigStore::load_or_default(settings_path.clone()).expect("init store");
+    let manifest_payload = b"curated-placeholder".to_vec();
+    let manifest = test_manifest(
+        "https://huggingface.co/example/model.onnx".to_string(),
+        &manifest_payload,
+        sha256_bytes(&manifest_payload),
+    );
+    let manager = ModelManager::with_dependencies(
+        store,
+        models_dir.clone(),
+        Some(manifest),
+        Arc::new(MockDiskChecker {
+            available: 100 * 1024 * 1024,
+        }),
+        Arc::new(RecordingEmitter::default()),
+    );
+
+    let imported_onnx = manager
+        .import_model("remove_bg", &onnx_src.to_string_lossy())
+        .expect("import local onnx");
+    assert_eq!(imported_onnx.feature, ModelFeature::RemoveBg);
+    assert_eq!(imported_onnx.format, ModelFormat::Onnx);
+    assert_eq!(imported_onnx.license, LOCAL_IMPORT_LICENSE);
+    assert_eq!(imported_onnx.status, ModelInstallStatus::Installed);
+    assert_eq!(imported_onnx.sha256, sha256_bytes(&onnx_bytes));
+    assert_eq!(imported_onnx.size_bytes, onnx_bytes.len() as u64);
+    assert_eq!(imported_onnx.bytes_on_disk, onnx_bytes.len() as u64);
+    assert!(imported_onnx.id.starts_with("local-custom-birefnet-v2-"));
+    assert!(
+        PathBuf::from(
+            imported_onnx
+                .installed_path
+                .as_deref()
+                .expect("installed path")
+        )
+        .is_file()
+    );
+
+    let imported_gguf = manager
+        .import_model("yt_context_vlm", &gguf_src.to_string_lossy())
+        .expect("import local gguf");
+    assert_eq!(imported_gguf.feature, ModelFeature::YtContextVlm);
+    assert_eq!(imported_gguf.format, ModelFormat::Gguf);
+    assert_eq!(imported_gguf.sha256, sha256_bytes(&gguf_bytes));
+
+    // Both imported models appear in list_models and resolve via canonical storage path.
+    let models = manager.list_models().expect("list models");
+    assert!(models.iter().any(|m| m.id == imported_onnx.id));
+    assert!(models.iter().any(|m| m.id == imported_gguf.id));
+
+    let resolved_onnx = manager
+        .resolve_installed_model_path(&imported_onnx.id)
+        .expect("resolve imported onnx");
+    assert_eq!(resolved_onnx.parent(), Some(models_dir.as_path()));
+
+    // Local imports cannot be downloaded from remote URLs.
+    assert!(matches!(
+        manager.download_model(&imported_onnx.id).await,
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Imported model can be assigned as active default for its feature slot.
+    manager
+        .set_default_model("remove_bg", &imported_onnx.id)
+        .expect("set imported model as default");
+    let listed_after_default = manager.list_models().expect("list after default");
+    let active = listed_after_default
+        .iter()
+        .find(|m| m.id == imported_onnx.id)
+        .expect("find imported onnx");
+    assert!(active.is_active_default);
+
+    // Deleting imported model removes weight, registry entry, and clears stale default override.
+    manager
+        .delete_model(&imported_onnx.id)
+        .expect("delete imported onnx");
+    assert!(!resolved_onnx.exists());
+    assert!(matches!(
+        manager.resolve_installed_model_path(&imported_onnx.id),
+        Err(AppError::ErrModelMissing(_))
+    ));
+
+    let reloaded = ConfigStore::load_or_default(settings_path).expect("reload settings");
+    assert!(
+        !reloaded
+            .get()
+            .expect("get settings")
+            .default_models
+            .contains_key("remove_bg")
+    );
+}
+
+#[test]
+fn import_model_rejects_invalid_extensions_headers_features_and_low_disk() {
+    let tmp = TempDirGuard::new("local-import-err");
+    let settings_path = tmp.path().join("config/settings.json");
+    let models_dir = tmp.path().join("models");
+    let ext_dir = tmp.path().join("external");
+    fs::create_dir_all(&ext_dir).expect("create external dir");
+
+    let store = ConfigStore::load_or_default(settings_path).expect("init store");
+    let manifest_payload = b"curated".to_vec();
+    let manifest = test_manifest(
+        "https://huggingface.co/example/model.onnx".to_string(),
+        &manifest_payload,
+        sha256_bytes(&manifest_payload),
+    );
+    let manager = ModelManager::with_dependencies(
+        store.clone(),
+        models_dir.clone(),
+        Some(manifest.clone()),
+        Arc::new(MockDiskChecker {
+            available: 100 * 1024 * 1024,
+        }),
+        Arc::new(RecordingEmitter::default()),
+    );
+
+    // Unsupported extension.
+    let txt_path = ext_dir.join("model.txt");
+    fs::write(&txt_path, sample_valid_onnx_bytes()).expect("write txt");
+    assert!(matches!(
+        manager.import_model("remove_bg", &txt_path.to_string_lossy()),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Empty .onnx file.
+    let empty_onnx = ext_dir.join("empty.onnx");
+    fs::write(&empty_onnx, b"").expect("write empty");
+    assert!(matches!(
+        manager.import_model("remove_bg", &empty_onnx.to_string_lossy()),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Corrupt .onnx header (HTML / plain JSON).
+    let fake_onnx = ext_dir.join("fake.onnx");
+    fs::write(&fake_onnx, b"<html>not an onnx model</html>").expect("write fake onnx");
+    assert!(matches!(
+        manager.import_model("remove_bg", &fake_onnx.to_string_lossy()),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Corrupt .gguf header (wrong magic + unsupported version).
+    let bad_gguf = ext_dir.join("bad.gguf");
+    fs::write(&bad_gguf, b"NOT_GGUF_HEADER_AT_ALL_012345").expect("write bad gguf");
+    assert!(matches!(
+        manager.import_model("yt_context_vlm", &bad_gguf.to_string_lossy()),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let bad_ver_gguf = ext_dir.join("bad_ver.gguf");
+    let mut bad_ver_bytes = b"GGUF".to_vec();
+    bad_ver_bytes.extend_from_slice(&99u32.to_le_bytes());
+    bad_ver_bytes.extend_from_slice(&[0u8; 16]);
+    fs::write(&bad_ver_gguf, &bad_ver_bytes).expect("write bad version gguf");
+    assert!(matches!(
+        manager.import_model("yt_context_vlm", &bad_ver_gguf.to_string_lossy()),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Mismatched feature/format (.gguf for remove_bg, .onnx for yt_context_vlm).
+    let valid_onnx = ext_dir.join("valid.onnx");
+    let valid_gguf = ext_dir.join("valid.gguf");
+    fs::write(&valid_onnx, sample_valid_onnx_bytes()).expect("write valid onnx");
+    fs::write(&valid_gguf, sample_valid_gguf_bytes()).expect("write valid gguf");
+    assert!(matches!(
+        manager.import_model("remove_bg", &valid_gguf.to_string_lossy()),
+        Err(AppError::ErrValidation(_))
+    ));
+    assert!(matches!(
+        manager.import_model("yt_context_vlm", &valid_onnx.to_string_lossy()),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Insufficient disk space guard (< 1.2x file size).
+    let tight_manager = ModelManager::with_dependencies(
+        store,
+        models_dir,
+        Some(manifest),
+        Arc::new(MockDiskChecker { available: 8 }),
+        Arc::new(RecordingEmitter::default()),
+    );
+    assert!(matches!(
+        tight_manager.import_model("remove_bg", &valid_onnx.to_string_lossy()),
+        Err(AppError::ErrDiskSpace { needed_mb: 1 })
+    ));
+}
+
+#[test]
+fn migrate_storage_dir_copies_verifies_curated_and_imported_models_and_preserves_cache() {
+    let tmp = TempDirGuard::new("migrate-ok");
+    let settings_path = tmp.path().join("config/settings.json");
+    let default_dir = tmp.path().join("appdata_models");
+    let custom_dir = tmp.path().join("drive_d_models");
+    let ext_dir = tmp.path().join("external");
+    fs::create_dir_all(&default_dir).expect("create default dir");
+    fs::create_dir_all(&ext_dir).expect("create external dir");
+
+    let curated_bytes = b"verified-curated-model-weights-data".to_vec();
+    let manifest = test_manifest(
+        "https://huggingface.co/example/model.onnx".to_string(),
+        &curated_bytes,
+        sha256_bytes(&curated_bytes),
+    );
+    fs::write(default_dir.join("birefnet-lite.onnx"), &curated_bytes).expect("write curated");
+    fs::write(default_dir.join(MANIFEST_CACHE_FILENAME), b"{}").expect("write cache marker");
+    fs::write(default_dir.join("unrelated_user_note.txt"), b"keep me").expect("write user note");
+
+    let store = ConfigStore::load_or_default(settings_path.clone()).expect("init store");
+    let manager = ModelManager::with_dependencies(
+        store,
+        default_dir.clone(),
+        Some(manifest),
+        Arc::new(MockDiskChecker {
+            available: 500 * 1024 * 1024,
+        }),
+        Arc::new(RecordingEmitter::default()),
+    );
+
+    let local_src = ext_dir.join("custom_upscaler.onnx");
+    fs::write(&local_src, sample_valid_onnx_bytes()).expect("write local onnx");
+    let imported = manager
+        .import_model("upscale", &local_src.to_string_lossy())
+        .expect("import local model");
+
+    // Migrate to custom folder alongside another setting change in one atomic patch.
+    let updated = manager
+        .update_settings_with_migration(PartialAppSettings {
+            theme: Some(ThemeMode::Dark),
+            model_storage_dir: Some(Some(custom_dir.to_string_lossy().into_owned())),
+            ..Default::default()
+        })
+        .expect("migrate to custom dir");
+
+    assert_eq!(updated.theme, ThemeMode::Dark);
+    assert_eq!(
+        updated.model_storage_dir.as_deref(),
+        Some(custom_dir.to_string_lossy().as_ref())
+    );
+
+    // Curated + imported models moved and verified in custom_dir.
+    let migrated_curated = custom_dir.join("birefnet-lite.onnx");
+    let migrated_imported = custom_dir.join(format!("{}.onnx", imported.id));
+    assert!(migrated_curated.is_file());
+    assert!(migrated_imported.is_file());
+    assert!(custom_dir.join(IMPORTED_MODELS_FILENAME).is_file());
+    assert_eq!(
+        compute_file_sha256(&migrated_curated).expect("hash migrated curated"),
+        sha256_bytes(&curated_bytes)
+    );
+
+    // Old copies cleaned up, while manifest_cache.json & unrelated files stayed untouched.
+    assert!(!default_dir.join("birefnet-lite.onnx").exists());
+    assert!(!default_dir.join(format!("{}.onnx", imported.id)).exists());
+    assert!(!default_dir.join(IMPORTED_MODELS_FILENAME).exists());
+    assert!(default_dir.join(MANIFEST_CACHE_FILENAME).is_file());
+    assert!(default_dir.join("unrelated_user_note.txt").is_file());
+
+    // Lookups resolve to the new canonical storage folder.
+    assert_eq!(
+        manager
+            .resolve_installed_model_path("birefnet-lite")
+            .expect("resolve curated"),
+        migrated_curated
+    );
+    assert_eq!(
+        manager
+            .resolve_installed_model_path(&imported.id)
+            .expect("resolve imported"),
+        migrated_imported
+    );
+
+    // Resetting `model_storage_dir` back to `None` migrates models back to `$APPDATA/models/`.
+    let reset = manager
+        .migrate_storage_dir(None)
+        .expect("migrate back to default");
+    assert_eq!(reset.model_storage_dir, None);
+    assert!(default_dir.join("birefnet-lite.onnx").is_file());
+    assert!(default_dir.join(format!("{}.onnx", imported.id)).is_file());
+    assert!(!migrated_curated.exists());
+
+    // Persisted settings.json reflects the reset.
+    let reloaded = ConfigStore::load_or_default(settings_path).expect("reload settings");
+    assert_eq!(reloaded.get().expect("get").model_storage_dir, None);
+}
+
+#[test]
+fn migrate_storage_dir_guards_overlap_low_disk_active_lease_and_reindexes_destination() {
+    let tmp = TempDirGuard::new("migrate-guards");
+    let settings_path = tmp.path().join("config/settings.json");
+    let default_dir = tmp.path().join("models");
+    let target_dir = tmp.path().join("target_models");
+    fs::create_dir_all(&default_dir).expect("create default dir");
+    fs::create_dir_all(&target_dir).expect("create target dir");
+
+    let curated_bytes = vec![42u8; 4096];
+    let manifest = test_manifest(
+        "https://huggingface.co/example/model.onnx".to_string(),
+        &curated_bytes,
+        sha256_bytes(&curated_bytes),
+    );
+    fs::write(default_dir.join("birefnet-lite.onnx"), &curated_bytes).expect("write curated");
+
+    let store = ConfigStore::load_or_default(settings_path).expect("init store");
+    let manager = ModelManager::with_dependencies(
+        store.clone(),
+        default_dir.clone(),
+        Some(manifest.clone()),
+        Arc::new(MockDiskChecker {
+            available: 500 * 1024 * 1024,
+        }),
+        Arc::new(RecordingEmitter::default()),
+    );
+
+    // Rejects nested target folder inside current storage folder.
+    let nested = default_dir.join("nested_child");
+    assert!(matches!(
+        manager.migrate_storage_dir(Some(nested.to_string_lossy().into_owned())),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Rejects target path that is an existing file.
+    let file_target = tmp.path().join("not_a_dir.bin");
+    fs::write(&file_target, b"file").expect("write file");
+    assert!(matches!(
+        manager.migrate_storage_dir(Some(file_target.to_string_lossy().into_owned())),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Rejects migration while an active ModelLease is held.
+    let lease = manager
+        .acquire_model_lease("birefnet-lite")
+        .expect("acquire lease");
+    assert!(matches!(
+        manager.migrate_storage_dir(Some(target_dir.to_string_lossy().into_owned())),
+        Err(AppError::ErrValidation(_))
+    ));
+    drop(lease);
+
+    // Rejects migration when target drive has insufficient disk space (< 1.2x).
+    let low_disk_manager = ModelManager::with_dependencies(
+        store.clone(),
+        default_dir.clone(),
+        Some(manifest.clone()),
+        Arc::new(MockDiskChecker { available: 1024 }),
+        Arc::new(RecordingEmitter::default()),
+    );
+    assert!(matches!(
+        low_disk_manager.migrate_storage_dir(Some(target_dir.to_string_lossy().into_owned())),
+        Err(AppError::ErrDiskSpace { needed_mb: 1 })
+    ));
+    // Source file and settings remain completely untouched after disk-space rejection.
+    assert!(default_dir.join("birefnet-lite.onnx").is_file());
+    assert_eq!(store.get().expect("settings").model_storage_dir, None);
+
+    // If destination already has the identical verified file, migration re-indexes cleanly
+    // with zero extra copy bytes required.
+    fs::write(target_dir.join("birefnet-lite.onnx"), &curated_bytes).expect("pre-populate dest");
+    let reindexed = low_disk_manager
+        .migrate_storage_dir(Some(target_dir.to_string_lossy().into_owned()))
+        .expect("reindex identical file in target");
+    assert_eq!(
+        reindexed.model_storage_dir.as_deref(),
+        Some(target_dir.to_string_lossy().as_ref())
+    );
+    assert!(target_dir.join("birefnet-lite.onnx").is_file());
+    assert!(!default_dir.join("birefnet-lite.onnx").exists());
 }

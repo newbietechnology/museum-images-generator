@@ -234,7 +234,7 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, AppError> {
     Ok(encode_hex_lower(&hasher.finalize()))
 }
 
-fn encode_hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn encode_hex_lower(bytes: &[u8]) -> String {
     const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &byte in bytes {
