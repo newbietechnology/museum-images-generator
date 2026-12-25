@@ -69,6 +69,7 @@ fn update_persists_atomically_and_reloads_cleanly() {
             font_size: Some(FontSize::Lg),
             execution_provider: Some(ExecutionProvider::Cpu),
             model_storage_dir: Some(Some("D:/models/mig".to_string())),
+            default_models: None,
             output: Some(PartialOutputConfig {
                 default_output_dir: Some(Some("D:/exports".to_string())),
                 filename_suffix: Some("_museum".to_string()),

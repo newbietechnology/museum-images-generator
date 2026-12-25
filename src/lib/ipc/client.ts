@@ -24,6 +24,8 @@ import type {
   JobPayload,
   JobSummary,
   KnownAppErrorCode,
+  ModelFeature,
+  ModelInfo,
   RawAppError,
   SaveImagesResult,
   SaveImagesTarget,
@@ -357,6 +359,44 @@ export async function updateSettings(
  */
 export async function clearCache(): Promise<number> {
   return safeInvoke<number>("clear_cache");
+}
+
+/**
+ * Lists curated local AI models merged with installation status and active defaults.
+ */
+export async function listModels(): Promise<ModelInfo[]> {
+  return safeInvoke<ModelInfo[]>("list_models");
+}
+
+/**
+ * Starts a resumable, SHA-256-verified download for a curated AI model.
+ */
+export async function downloadModel(modelId: string): Promise<void> {
+  return safeInvoke<void>("download_model", { modelId });
+}
+
+/**
+ * Cancels an active model download, preserving partial bytes for resume.
+ */
+export async function cancelModelDownload(modelId: string): Promise<boolean> {
+  return safeInvoke<boolean>("cancel_model_download", { modelId });
+}
+
+/**
+ * Deletes an installed model from `model_storage_dir` unless locked by an active job.
+ */
+export async function deleteModel(modelId: string): Promise<void> {
+  return safeInvoke<void>("delete_model", { modelId });
+}
+
+/**
+ * Sets the active default model for a feature slot and persists it in `settings.json`.
+ */
+export async function setDefaultModel(
+  feature: ModelFeature,
+  modelId: string,
+): Promise<void> {
+  return safeInvoke<void>("set_default_model", { feature, modelId });
 }
 
 /**

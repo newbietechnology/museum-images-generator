@@ -4,15 +4,20 @@ use crate::services::file_ops::write_bytes_atomically;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Default filename used inside Tauri's `app_config_dir`.
 pub const SETTINGS_FILENAME: &str = "settings.json";
 
-/// Thread-safe, atomically persisted configuration store for `$APPCONFIG/settings.json`.
-pub struct ConfigStore {
+struct ConfigStoreInner {
     path: PathBuf,
     settings: Mutex<AppSettings>,
+}
+
+/// Thread-safe, atomically persisted configuration store for `$APPCONFIG/settings.json`.
+#[derive(Clone)]
+pub struct ConfigStore {
+    inner: Arc<ConfigStoreInner>,
 }
 
 impl ConfigStore {
@@ -27,8 +32,10 @@ impl ConfigStore {
                 })?;
                 parsed.validate()?;
                 Ok(Self {
-                    path,
-                    settings: Mutex::new(parsed),
+                    inner: Arc::new(ConfigStoreInner {
+                        path,
+                        settings: Mutex::new(parsed),
+                    }),
                 })
             }
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(Self::with_defaults(path)),
@@ -41,19 +48,21 @@ impl ConfigStore {
     /// Creates a store initialized with default settings bound to `path` without touching disk.
     pub fn with_defaults(path: PathBuf) -> Self {
         Self {
-            path,
-            settings: Mutex::new(AppSettings::default()),
+            inner: Arc::new(ConfigStoreInner {
+                path,
+                settings: Mutex::new(AppSettings::default()),
+            }),
         }
     }
 
     /// Returns the filesystem path of the persisted `settings.json` file.
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.inner.path
     }
 
     /// Returns a snapshot of the current application settings.
     pub fn get(&self) -> Result<AppSettings, AppError> {
-        let guard = self.settings.lock().map_err(|_| {
+        let guard = self.inner.settings.lock().map_err(|_| {
             AppError::ErrOutputNotWritable("Settings store lock was poisoned".to_string())
         })?;
         Ok(guard.clone())
@@ -62,12 +71,12 @@ impl ConfigStore {
     /// Applies `patch`, validates the resulting settings, persists them atomically to disk,
     /// and updates the in-memory snapshot only after the atomic rename succeeds.
     pub fn update(&self, patch: PartialAppSettings) -> Result<AppSettings, AppError> {
-        let mut guard = self.settings.lock().map_err(|_| {
+        let mut guard = self.inner.settings.lock().map_err(|_| {
             AppError::ErrOutputNotWritable("Settings store lock was poisoned".to_string())
         })?;
 
         let next = guard.apply_patch(patch)?;
-        write_json_atomically(&self.path, &next)?;
+        write_json_atomically(&self.inner.path, &next)?;
         *guard = next.clone();
         Ok(next)
     }

@@ -2,16 +2,21 @@ import { describe, expect, it } from "vitest";
 import {
   IpcAppError,
   cancelJob,
+  cancelModelDownload,
   clearCache,
+  deleteModel,
+  downloadModel,
   enqueueJob,
   getImageInfo,
   isIpcAppError,
   listJobs,
+  listModels,
   logFrontendError,
   normalizeIpcError,
   resolveAppError,
   revealInExplorer,
   safeInvoke,
+  setDefaultModel,
   submitSupportTicket,
 } from "$lib/ipc/client";
 import * as m from "$lib/paraglide/messages";
@@ -20,6 +25,7 @@ import type {
   JobHandle,
   JobSummary,
   KnownAppErrorCode,
+  ModelInfo,
   SupportTicketRequest,
   SupportTicketResponse,
 } from "$lib/types/ipc";
@@ -409,5 +415,82 @@ describe("IPC client — logFrontendError & safeInvoke error logging", () => {
     mockInvoke.mockRejectedValueOnce(new Error("logger failed"));
     await expect(safeInvoke("log_frontend_error")).rejects.toThrow(IpcAppError);
     expect(mockInvoke).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("IPC client — model manager command wrappers", () => {
+  it("invokes list_models, download_model, cancel_model_download, delete_model, and set_default_model", async () => {
+    const sampleModels: ModelInfo[] = [
+      {
+        id: "birefnet-lite",
+        name: "BiRefNet-lite",
+        feature: "remove_bg",
+        version: "de15b22ba131",
+        format: "onnx",
+        url: "https://huggingface.co/onnx-community/BiRefNet_lite-ONNX/resolve/main/onnx/model_fp16.onnx",
+        sha256: "d39b897ceb16ae654c1731f3dba0cf9b368d9cae74b5a57459b455cc8bfec402",
+        size_bytes: 114538221,
+        license: "MIT",
+        default: true,
+        is_active_default: true,
+        min_ram_mb: 4096,
+        status: "not_installed",
+        installed_path: null,
+        bytes_on_disk: 0,
+      },
+    ];
+
+    mockInvoke.mockResolvedValueOnce(sampleModels);
+    await expect(listModels()).resolves.toEqual(sampleModels);
+    expect(mockInvoke).toHaveBeenLastCalledWith("list_models");
+
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await expect(downloadModel("birefnet-lite")).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith("download_model", {
+      modelId: "birefnet-lite",
+    });
+
+    mockInvoke.mockResolvedValueOnce(true);
+    await expect(cancelModelDownload("birefnet-lite")).resolves.toBe(true);
+    expect(mockInvoke).toHaveBeenLastCalledWith("cancel_model_download", {
+      modelId: "birefnet-lite",
+    });
+
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await expect(deleteModel("birefnet-lite")).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith("delete_model", {
+      modelId: "birefnet-lite",
+    });
+
+    mockInvoke.mockResolvedValueOnce(undefined);
+    await expect(
+      setDefaultModel("remove_bg", "birefnet-lite"),
+    ).resolves.toBeUndefined();
+    expect(mockInvoke).toHaveBeenLastCalledWith("set_default_model", {
+      feature: "remove_bg",
+      modelId: "birefnet-lite",
+    });
+  });
+
+  it("normalizes ErrModelChecksum and ErrDiskSpace from downloadModel", async () => {
+    mockIsTauri.mockReturnValue(false);
+
+    mockInvoke.mockRejectedValueOnce({
+      code: "ErrModelChecksum",
+      details: "birefnet-lite",
+    });
+    await expect(downloadModel("birefnet-lite")).rejects.toMatchObject({
+      code: "ErrModelChecksum",
+      message: m.errors_model_checksum_message(),
+    });
+
+    mockInvoke.mockRejectedValueOnce({
+      code: "ErrDiskSpace",
+      details: { needed_mb: 256 },
+    });
+    await expect(downloadModel("birefnet-lite")).rejects.toMatchObject({
+      code: "ErrDiskSpace",
+      message: m.errors_disk_space_message({ neededMb: 256 }),
+    });
   });
 });

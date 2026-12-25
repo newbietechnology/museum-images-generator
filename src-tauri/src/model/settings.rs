@@ -4,6 +4,7 @@ use crate::utils::concurrency::is_valid_concurrent_jobs;
 pub use crate::utils::concurrency::{MAX_CONCURRENT_JOBS, MIN_CONCURRENT_JOBS};
 use crate::utils::path::{MAX_FILENAME_SUFFIX_LEN, is_invalid_filename_char};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 
 /// Default value for `AppSettings::max_concurrent_jobs`.
 pub const DEFAULT_MAX_CONCURRENT_JOBS: u8 = 2;
@@ -85,6 +86,8 @@ pub struct AppSettings {
     pub execution_provider: ExecutionProvider,
     /// Canonical base directory used for storing and loading downloaded AI models.
     pub model_storage_dir: Option<String>,
+    /// Active default model ID overrides keyed by feature slot (`remove_bg`, `upscale`, etc.).
+    pub default_models: BTreeMap<String, String>,
     pub output: OutputConfig,
     pub max_concurrent_jobs: u8,
 }
@@ -97,6 +100,7 @@ impl Default for AppSettings {
             font_size: FontSize::default(),
             execution_provider: ExecutionProvider::default(),
             model_storage_dir: None,
+            default_models: BTreeMap::new(),
             output: OutputConfig::default(),
             max_concurrent_jobs: DEFAULT_MAX_CONCURRENT_JOBS,
         }
@@ -123,6 +127,7 @@ pub struct PartialAppSettings {
     pub execution_provider: Option<ExecutionProvider>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub model_storage_dir: Option<Option<String>>,
+    pub default_models: Option<BTreeMap<String, String>>,
     pub output: Option<PartialOutputConfig>,
     pub max_concurrent_jobs: Option<u8>,
 }
@@ -146,6 +151,12 @@ impl AppSettings {
         }
         if let Some(model_storage_dir) = patch.model_storage_dir {
             next.model_storage_dir = model_storage_dir.map(|p| p.trim().to_string());
+        }
+        if let Some(default_models) = patch.default_models {
+            next.default_models = default_models
+                .into_iter()
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+                .collect();
         }
         if let Some(output_patch) = patch.output {
             if let Some(default_output_dir) = output_patch.default_output_dir {
@@ -176,6 +187,7 @@ impl AppSettings {
         }
 
         validate_optional_dir("model_storage_dir", self.model_storage_dir.as_deref())?;
+        validate_default_models(&self.default_models)?;
         validate_optional_dir(
             "output.default_output_dir",
             self.output.default_output_dir.as_deref(),
@@ -184,6 +196,22 @@ impl AppSettings {
 
         Ok(())
     }
+}
+
+fn validate_default_models(map: &BTreeMap<String, String>) -> Result<(), AppError> {
+    for (feature, model_id) in map {
+        if feature.trim().is_empty() || feature.contains('\0') {
+            return Err(AppError::ErrValidation(
+                "default_models feature key must not be empty".to_string(),
+            ));
+        }
+        if model_id.trim().is_empty() || model_id.contains('\0') {
+            return Err(AppError::ErrValidation(format!(
+                "default_models value for '{feature}' must not be empty"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_optional_dir(field: &str, value: Option<&str>) -> Result<(), AppError> {

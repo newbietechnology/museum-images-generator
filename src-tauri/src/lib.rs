@@ -9,6 +9,9 @@ use crate::services::file_ops::AppCacheDir;
 use crate::services::image_ops::{PREVIEW_CACHE_SUBDIR, PreviewCache};
 use crate::services::job_queue::JobQueue;
 use crate::services::logger::init_logger;
+use crate::services::model_manager::download::TauriModelDownloadEmitter;
+use crate::services::model_manager::{DEFAULT_MODELS_SUBDIR, ModelManager};
+use std::sync::Arc;
 use tauri::Manager;
 
 /// Formats the baseline greeting response returned by the `greet` command.
@@ -34,7 +37,11 @@ pub fn run() {
             let settings_path = config_dir.join(SETTINGS_FILENAME);
             let store = ConfigStore::load_or_default(settings_path.clone())
                 .unwrap_or_else(|_| ConfigStore::with_defaults(settings_path));
-            app.manage(store);
+            app.manage(store.clone());
+
+            let default_models_dir = app.path().app_data_dir()?.join(DEFAULT_MODELS_SUBDIR);
+            let model_emitter = Arc::new(TauriModelDownloadEmitter::new(app.handle().clone()));
+            app.manage(ModelManager::new(store, default_models_dir, model_emitter));
 
             let cache_dir = app.path().app_cache_dir()?;
             let preview_cache_dir = cache_dir.join(PREVIEW_CACHE_SUBDIR);
@@ -52,6 +59,11 @@ pub fn run() {
             commands::jobs::enqueue_job,
             commands::jobs::cancel_job,
             commands::jobs::list_jobs,
+            commands::models::list_models,
+            commands::models::download_model,
+            commands::models::cancel_model_download,
+            commands::models::delete_model,
+            commands::models::set_default_model,
             commands::settings::get_settings,
             commands::settings::update_settings,
             commands::settings::clear_cache,
