@@ -137,7 +137,7 @@ flowchart LR
 
 ### UI/UX
 > **Context**: [features/settings.md](./features/settings.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md)
-- [ ] **`M2-UX-01`** *(UI/UX · 2.0d · dep: `M0-UX-04`)* — Author Paper Design frames for `Setting Hardware`, `Setting Runtime`, and updated `Setting Model` (canonical `model_storage_dir` folder picker + browsable downloadable models) in Light & Dark modes. `[FR-SET-01, FR-SET-03, FR-SET-08, FR-SET-09]`
+- [x] **`M2-UX-01`** *(UI/UX · 2.0d · dep: `M0-UX-04`)* — Author Paper Design frames for `Setting Hardware`, `Setting Runtime`, and updated `Setting Model` (canonical `model_storage_dir` folder picker + browsable downloadable models) in Light & Dark modes. `[FR-SET-01, FR-SET-03, FR-SET-08, FR-SET-09]`
 
 ### Backend & AI
 > **Context**: [features/settings.md](./features/settings.md) · [features/remove-bg.md](./features/remove-bg.md) · [backend/ipc-commands-and-events.md](./backend/ipc-commands-and-events.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md) · [model/catalog-and-licensing.md](./model/catalog-and-licensing.md) · [model/inference-pipelines.md](./model/inference-pipelines.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)
