@@ -1641,3 +1641,51 @@ async fn remote_manifest_sync_enforces_url_scheme_size_cap_and_maps_network_erro
     assert!(!default_dir.join(MANIFEST_CACHE_FILENAME).exists());
     assert!(emitter.manifest_snapshot().is_empty());
 }
+
+#[test]
+fn ensure_canonical_storage_dir_persists_default_and_preserves_custom_path() {
+    use museum_image_generator_lib::services::config_store::SETTINGS_FILENAME;
+
+    let dir = TempDirGuard::new("canonical-storage");
+    let settings_path = dir.path().join(SETTINGS_FILENAME);
+    let default_dir = dir.path().join("appdata-models");
+    let custom_dir = dir.path().join("custom-models");
+
+    let store = ConfigStore::load_or_default(settings_path.clone()).expect("init store");
+    let manager = ModelManager::with_dependencies(
+        store.clone(),
+        default_dir.clone(),
+        None,
+        Arc::new(MockDiskChecker {
+            available: 1024 * 1024 * 1024,
+        }),
+        Arc::new(RecordingEmitter::default()),
+    );
+
+    // Unset `model_storage_dir` is persisted to `$APPDATA/models/` on startup sync.
+    let resolved = manager
+        .ensure_canonical_storage_dir()
+        .expect("persist canonical default");
+    assert_eq!(resolved, default_dir);
+
+    let reloaded = ConfigStore::load_or_default(settings_path.clone())
+        .expect("reload settings")
+        .get()
+        .expect("get reloaded");
+    assert_eq!(
+        reloaded.model_storage_dir.as_deref(),
+        Some(default_dir.to_string_lossy().as_ref())
+    );
+
+    // Custom `model_storage_dir` is preserved intact.
+    store
+        .update(PartialAppSettings {
+            model_storage_dir: Some(Some(custom_dir.to_string_lossy().into_owned())),
+            ..Default::default()
+        })
+        .expect("set custom dir");
+    let preserved = manager
+        .ensure_canonical_storage_dir()
+        .expect("preserve custom dir");
+    assert_eq!(preserved, custom_dir);
+}

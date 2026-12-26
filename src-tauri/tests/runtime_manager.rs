@@ -567,3 +567,84 @@ async fn disk_space_guard_and_update_checker_work_across_channels() {
 
     server.abort();
 }
+
+#[tokio::test]
+async fn set_active_runtime_validates_install_and_persists_in_config_store() {
+    use museum_image_generator_lib::commands::runtimes::set_active_runtime_in_store;
+    use museum_image_generator_lib::services::config_store::{ConfigStore, SETTINGS_FILENAME};
+
+    let temp = TempDirGuard::new("set-active-runtime");
+    let zip_bytes = build_stored_zip(&[("llama-server.exe", b"binary-cpu-active")]);
+    let (url, server) = spawn_range_http_server(zip_bytes.clone()).await;
+
+    let cpu_entry = RuntimeManifestEntry {
+        id: "llama-cpp-cpu-win-x64".into(),
+        name: "CPU llama.cpp".into(),
+        format: RuntimeFormat::Gguf,
+        backend_type: RuntimeBackendType::Cpu,
+        channel: RuntimeChannel::Stable,
+        version: "b5420".into(),
+        description: "CPU".into(),
+        release_notes: "v1".into(),
+        url,
+        sha256: sha256_hex(&zip_bytes),
+        size_bytes: zip_bytes.len() as u64,
+        license: "MIT".into(),
+        archive_filename: "cpu.zip".into(),
+        entrypoint_binary: "llama-server.exe".into(),
+        required_simd: vec!["x86_64".into()],
+        min_vram_mb: 0,
+    };
+
+    let manager = RuntimeManager::with_dependencies(
+        temp.path.join("runtimes"),
+        RuntimeManagerDependencies {
+            manifest_override: Some(RuntimeManifest {
+                manifest_version: 1,
+                updated_at: "2026-12-26T00:00:00Z".into(),
+                runtimes: vec![cpu_entry.clone()],
+            }),
+            hardware_override: Some(mock_survey(vec![], vec!["x86_64"], true)),
+            disk_checker: Arc::new(FixedDiskChecker(1024 * 1024)),
+            emitter: Arc::new(RecordingEmitter::default()),
+            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
+            http_client: reqwest::Client::new(),
+        },
+    );
+    let store =
+        ConfigStore::load_or_default(temp.path.join(SETTINGS_FILENAME)).expect("init config store");
+
+    // Unsupported format and uninstalled runtime are rejected cleanly.
+    assert!(matches!(
+        set_active_runtime_in_store(&manager, &store, "onnx", &cpu_entry.id),
+        Err(AppError::ErrValidation(_))
+    ));
+    assert!(matches!(
+        set_active_runtime_in_store(&manager, &store, "gguf", &cpu_entry.id),
+        Err(AppError::ErrModelMissing(_))
+    ));
+
+    // After installation, setting active runtime persists in settings.json and reflects in list_runtimes.
+    manager
+        .install_runtime(&cpu_entry.id, Some(RuntimeChannel::Stable))
+        .await
+        .expect("install cpu runtime");
+
+    let updated = set_active_runtime_in_store(&manager, &store, "GGUF", &cpu_entry.id)
+        .expect("set active runtime");
+    assert_eq!(
+        updated.active_runtimes.get("gguf").map(String::as_str),
+        Some(cpu_entry.id.as_str())
+    );
+
+    let listed = manager
+        .list_runtimes(
+            Some(RuntimeChannel::Stable),
+            updated.active_runtimes.get("gguf").map(String::as_str),
+        )
+        .expect("list runtimes");
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].is_active);
+
+    server.abort();
+}

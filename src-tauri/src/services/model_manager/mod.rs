@@ -165,6 +165,28 @@ impl ModelManager {
         Ok(self.resolve_dir_from_option(settings.model_storage_dir.as_deref()))
     }
 
+    /// Ensures `model_storage_dir` is explicitly persisted in `$APPCONFIG/settings.json`
+    /// (defaulting to `$APPDATA/models/` when unset) so storage and inference lookups always
+    /// share a single canonical persisted base path (`FR-SET-03`).
+    pub fn ensure_canonical_storage_dir(&self) -> Result<PathBuf, AppError> {
+        let settings = self.inner.config_store.get()?;
+        if let Some(dir) = settings
+            .model_storage_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|dir| !dir.is_empty())
+        {
+            return Ok(PathBuf::from(dir));
+        }
+
+        let canonical = self.inner.default_models_dir.clone();
+        self.inner.config_store.update(PartialAppSettings {
+            model_storage_dir: Some(Some(canonical.to_string_lossy().into_owned())),
+            ..Default::default()
+        })?;
+        Ok(canonical)
+    }
+
     fn resolve_dir_from_option(&self, configured: Option<&str>) -> PathBuf {
         match configured {
             Some(dir) if !dir.trim().is_empty() => PathBuf::from(dir.trim()),

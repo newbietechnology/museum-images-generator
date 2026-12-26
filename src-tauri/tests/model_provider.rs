@@ -2,8 +2,9 @@ use museum_image_generator_lib::model::provider::{
     CpuInfo, ExecutionProvider, GpuInfo, GpuVendor, HardwareInfo, HardwareSurvey,
 };
 use museum_image_generator_lib::services::hardware::{
-    classify_gpu_vendor, detect_cpu_info, detect_hardware_info, is_cpu_compatible,
-    is_software_display_adapter, recommend_provider, survey_hardware,
+    classify_gpu_vendor, detect_cpu_info, detect_hardware_info, detect_hardware_info_with_provider,
+    is_cpu_compatible, is_software_display_adapter, recommend_provider, resolve_active_ep,
+    survey_hardware,
 };
 
 #[test]
@@ -19,15 +20,36 @@ fn hardware_info_serde_roundtrip_uses_camel_case() {
         logical_cores: 8,
         total_memory_mb: Some(16384),
         gpu_name: Some("NVIDIA GeForce RTX 3060".into()),
+        cpu: CpuInfo {
+            name: "AMD Ryzen 7 5800X".into(),
+            arch: "x86_64".into(),
+            logical_cores: 8,
+            simd_features: vec!["x86_64".into(), "AVX".into(), "AVX2".into()],
+            compatible: true,
+        },
+        ram_mb: Some(16384),
+        vram_mb: Some(12288),
+        gpus: vec![GpuInfo {
+            name: "NVIDIA GeForce RTX 3060".into(),
+            vendor: GpuVendor::Nvidia,
+            vram_mb: Some(12288),
+            hardware_accelerated: true,
+        }],
         directml_available: true,
         recommended_provider: ExecutionProvider::DirectMl,
+        active_ep: ExecutionProvider::DirectMl,
     };
 
     let json = serde_json::to_value(&info).expect("HardwareInfo should serialize");
     assert_eq!(json["logicalCores"], 8);
     assert_eq!(json["totalMemoryMb"], 16384);
+    assert_eq!(json["ramMb"], 16384);
+    assert_eq!(json["vramMb"], 12288);
+    assert_eq!(json["cpu"]["simdFeatures"][2], "AVX2");
+    assert_eq!(json["gpus"][0]["vendor"], "nvidia");
     assert_eq!(json["directmlAvailable"], true);
     assert_eq!(json["recommendedProvider"], "direct_ml");
+    assert_eq!(json["activeEp"], "direct_ml");
 
     let decoded: HardwareInfo =
         serde_json::from_value(json).expect("HardwareInfo should deserialize");
@@ -40,9 +62,28 @@ fn detect_hardware_info_returns_valid_host_invariants() {
     assert_eq!(info.os, std::env::consts::OS);
     assert_eq!(info.arch, std::env::consts::ARCH);
     assert!(info.logical_cores >= 1);
+    assert_eq!(info.cpu.arch, info.arch);
+    assert_eq!(info.ram_mb, info.total_memory_mb);
     assert_eq!(
         info.recommended_provider,
         recommend_provider(info.directml_available)
+    );
+    assert_eq!(info.active_ep, info.recommended_provider);
+
+    let cpu_forced = detect_hardware_info_with_provider(ExecutionProvider::Cpu);
+    assert_eq!(cpu_forced.active_ep, ExecutionProvider::Cpu);
+
+    assert_eq!(
+        resolve_active_ep(ExecutionProvider::Auto, true),
+        ExecutionProvider::DirectMl
+    );
+    assert_eq!(
+        resolve_active_ep(ExecutionProvider::DirectMl, false),
+        ExecutionProvider::Cpu
+    );
+    assert_eq!(
+        resolve_active_ep(ExecutionProvider::Cpu, true),
+        ExecutionProvider::Cpu
     );
 
     #[cfg(windows)]

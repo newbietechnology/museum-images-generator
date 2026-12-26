@@ -76,6 +76,7 @@ fn update_persists_atomically_and_reloads_cleanly() {
                 conflict_policy: Some(ConflictPolicy::Skip),
             }),
             max_concurrent_jobs: Some(4),
+            ..Default::default()
         })
         .expect("update settings");
 
@@ -222,4 +223,51 @@ fn load_or_default_rejects_corrupted_json() {
 
     let result = ConfigStore::load_or_default(path);
     assert!(matches!(result, Err(AppError::ErrValidation(_))));
+}
+
+#[test]
+fn runtime_settings_persist_and_validate() {
+    use museum_image_generator_lib::model::runtime::RuntimeChannel;
+    use std::collections::BTreeMap;
+
+    let dir = TempTestDir::new();
+    let path = dir.path().join(SETTINGS_FILENAME);
+    let store = ConfigStore::load_or_default(path.clone()).expect("init store");
+
+    let defaults = store.get().expect("defaults");
+    assert!(defaults.active_runtimes.is_empty());
+    assert_eq!(defaults.runtime_update_channel, RuntimeChannel::Stable);
+    assert!(defaults.runtime_auto_update);
+
+    let mut active = BTreeMap::new();
+    active.insert("GGUF".to_string(), "llama-cpp-cpu-win-x64".to_string());
+    let updated = store
+        .update(PartialAppSettings {
+            active_runtimes: Some(active),
+            runtime_update_channel: Some(RuntimeChannel::Beta),
+            runtime_auto_update: Some(false),
+            ..Default::default()
+        })
+        .expect("persist runtime settings");
+
+    assert_eq!(
+        updated.active_runtimes.get("gguf").map(String::as_str),
+        Some("llama-cpp-cpu-win-x64")
+    );
+    assert_eq!(updated.runtime_update_channel, RuntimeChannel::Beta);
+    assert!(!updated.runtime_auto_update);
+
+    let reloaded = ConfigStore::load_or_default(path)
+        .expect("reload")
+        .get()
+        .expect("get reloaded");
+    assert_eq!(reloaded, updated);
+
+    let mut invalid = BTreeMap::new();
+    invalid.insert("gguf".to_string(), "   ".to_string());
+    let err = store.update(PartialAppSettings {
+        active_runtimes: Some(invalid),
+        ..Default::default()
+    });
+    assert!(matches!(err, Err(AppError::ErrValidation(_))));
 }

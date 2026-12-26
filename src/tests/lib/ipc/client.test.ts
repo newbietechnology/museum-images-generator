@@ -3,6 +3,7 @@ import {
   IpcAppError,
   cancelJob,
   cancelModelDownload,
+  checkRuntimeUpdates,
   clearCache,
   deleteModel,
   downloadModel,
@@ -10,14 +11,17 @@ import {
   getHardwareInfo,
   getImageInfo,
   importModel,
+  installRuntime,
   isIpcAppError,
   listJobs,
   listModels,
+  listRuntimes,
   logFrontendError,
   normalizeIpcError,
   resolveAppError,
   revealInExplorer,
   safeInvoke,
+  setActiveRuntime,
   setDefaultModel,
   submitSupportTicket,
 } from "$lib/ipc/client";
@@ -29,6 +33,8 @@ import type {
   JobSummary,
   KnownAppErrorCode,
   ModelInfo,
+  RuntimePackInfo,
+  RuntimeUpdateInfo,
   SupportTicketRequest,
   SupportTicketResponse,
 } from "$lib/types/ipc";
@@ -504,8 +510,26 @@ describe("IPC client — model manager command wrappers", () => {
       logicalCores: 16,
       totalMemoryMb: 32768,
       gpuName: "NVIDIA GeForce RTX 4070",
+      cpu: {
+        name: "AMD Ryzen 7 5800X",
+        arch: "x86_64",
+        logicalCores: 16,
+        simdFeatures: ["x86_64", "AVX", "AVX2"],
+        compatible: true,
+      },
+      ramMb: 32768,
+      vramMb: 12288,
+      gpus: [
+        {
+          name: "NVIDIA GeForce RTX 4070",
+          vendor: "nvidia",
+          vramMb: 12288,
+          hardwareAccelerated: true,
+        },
+      ],
       directmlAvailable: true,
       recommendedProvider: "direct_ml",
+      activeEp: "direct_ml",
     };
 
     mockInvoke.mockResolvedValueOnce(hardware);
@@ -549,6 +573,92 @@ describe("IPC client — model manager command wrappers", () => {
     ).rejects.toMatchObject({
       code: "ErrValidation",
       message: m.errors_validation_message(),
+    });
+  });
+
+  it("invokes runtime plugin IPC commands with typed payloads", async () => {
+    const pack: RuntimePackInfo = {
+      id: "llama-cpp-cpu-win-x64",
+      name: "CPU llama.cpp (Windows)",
+      format: "gguf",
+      backend_type: "cpu",
+      channel: "stable",
+      version: "b5420",
+      installed_version: "b5420",
+      description: "CPU runtime pack",
+      release_notes: "Initial release",
+      compatibility: "compatible",
+      compatibility_reason: null,
+      status: "installed",
+      size_bytes: 52_428_800,
+      license: "MIT",
+      installed_path: "C:\\AppData\\runtimes\\llama-cpp-cpu-win-x64\\b5420",
+      entrypoint_path:
+        "C:\\AppData\\runtimes\\llama-cpp-cpu-win-x64\\b5420\\llama-server.exe",
+      is_active: true,
+    };
+
+    mockInvoke.mockResolvedValueOnce([pack]);
+    await expect(listRuntimes("stable")).resolves.toEqual([pack]);
+    expect(mockInvoke).toHaveBeenLastCalledWith("list_runtimes", {
+      channel: "stable",
+    });
+
+    mockInvoke.mockResolvedValueOnce([pack]);
+    await expect(listRuntimes()).resolves.toEqual([pack]);
+    expect(mockInvoke).toHaveBeenLastCalledWith("list_runtimes", {});
+
+    mockInvoke.mockResolvedValueOnce(pack);
+    await expect(installRuntime(pack.id, "beta")).resolves.toEqual(pack);
+    expect(mockInvoke).toHaveBeenLastCalledWith("install_runtime", {
+      runtimeId: pack.id,
+      channel: "beta",
+    });
+
+    const updatedSettings = {
+      theme: "system" as const,
+      locale: "en" as const,
+      font_size: "md" as const,
+      execution_provider: "auto" as const,
+      model_storage_dir: "C:\\AppData\\models",
+      default_models: {},
+      active_runtimes: { gguf: pack.id },
+      runtime_update_channel: "stable" as const,
+      runtime_auto_update: true,
+      output: {
+        default_output_dir: null,
+        filename_suffix: "_processed",
+        conflict_policy: "auto_rename" as const,
+      },
+      max_concurrent_jobs: 2,
+    };
+    mockInvoke.mockResolvedValueOnce(updatedSettings);
+    await expect(setActiveRuntime("gguf", pack.id)).resolves.toEqual(
+      updatedSettings,
+    );
+    expect(mockInvoke).toHaveBeenLastCalledWith("set_active_runtime", {
+      runtimeFormat: "gguf",
+      runtimeId: pack.id,
+    });
+
+    const updates: RuntimeUpdateInfo[] = [
+      {
+        runtime_id: pack.id,
+        name: pack.name,
+        backend_type: "cpu",
+        channel: "beta",
+        installed_version: "b5420",
+        latest_version: "b5510-beta",
+        update_available: true,
+        release_notes: "Beta update",
+        size_bytes: pack.size_bytes,
+        compatibility: "compatible",
+      },
+    ];
+    mockInvoke.mockResolvedValueOnce(updates);
+    await expect(checkRuntimeUpdates("beta")).resolves.toEqual(updates);
+    expect(mockInvoke).toHaveBeenLastCalledWith("check_runtime_updates", {
+      channel: "beta",
     });
   });
 });

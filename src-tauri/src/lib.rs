@@ -12,6 +12,9 @@ use crate::services::logger::{LogLevel, init_logger, log_backend};
 use crate::services::model_manager::download::TauriModelDownloadEmitter;
 use crate::services::model_manager::{DEFAULT_MODELS_SUBDIR, ModelManager};
 use crate::services::ort_runtime::{DEFAULT_IDLE_SWEEP_INTERVAL, OrtRuntime};
+use crate::services::runtime_manager::{
+    DEFAULT_RUNTIMES_SUBDIR, RuntimeManager, TauriRuntimeDownloadEmitter,
+};
 use std::sync::Arc;
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
@@ -44,7 +47,23 @@ pub fn run() {
             let default_models_dir = app.path().app_data_dir()?.join(DEFAULT_MODELS_SUBDIR);
             let model_emitter = Arc::new(TauriModelDownloadEmitter::new(app.handle().clone()));
             let model_manager = ModelManager::new(store.clone(), default_models_dir, model_emitter);
+            if let Err(err) = model_manager.ensure_canonical_storage_dir() {
+                log_backend(
+                    LogLevel::Warn,
+                    "services::model_manager",
+                    None,
+                    &format!(
+                        "Failed to persist canonical model_storage_dir ({}): {err}",
+                        err.code()
+                    ),
+                );
+            }
             app.manage(model_manager.clone());
+
+            let default_runtimes_dir = app.path().app_data_dir()?.join(DEFAULT_RUNTIMES_SUBDIR);
+            let runtime_emitter = Arc::new(TauriRuntimeDownloadEmitter::new(app.handle().clone()));
+            let runtime_manager = RuntimeManager::new(default_runtimes_dir, runtime_emitter);
+            app.manage(runtime_manager);
 
             let ort_runtime = OrtRuntime::new(store, model_manager.clone());
             app.manage(ort_runtime.clone());
@@ -97,6 +116,10 @@ pub fn run() {
             commands::settings::update_settings,
             commands::settings::get_hardware_info,
             commands::settings::clear_cache,
+            commands::runtimes::list_runtimes,
+            commands::runtimes::install_runtime,
+            commands::runtimes::set_active_runtime,
+            commands::runtimes::check_runtime_updates,
             commands::support::log_frontend_error,
             commands::support::submit_support_ticket
         ])

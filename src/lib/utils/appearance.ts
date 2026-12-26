@@ -103,6 +103,14 @@ export function mergeAppSettings(
       patch.default_models !== undefined
         ? { ...patch.default_models }
         : { ...current.default_models },
+    active_runtimes:
+      patch.active_runtimes !== undefined
+        ? { ...patch.active_runtimes }
+        : { ...current.active_runtimes },
+    runtime_update_channel:
+      patch.runtime_update_channel ?? current.runtime_update_channel,
+    runtime_auto_update:
+      patch.runtime_auto_update ?? current.runtime_auto_update,
     max_concurrent_jobs: patch.max_concurrent_jobs ?? current.max_concurrent_jobs,
     output: {
       ...current.output,
