@@ -13,10 +13,13 @@ import {
   type AppSettings,
   type ExecutionProvider,
   type FontSize,
+  type ModelQualityTier,
   type PartialAppSettings,
   type ResolvedTheme,
+  type RuntimeChannel,
   type ThemeMode,
 } from "$lib/types/settings";
+import { isModelQualityTier } from "$lib/utils/models";
 import {
   THEME_MEDIA_QUERY,
   detectOsLocale,
@@ -27,6 +30,13 @@ import {
 
 const BROWSER_APPEARANCE_STORAGE_KEY = "mig:appearance";
 const LOCALE_INITIALIZED_STORAGE_KEY = "mig:locale-initialized";
+// shortcut: frontend-only localStorage persistence until Rust AppSettings adds model_quality_tier
+const MODEL_QUALITY_TIER_STORAGE_KEY = "mig:model-quality-tier";
+
+function readStoredQualityTier(): ModelQualityTier {
+  const raw = readStorageItem(MODEL_QUALITY_TIER_STORAGE_KEY);
+  return isModelQualityTier(raw) ? raw : "balanced";
+}
 
 function readNavigatorLanguages(): readonly string[] {
   if (typeof navigator === "undefined") {
@@ -100,6 +110,7 @@ function persistBrowserAppearanceFallback(settings: AppSettings): void {
 
 export function createSettingsStore() {
   let settings = $state<AppSettings>(structuredClone(DEFAULT_APP_SETTINGS));
+  let modelQualityTier = $state<ModelQualityTier>(readStoredQualityTier());
   let hydrated = $state(false);
   let loading = $state(false);
   let systemPrefersDark = $state(readSystemPrefersDark());
@@ -234,6 +245,24 @@ export function createSettingsStore() {
     return update({ max_concurrent_jobs: clamped });
   }
 
+  function setRuntimeUpdateChannel(channel: RuntimeChannel): Promise<boolean> {
+    return update({ runtime_update_channel: channel });
+  }
+
+  function setRuntimeAutoUpdate(enabled: boolean): Promise<boolean> {
+    return update({ runtime_auto_update: enabled });
+  }
+
+  function setModelQualityTier(tier: ModelQualityTier): void {
+    modelQualityTier = tier;
+    writeStorageItem(MODEL_QUALITY_TIER_STORAGE_KEY, tier);
+  }
+
+  function syncFromBackend(next: AppSettings): void {
+    settings = next;
+    syncEnvironment();
+  }
+
   function bindSystemThemeListener(): () => void {
     if (
       typeof window === "undefined" ||
@@ -263,6 +292,7 @@ export function createSettingsStore() {
 
   function reset(): void {
     settings = structuredClone(DEFAULT_APP_SETTINGS);
+    modelQualityTier = readStoredQualityTier();
     hydrated = false;
     loading = false;
     error = null;
@@ -301,6 +331,18 @@ export function createSettingsStore() {
     get modelStorageDir(): string | null {
       return settings.model_storage_dir;
     },
+    get activeRuntimes(): Record<string, string> {
+      return settings.active_runtimes;
+    },
+    get runtimeUpdateChannel(): RuntimeChannel {
+      return settings.runtime_update_channel;
+    },
+    get runtimeAutoUpdate(): boolean {
+      return settings.runtime_auto_update;
+    },
+    get modelQualityTier(): ModelQualityTier {
+      return modelQualityTier;
+    },
     get resolvedTheme(): ResolvedTheme {
       return resolvedTheme;
     },
@@ -315,6 +357,10 @@ export function createSettingsStore() {
     setExecutionProvider,
     setModelStorageDir,
     setMaxConcurrentJobs,
+    setRuntimeUpdateChannel,
+    setRuntimeAutoUpdate,
+    setModelQualityTier,
+    syncFromBackend,
     bindSystemThemeListener,
     syncEnvironment,
     reset,

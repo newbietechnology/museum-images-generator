@@ -648,3 +648,109 @@ async fn set_active_runtime_validates_install_and_persists_in_config_store() {
 
     server.abort();
 }
+
+#[test]
+fn embedded_manifest_pins_verified_b13718_and_b13721_assets() {
+    let manifest = load_embedded_runtime_manifest().expect("embedded manifest should parse");
+    assert!(manifest.manifest_version >= 2);
+    assert_eq!(manifest.runtimes.len(), 8);
+
+    let stable_rocm = manifest
+        .runtimes
+        .iter()
+        .find(|entry| {
+            entry.id == "llama-cpp-rocm-win-x64" && entry.channel == RuntimeChannel::Stable
+        })
+        .expect("stable ROCm entry");
+    assert_eq!(stable_rocm.version, "b13718");
+    assert!(
+        stable_rocm
+            .url
+            .contains("llama-b13718-bin-win-rocm-10.0-x64.zip")
+    );
+
+    let beta_cpu = manifest
+        .runtimes
+        .iter()
+        .find(|entry| entry.id == "llama-cpp-cpu-win-x64" && entry.channel == RuntimeChannel::Beta)
+        .expect("beta CPU entry");
+    assert_eq!(beta_cpu.version, "b13721");
+    assert!(beta_cpu.url.contains("llama-b13721-bin-win-cpu-x64.zip"));
+
+    for entry in &manifest.runtimes {
+        assert_ne!(
+            entry.sha256,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+}
+
+#[tokio::test]
+async fn http_404_download_returns_actionable_validation_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        }
+    });
+
+    let temp = TempDirGuard::new("http-404");
+    let cpu_entry = RuntimeManifestEntry {
+        id: "llama-cpp-cpu-win-x64".into(),
+        name: "CPU llama.cpp (Windows)".into(),
+        format: RuntimeFormat::Gguf,
+        backend_type: RuntimeBackendType::Cpu,
+        channel: RuntimeChannel::Stable,
+        version: "b13718".into(),
+        description: "CPU runtime".into(),
+        release_notes: "Notes".into(),
+        url: format!("http://{addr}/missing.zip"),
+        sha256: "a".repeat(64),
+        size_bytes: 1024,
+        license: "MIT".into(),
+        archive_filename: "missing.zip".into(),
+        entrypoint_binary: "llama-server.exe".into(),
+        required_simd: vec!["x86_64".into()],
+        min_vram_mb: 0,
+    };
+
+    let manager = RuntimeManager::with_dependencies(
+        temp.path.join("runtimes"),
+        RuntimeManagerDependencies {
+            manifest_override: Some(RuntimeManifest {
+                manifest_version: 2,
+                updated_at: "2026-12-26T10:00:00Z".into(),
+                runtimes: vec![cpu_entry.clone()],
+            }),
+            hardware_override: Some(mock_survey(vec![], vec!["x86_64"], true)),
+            disk_checker: Arc::new(FixedDiskChecker(1024 * 1024)),
+            emitter: Arc::new(RecordingEmitter::default()),
+            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
+            http_client: reqwest::Client::new(),
+        },
+    );
+
+    let err = manager
+        .install_runtime(&cpu_entry.id, Some(RuntimeChannel::Stable))
+        .await
+        .expect_err("404 should fail");
+    match err {
+        AppError::ErrValidation(msg) => {
+            assert!(msg.contains("404"), "unexpected message: {msg}");
+            assert!(
+                msg.contains("release asset not found on server"),
+                "unexpected message: {msg}"
+            );
+        }
+        other => panic!("expected ErrValidation for HTTP 404, got {other:?}"),
+    }
+
+    server.abort();
+}

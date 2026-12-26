@@ -134,6 +134,9 @@ export function resolveSettingsTabFromHash(
   if (normalized === "models" || normalized === "model") {
     return "model";
   }
+  if (normalized === "hardware") {
+    return "hardware";
+  }
   if (normalized === "runtime" || normalized === "runtimes") {
     return "runtime";
   }

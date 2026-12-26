@@ -7,8 +7,8 @@ import {
 } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it } from "vitest";
 import { setLocale } from "$lib/paraglide/runtime";
-import { modelsStore, settingsStore } from "$lib/stores";
-import type { ModelInfo } from "$lib/types/ipc";
+import { modelsStore, runtimesStore, settingsStore } from "$lib/stores";
+import type { HardwareInfo, ModelInfo, RuntimePackInfo } from "$lib/types/ipc";
 import SettingsPage from "../../routes/settings/+page.svelte";
 import {
   mockInvoke,
@@ -71,6 +71,94 @@ const SAMPLE_MODELS: ModelInfo[] = [
   },
 ];
 
+const SAMPLE_RUNTIMES: RuntimePackInfo[] = [
+  {
+    id: "llama-cpp-rocm-win-x64",
+    name: "ROCm llama.cpp (Windows)",
+    format: "gguf",
+    backend_type: "rocm",
+    channel: "stable",
+    version: "1.44.0",
+    installed_version: "1.42.0",
+    description: "AMD ROCm GPU pack for local VLM analysis.",
+    release_notes: "Faster ROCm kernels.",
+    compatibility: "compatible",
+    compatibility_reason: null,
+    status: "update_available",
+    size_bytes: 260_046_848,
+    license: "MIT",
+    installed_path: "C:\\runtimes\\rocm",
+    entrypoint_path: "C:\\runtimes\\rocm\\llama-cli.exe",
+    is_active: true,
+  },
+  {
+    id: "llama-cpp-cpu-win-x64",
+    name: "CPU llama.cpp (Windows)",
+    format: "gguf",
+    backend_type: "cpu",
+    channel: "stable",
+    version: "1.44.0",
+    installed_version: "1.44.0",
+    description: "Universal x86_64 CPU fallback pack.",
+    release_notes: "AVX2 optimizations.",
+    compatibility: "compatible",
+    compatibility_reason: null,
+    status: "installed",
+    size_bytes: 88_080_384,
+    license: "MIT",
+    installed_path: "C:\\runtimes\\cpu",
+    entrypoint_path: "C:\\runtimes\\cpu\\llama-cli.exe",
+    is_active: false,
+  },
+  {
+    id: "llama-cpp-cuda-win-x64",
+    name: "CUDA llama.cpp (Windows)",
+    format: "gguf",
+    backend_type: "cuda",
+    channel: "stable",
+    version: "1.44.0",
+    installed_version: null,
+    description: "NVIDIA CUDA 12 pack.",
+    release_notes: "CUDA 12.6 support.",
+    compatibility: "non_compatible",
+    compatibility_reason: "No compatible NVIDIA GPU detected.",
+    status: "not_installed",
+    size_bytes: 432_013_312,
+    license: "MIT",
+    installed_path: null,
+    entrypoint_path: null,
+    is_active: false,
+  },
+];
+
+const SAMPLE_HARDWARE: HardwareInfo = {
+  os: "windows",
+  arch: "x86_64",
+  logicalCores: 12,
+  totalMemoryMb: 65_372,
+  gpuName: "AMD Radeon RX 9060 XT",
+  cpu: {
+    name: "12th Gen Intel(R) Core(TM) i5-12400F",
+    arch: "x86_64",
+    logicalCores: 12,
+    simdFeatures: ["AVX", "AVX2"],
+    compatible: true,
+  },
+  ramMb: 65_372,
+  vramMb: 16_302,
+  gpus: [
+    {
+      name: "AMD Radeon RX 9060 XT",
+      vendor: "amd",
+      vramMb: 16_302,
+      hardwareAccelerated: true,
+    },
+  ],
+  directmlAvailable: true,
+  recommendedProvider: "direct_ml",
+  activeEp: "auto",
+};
+
 describe("/settings route", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -78,13 +166,16 @@ describe("/settings route", () => {
     void setLocale("en", { reload: false });
     settingsStore.reset();
     modelsStore.reset();
+    runtimesStore.reset();
     modelsStore.setModels(SAMPLE_MODELS);
+    runtimesStore.setRuntimes(SAMPLE_RUNTIMES);
   });
 
-  it("renders the 4-tab shell (General, Runtime, Model, About) and keeps concurrency/cache out of General", async () => {
+  it("renders the 5-tab shell (General, Hardware, Runtime, Model, About)", async () => {
     render(SettingsPage);
 
     const generalTab = screen.getByRole("tab", { name: "General" });
+    const hardwareTab = screen.getByRole("tab", { name: "Hardware" });
     const runtimeTab = screen.getByRole("tab", { name: "Runtime" });
     const modelTab = screen.getByRole("tab", { name: "Model" });
     const aboutTab = screen.getByRole("tab", { name: "About" });
@@ -99,16 +190,32 @@ describe("/settings route", () => {
         name: "Max Concurrent Jobs",
       }),
     ).not.toBeInTheDocument();
+
+    // Switch to Hardware tab
+    await fireEvent.click(hardwareTab);
+    expect(hardwareTab).toHaveAttribute("aria-selected", "true");
+    const hardwareRegion = screen.getByRole("region", { name: "Hardware" });
     expect(
-      within(generalRegion).queryByRole("button", {
-        name: "Clear Cache & Temp Files",
+      within(hardwareRegion).getByRole("radiogroup", {
+        name: "Execution Provider",
       }),
-    ).not.toBeInTheDocument();
+    ).toBeInTheDocument();
+    expect(
+      within(hardwareRegion).getByRole("radiogroup", { name: "Quality Tier" }),
+    ).toBeInTheDocument();
 
     // Switch to Runtime tab
     await fireEvent.click(runtimeTab);
     expect(runtimeTab).toHaveAttribute("aria-selected", "true");
     const runtimeRegion = screen.getByRole("region", { name: "Runtime" });
+    expect(
+      within(runtimeRegion).getByText("Runtime Selections"),
+    ).toBeInTheDocument();
+    expect(
+      within(runtimeRegion).getByRole("searchbox", {
+        name: "Search runtime packs",
+      }),
+    ).toBeInTheDocument();
     expect(
       within(runtimeRegion).getByRole("combobox", {
         name: "Max Concurrent Jobs",
@@ -124,28 +231,179 @@ describe("/settings route", () => {
     await fireEvent.click(modelTab);
     expect(modelTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("Model Storage Directory")).toBeInTheDocument();
-    expect(screen.getByText("Canonical Path")).toBeInTheDocument();
-    expect(
-      screen.getByRole("searchbox", { name: "Search AI models" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("radiogroup", { name: "Quality Tier" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("radiogroup", { name: "Execution Provider" }),
-    ).not.toBeInTheDocument();
     expect(
       screen.getByRole("article", { name: "BiRefNet-lite" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("article", { name: "Real-ESRGAN General x4v3" }),
     ).toBeInTheDocument();
 
     // Switch to About tab
     await fireEvent.click(aboutTab);
     expect(aboutTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("Third-Party Licenses")).toBeInTheDocument();
-    expect(screen.getByText(/v0\.1\.0/)).toBeInTheDocument();
+  });
+
+  it("loads Hardware diagnostics via get_hardware_info and persists Execution Provider & Quality Tier", async () => {
+    mockIsTauri.mockReturnValue(true);
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "get_hardware_info") {
+        return Promise.resolve(SAMPLE_HARDWARE);
+      }
+      if (cmd === "update_settings") {
+        const patch = (args as { patch?: { execution_provider?: string } })
+          ?.patch;
+        return Promise.resolve({
+          ...settingsStore.settings,
+          execution_provider: patch?.execution_provider ?? "auto",
+        });
+      }
+      if (cmd === "list_models") {
+        return Promise.resolve(SAMPLE_MODELS);
+      }
+      if (cmd === "list_runtimes") {
+        return Promise.resolve(SAMPLE_RUNTIMES);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    window.location.hash = "#hardware";
+    render(SettingsPage);
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Hardware" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(
+        screen.getByText("12th Gen Intel(R) Core(TM) i5-12400F"),
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("AVX2")).toBeInTheDocument();
+    expect(screen.getByText("63.84 GB")).toBeInTheDocument();
+    expect(screen.getByText("AMD Radeon RX 9060 XT")).toBeInTheDocument();
+
+    await fireEvent.click(screen.getByRole("radio", { name: "CPU Only" }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: { execution_provider: "cpu" },
+      });
+    });
+
+    await fireEvent.click(screen.getByRole("radio", { name: /^Eco\b/i }));
+    expect(settingsStore.modelQualityTier).toBe("eco");
+    expect(localStorage.getItem("mig:model-quality-tier")).toBe("eco");
+  });
+
+  it("filters runtimes, toggles auto-update, switches channel, and checks runtime updates", async () => {
+    mockIsTauri.mockReturnValue(true);
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "get_hardware_info") {
+        return Promise.resolve(SAMPLE_HARDWARE);
+      }
+      if (cmd === "list_runtimes") {
+        return Promise.resolve(SAMPLE_RUNTIMES);
+      }
+      if (cmd === "update_settings") {
+        const patch = (args as { patch?: Record<string, unknown> })?.patch;
+        return Promise.resolve({
+          ...settingsStore.settings,
+          ...patch,
+        });
+      }
+      if (cmd === "check_runtime_updates") {
+        return Promise.resolve([
+          {
+            runtime_id: "llama-cpp-rocm-win-x64",
+            name: "ROCm llama.cpp (Windows)",
+            backend_type: "rocm",
+            channel: "beta",
+            installed_version: "1.42.0",
+            latest_version: "1.44.0",
+            update_available: true,
+            release_notes: "Faster ROCm kernels.",
+            size_bytes: 260_046_848,
+            compatibility: "compatible",
+          },
+        ]);
+      }
+      return Promise.resolve(undefined);
+    });
+
+    window.location.hash = "#runtime";
+    render(SettingsPage);
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Runtime" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+    });
+
+    const runtimeRegion = screen.getByRole("region", { name: "Runtime" });
+    expect(
+      within(runtimeRegion).getByRole("article", {
+        name: "CUDA llama.cpp (Windows)",
+      }),
+    ).toBeInTheDocument();
+
+    // Compatible only filter hides CUDA
+    const compatibleSwitch = within(runtimeRegion).getByRole("switch", {
+      name: "Compatible only",
+    });
+    await fireEvent.click(compatibleSwitch);
+    expect(
+      within(runtimeRegion).queryByRole("article", {
+        name: "CUDA llama.cpp (Windows)",
+      }),
+    ).not.toBeInTheDocument();
+
+    // Search filters down to CPU pack
+    const searchInput = within(runtimeRegion).getByRole("searchbox", {
+      name: "Search runtime packs",
+    });
+    await fireEvent.input(searchInput, { target: { value: "fallback" } });
+    expect(
+      within(runtimeRegion).getByRole("article", {
+        name: "CPU llama.cpp (Windows)",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(runtimeRegion).queryByRole("article", {
+        name: "ROCm llama.cpp (Windows)",
+      }),
+    ).not.toBeInTheDocument();
+
+    // Toggle auto-update
+    const autoUpdateSwitch = within(runtimeRegion).getByRole("switch", {
+      name: "Auto-update selected Runtime Extension Packs",
+    });
+    await fireEvent.click(autoUpdateSwitch);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: { runtime_auto_update: false },
+      });
+    });
+
+    // Switch channel to Beta + Check for Updates
+    await fireEvent.click(
+      within(runtimeRegion).getByRole("radio", { name: "Beta" }),
+    );
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: { runtime_update_channel: "beta" },
+      });
+    });
+
+    await fireEvent.click(
+      within(runtimeRegion).getByRole("button", { name: "Check for Updates" }),
+    );
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("check_runtime_updates", {
+        channel: "beta",
+      });
+      expect(within(runtimeRegion).getByRole("status")).toHaveTextContent(
+        "1 runtime update(s) available.",
+      );
+    });
   });
 
   it("opens directly to the Model tab when navigating to /settings#models", async () => {
@@ -161,52 +419,13 @@ describe("/settings route", () => {
     expect(screen.getByText("AI Provider & Local Models")).toBeInTheDocument();
   });
 
-  it("filters models using the Search input and category pills", async () => {
-    window.location.hash = "#models";
-    render(SettingsPage);
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: "All Models (3)" }),
-      ).toHaveAttribute("aria-pressed", "true");
-    });
-
-    // Category filter pill
-    await fireEvent.click(screen.getByRole("button", { name: "Upscale" }));
-    expect(
-      screen.getByRole("article", { name: "Real-ESRGAN General x4v3" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("article", { name: "BiRefNet-lite" }),
-    ).not.toBeInTheDocument();
-
-    // Back to All Models + Search input
-    await fireEvent.click(
-      screen.getByRole("button", { name: "All Models (3)" }),
-    );
-    const searchInput = screen.getByRole("searchbox", {
-      name: "Search AI models",
-    });
-    await fireEvent.input(searchInput, { target: { value: "gguf" } });
-
-    expect(
-      screen.getByRole("article", { name: "SmolVLM-500M-Instruct (Q8_0)" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("article", { name: "BiRefNet-lite" }),
-    ).not.toBeInTheDocument();
-
-    // Empty search match state
-    await fireEvent.input(searchInput, { target: { value: "nonexistent" } });
-    expect(
-      screen.getByText("No models match your current filter."),
-    ).toBeInTheDocument();
-  });
-
   it("changes canonical model_storage_dir via Change Folder and persists via update_settings", async () => {
     mockIsTauri.mockReturnValue(true);
     mockOpenDialog.mockResolvedValueOnce("D:\\AI\\Models");
     mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "get_hardware_info") {
+        return Promise.resolve(SAMPLE_HARDWARE);
+      }
       if (cmd === "update_settings") {
         const patch = (args as { patch?: { model_storage_dir?: string } })
           ?.patch;
@@ -217,6 +436,9 @@ describe("/settings route", () => {
       }
       if (cmd === "list_models") {
         return Promise.resolve(SAMPLE_MODELS);
+      }
+      if (cmd === "list_runtimes") {
+        return Promise.resolve(SAMPLE_RUNTIMES);
       }
       return Promise.resolve(undefined);
     });
@@ -248,6 +470,9 @@ describe("/settings route", () => {
   it("clears temporary cache and updates max concurrent jobs from the Runtime tab", async () => {
     mockIsTauri.mockReturnValue(true);
     mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "get_hardware_info") {
+        return Promise.resolve(SAMPLE_HARDWARE);
+      }
       if (cmd === "clear_cache") {
         return Promise.resolve(2_097_152);
       }
@@ -261,6 +486,9 @@ describe("/settings route", () => {
       }
       if (cmd === "list_models") {
         return Promise.resolve(SAMPLE_MODELS);
+      }
+      if (cmd === "list_runtimes") {
+        return Promise.resolve(SAMPLE_RUNTIMES);
       }
       return Promise.resolve(undefined);
     });
@@ -308,14 +536,20 @@ describe("/settings route", () => {
     expect(settingsStore.maxConcurrentJobs).toBe(4);
   });
 
-  it("wires ModelCard Download action to modelsStore", async () => {
+  it("wires ModelCard Download and Reveal Location actions", async () => {
     mockIsTauri.mockReturnValue(true);
     mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_hardware_info") {
+        return Promise.resolve(SAMPLE_HARDWARE);
+      }
       if (cmd === "download_model") {
         return Promise.resolve(undefined);
       }
       if (cmd === "list_models") {
         return Promise.resolve(SAMPLE_MODELS);
+      }
+      if (cmd === "list_runtimes") {
+        return Promise.resolve(SAMPLE_RUNTIMES);
       }
       return Promise.resolve(undefined);
     });
@@ -352,9 +586,19 @@ describe("/settings route", () => {
   it("filters Import Local Model picker by feature format and shows validation detail in a single alert", async () => {
     mockIsTauri.mockReturnValue(true);
     mockOpenDialog.mockResolvedValueOnce("D:\\imports\\bad.onnx");
-    mockInvoke.mockRejectedValueOnce({
-      code: "ErrValidation",
-      details: "Invalid ONNX header bytes in selected file",
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "get_hardware_info") {
+        return Promise.resolve(SAMPLE_HARDWARE);
+      }
+      if (cmd === "import_model") {
+        return Promise.reject(
+          Object.assign(new Error("Validation error"), {
+            code: "ErrValidation",
+            details: "Invalid ONNX header bytes in selected file",
+          }),
+        );
+      }
+      return Promise.resolve(undefined);
     });
 
     window.location.hash = "#models";

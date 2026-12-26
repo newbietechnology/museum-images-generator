@@ -152,7 +152,7 @@ impl RuntimeArchiveExtractor for DefaultRuntimeArchiveExtractor {
         drop(file);
 
         if read_len == 4 && header == ZIP_LOCAL_FILE_HEADER_SIG {
-            extract_stored_zip(verified_artifact, target_dir)?;
+            extract_zip_archive(verified_artifact, target_dir)?;
             let entrypoint = target_dir.join(&entry.entrypoint_binary);
             if !entrypoint.is_file() {
                 return Err(AppError::ErrValidation(format!(
@@ -1406,20 +1406,24 @@ async fn open_resumable_runtime_response(
                 .await
                 .map_err(|_| AppError::ErrNetworkOffline)?;
             if retry.status() != StatusCode::OK {
-                return Err(AppError::ErrValidation(format!(
-                    "Runtime download for '{}' failed with HTTP {}",
-                    entry.id,
-                    retry.status()
-                )));
+                return Err(format_runtime_http_error(&entry.id, retry.status()));
             }
             let total = retry.content_length().unwrap_or(entry.size_bytes);
             Ok((retry, 0, total))
         }
-        status => Err(AppError::ErrValidation(format!(
-            "Runtime download for '{}' failed with HTTP {status}",
-            entry.id
-        ))),
+        status => Err(format_runtime_http_error(&entry.id, status)),
     }
+}
+
+fn format_runtime_http_error(runtime_id: &str, status: StatusCode) -> AppError {
+    if status == StatusCode::NOT_FOUND || status == StatusCode::GONE {
+        return AppError::ErrValidation(format!(
+            "Runtime download for '{runtime_id}' failed with HTTP {status} (release asset not found on server; try checking for updates)"
+        ));
+    }
+    AppError::ErrValidation(format!(
+        "Runtime download for '{runtime_id}' failed with HTTP {status}"
+    ))
 }
 
 fn emit_cancelled(
@@ -1455,9 +1459,14 @@ fn emit_failed(
     });
 }
 
-/// Extracts uncompressed (stored, method `0`) ZIP entries safely into `target_dir`,
-/// rejecting any path traversal or unsupported compression method.
-fn extract_stored_zip(zip_path: &Path, target_dir: &Path) -> Result<(), AppError> {
+const ZIP_CENTRAL_DIR_HEADER_SIG: [u8; 4] = [0x50, 0x4B, 0x01, 0x02];
+const ZIP_EOCD_SIG: [u8; 4] = [0x50, 0x4B, 0x05, 0x06];
+
+/// Extracts a SHA-256-verified ZIP archive into `target_dir`.
+/// Uses the pure-Rust stored extractor for uncompressed (`method = 0`) archives and falls back
+/// to system `tar.exe` for DEFLATE (`method = 8`) archives after validating every central
+/// directory entry against path traversal and symlinks.
+fn extract_zip_archive(zip_path: &Path, target_dir: &Path) -> Result<(), AppError> {
     let bytes = fs::read(zip_path).map_err(|err| {
         AppError::ErrOutputNotWritable(format!(
             "Failed to read verified runtime archive '{}': {err}",
@@ -1465,6 +1474,186 @@ fn extract_stored_zip(zip_path: &Path, target_dir: &Path) -> Result<(), AppError
         ))
     })?;
 
+    if !zip_requires_deflate_extractor(&bytes)? {
+        return extract_stored_zip_bytes(&bytes, target_dir);
+    }
+
+    validate_zip_central_directory(&bytes)?;
+    extract_deflate_zip_with_tar(zip_path, target_dir)
+}
+
+fn zip_requires_deflate_extractor(bytes: &[u8]) -> Result<bool, AppError> {
+    if bytes.len() < 30 || bytes[0..4] != ZIP_LOCAL_FILE_HEADER_SIG {
+        return Err(AppError::ErrValidation(
+            "Truncated ZIP local file header in runtime archive".to_string(),
+        ));
+    }
+
+    let mut offset = 0usize;
+    while offset + 4 <= bytes.len() && bytes[offset..offset + 4] == ZIP_LOCAL_FILE_HEADER_SIG {
+        if offset + 30 > bytes.len() {
+            return Err(AppError::ErrValidation(
+                "Truncated ZIP local file header in runtime archive".to_string(),
+            ));
+        }
+        let flags = u16::from_le_bytes([bytes[offset + 6], bytes[offset + 7]]);
+        let method = u16::from_le_bytes([bytes[offset + 8], bytes[offset + 9]]);
+        if method == 8 || (flags & 0x0008) != 0 {
+            return Ok(true);
+        }
+        if method != 0 {
+            return Err(AppError::ErrValidation(format!(
+                "Unsupported ZIP compression method {method} in runtime archive"
+            )));
+        }
+        let compressed_size = u32::from_le_bytes([
+            bytes[offset + 18],
+            bytes[offset + 19],
+            bytes[offset + 20],
+            bytes[offset + 21],
+        ]) as usize;
+        let name_len = u16::from_le_bytes([bytes[offset + 26], bytes[offset + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[offset + 28], bytes[offset + 29]]) as usize;
+        let next = offset
+            .saturating_add(30)
+            .saturating_add(name_len)
+            .saturating_add(extra_len)
+            .saturating_add(compressed_size);
+        if next > bytes.len() {
+            return Err(AppError::ErrValidation(
+                "Truncated ZIP entry payload in runtime archive".to_string(),
+            ));
+        }
+        offset = next;
+    }
+
+    Ok(false)
+}
+
+fn validate_zip_central_directory(bytes: &[u8]) -> Result<(), AppError> {
+    let min_eocd = 22usize;
+    if bytes.len() < min_eocd {
+        return Err(AppError::ErrValidation(
+            "Invalid runtime ZIP archive: missing end-of-central-directory record".to_string(),
+        ));
+    }
+
+    let search_start = bytes.len().saturating_sub(65_535 + min_eocd);
+    let eocd_pos = (search_start..=bytes.len() - min_eocd)
+        .rev()
+        .find(|&pos| bytes[pos..pos + 4] == ZIP_EOCD_SIG)
+        .ok_or_else(|| {
+            AppError::ErrValidation(
+                "Invalid runtime ZIP archive: central directory not found".to_string(),
+            )
+        })?;
+
+    let entry_count = u16::from_le_bytes([bytes[eocd_pos + 10], bytes[eocd_pos + 11]]) as usize;
+    let cd_size = u32::from_le_bytes([
+        bytes[eocd_pos + 12],
+        bytes[eocd_pos + 13],
+        bytes[eocd_pos + 14],
+        bytes[eocd_pos + 15],
+    ]) as usize;
+    let cd_offset = u32::from_le_bytes([
+        bytes[eocd_pos + 16],
+        bytes[eocd_pos + 17],
+        bytes[eocd_pos + 18],
+        bytes[eocd_pos + 19],
+    ]) as usize;
+
+    let cd_end = cd_offset.checked_add(cd_size).ok_or_else(|| {
+        AppError::ErrValidation("Invalid ZIP central directory bounds".to_string())
+    })?;
+    if cd_end > bytes.len() || entry_count == 0 {
+        return Err(AppError::ErrValidation(
+            "Runtime ZIP archive has invalid or empty central directory".to_string(),
+        ));
+    }
+
+    let mut pos = cd_offset;
+    for _ in 0..entry_count {
+        if pos + 46 > cd_end || bytes[pos..pos + 4] != ZIP_CENTRAL_DIR_HEADER_SIG {
+            return Err(AppError::ErrValidation(
+                "Corrupt ZIP central directory entry in runtime archive".to_string(),
+            ));
+        }
+        let method = u16::from_le_bytes([bytes[pos + 10], bytes[pos + 11]]);
+        if method != 0 && method != 8 {
+            return Err(AppError::ErrValidation(format!(
+                "Unsupported ZIP compression method {method} in runtime archive"
+            )));
+        }
+        let name_len = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[pos + 30], bytes[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([bytes[pos + 32], bytes[pos + 33]]) as usize;
+        let external_attr = u32::from_le_bytes([
+            bytes[pos + 38],
+            bytes[pos + 39],
+            bytes[pos + 40],
+            bytes[pos + 41],
+        ]);
+        let unix_mode = (external_attr >> 16) & 0o170000;
+        if unix_mode == 0o120000 {
+            return Err(AppError::ErrValidation(
+                "Rejected symlink entry in runtime ZIP archive".to_string(),
+            ));
+        }
+
+        let name_start = pos + 46;
+        let name_end = name_start + name_len;
+        if name_end > cd_end {
+            return Err(AppError::ErrValidation(
+                "Truncated filename in ZIP central directory".to_string(),
+            ));
+        }
+        let raw_name = std::str::from_utf8(&bytes[name_start..name_end]).map_err(|err| {
+            AppError::ErrValidation(format!("Invalid UTF-8 path in runtime ZIP archive: {err}"))
+        })?;
+        sanitize_archive_relative_path(raw_name)?;
+
+        pos = name_end + extra_len + comment_len;
+    }
+
+    Ok(())
+}
+
+fn extract_deflate_zip_with_tar(zip_path: &Path, target_dir: &Path) -> Result<(), AppError> {
+    let mut cmd = std::process::Command::new(if cfg!(windows) { "tar.exe" } else { "tar" });
+    cmd.arg("-xf").arg(zip_path).arg("-C").arg(target_dir);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = cmd.output().map_err(|err| {
+        AppError::ErrOutputNotWritable(format!(
+            "Failed to invoke system archive extractor for runtime pack: {err}"
+        ))
+    })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let summary = stderr.trim();
+        return Err(AppError::ErrValidation(if summary.is_empty() {
+            format!(
+                "Runtime archive extraction failed with exit status {}",
+                output.status
+            )
+        } else {
+            format!("Runtime archive extraction failed: {summary}")
+        }));
+    }
+
+    Ok(())
+}
+
+/// Extracts uncompressed (stored, method `0`) ZIP entries safely into `target_dir`,
+/// rejecting any path traversal or unsupported compression method.
+fn extract_stored_zip_bytes(bytes: &[u8], target_dir: &Path) -> Result<(), AppError> {
     let mut offset = 0usize;
     let mut extracted_any = false;
 

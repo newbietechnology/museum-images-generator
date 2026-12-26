@@ -2,22 +2,32 @@
   import { onMount } from "svelte";
   import SettingsAboutTab from "$lib/components/settings/SettingsAboutTab.svelte";
   import SettingsGeneralTab from "$lib/components/settings/SettingsGeneralTab.svelte";
+  import SettingsHardwareTab from "$lib/components/settings/SettingsHardwareTab.svelte";
   import SettingsHeader from "$lib/components/settings/SettingsHeader.svelte";
   import SettingsModelTab from "$lib/components/settings/SettingsModelTab.svelte";
   import SettingsRuntimeTab from "$lib/components/settings/SettingsRuntimeTab.svelte";
   import * as Tabs from "$lib/components/ui/tabs";
   import {
     clearCache,
+    getHardwareInfo,
+    isTauriRuntime,
     pickFilesDialog,
     pickFolderDialog,
     revealInExplorer,
   } from "$lib/ipc";
   import * as m from "$lib/paraglide/messages";
-  import { modelsStore, settingsStore } from "$lib/stores";
-  import type { ModelFeature } from "$lib/types/ipc";
+  import { modelsStore, runtimesStore, settingsStore } from "$lib/stores";
+  import type {
+    HardwareInfo,
+    ModelFeature,
+    RuntimeChannel,
+    RuntimePackInfo,
+  } from "$lib/types/ipc";
   import type {
     AppLocale,
+    ExecutionProvider,
     FontSize,
+    ModelQualityTier,
     SettingsTabId,
     ThemeMode,
   } from "$lib/types/settings";
@@ -28,6 +38,9 @@
   } from "$lib/utils/models";
 
   let activeTab = $state<SettingsTabId>("general");
+  let hardwareInfo = $state<HardwareInfo | null>(null);
+  let loadingHardware = $state(false);
+  let hardwareError = $state<string | null>(null);
   let clearingCache = $state(false);
   let cacheFeedback = $state<string | null>(null);
   let cacheError = $state<string | null>(null);
@@ -35,6 +48,22 @@
   let importingModel = $state(false);
   let storageStatusMessage = $state<string | null>(null);
   let storageErrorMessage = $state<string | null>(null);
+
+  async function loadHardwareInfo(): Promise<void> {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    loadingHardware = true;
+    hardwareError = null;
+    try {
+      hardwareInfo = await getHardwareInfo();
+    } catch (err) {
+      hardwareError =
+        err instanceof Error ? err.message : m.errors_unknown_message();
+    } finally {
+      loadingHardware = false;
+    }
+  }
 
   onMount(() => {
     const syncTabFromHash = () => {
@@ -45,8 +74,12 @@
     };
 
     syncTabFromHash();
+    void loadHardwareInfo();
     if (!modelsStore.hydrated) {
       void modelsStore.refresh();
+    }
+    if (!runtimesStore.hydrated) {
+      void runtimesStore.refresh(settingsStore.runtimeUpdateChannel);
     }
 
     window.addEventListener("hashchange", syncTabFromHash);
@@ -58,6 +91,7 @@
   function handleTabChange(next: string): void {
     if (
       next === "general" ||
+      next === "hardware" ||
       next === "runtime" ||
       next === "model" ||
       next === "about"
@@ -76,6 +110,49 @@
 
   function handleFontSizeChange(fontSize: FontSize): void {
     void settingsStore.setFontSize(fontSize);
+  }
+
+  function handleExecutionProviderChange(provider: ExecutionProvider): void {
+    void settingsStore.setExecutionProvider(provider);
+  }
+
+  function handleModelQualityTierChange(tier: ModelQualityTier): void {
+    settingsStore.setModelQualityTier(tier);
+  }
+
+  function handleResetHardwareDefaults(): void {
+    const recommended = hardwareInfo?.recommendedProvider ?? "auto";
+    void settingsStore.setExecutionProvider(recommended);
+    settingsStore.setModelQualityTier("balanced");
+  }
+
+  function handleActiveRuntimeChange(runtimeId: string): void {
+    void runtimesStore.setActive("gguf", runtimeId);
+  }
+
+  function handleSetActiveRuntimeCard(pack: RuntimePackInfo): void {
+    void runtimesStore.setActive(pack.format, pack.id);
+  }
+
+  function handleRuntimeAutoUpdateChange(enabled: boolean): void {
+    void settingsStore.setRuntimeAutoUpdate(enabled);
+  }
+
+  async function handleRuntimeChannelChange(
+    channel: RuntimeChannel,
+  ): Promise<void> {
+    const updated = await settingsStore.setRuntimeUpdateChannel(channel);
+    if (updated) {
+      await runtimesStore.refresh(channel);
+    }
+  }
+
+  function handleCheckRuntimeUpdates(): void {
+    void runtimesStore.checkUpdates(settingsStore.runtimeUpdateChannel);
+  }
+
+  function handleInstallRuntime(runtimeId: string): void {
+    void runtimesStore.install(runtimeId, settingsStore.runtimeUpdateChannel);
   }
 
   function handleMaxConcurrentJobsChange(count: number): void {
@@ -208,13 +285,19 @@
     >
       <Tabs.List
         variant="line"
-        class="h-auto w-full justify-start gap-1 rounded-none border-b border-border bg-transparent p-0"
+        class="h-auto w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-border bg-transparent p-0"
       >
         <Tabs.Trigger
           value="general"
           class="flex-none rounded-none px-4 py-2.5 text-sm font-medium text-muted-foreground after:bottom-0 after:bg-primary data-active:font-semibold data-active:text-foreground"
         >
           {m.settings_tab_general()}
+        </Tabs.Trigger>
+        <Tabs.Trigger
+          value="hardware"
+          class="flex-none rounded-none px-4 py-2.5 text-sm font-medium text-muted-foreground after:bottom-0 after:bg-primary data-active:font-semibold data-active:text-foreground"
+        >
+          {m.settings_tab_hardware()}
         </Tabs.Trigger>
         <Tabs.Trigger
           value="runtime"
@@ -247,8 +330,37 @@
         />
       </Tabs.Content>
 
+      <Tabs.Content value="hardware">
+        <SettingsHardwareTab
+          {hardwareInfo}
+          loading={loadingHardware}
+          error={hardwareError}
+          executionProvider={settingsStore.executionProvider}
+          modelQualityTier={settingsStore.modelQualityTier}
+          onExecutionProviderChange={handleExecutionProviderChange}
+          onModelQualityTierChange={handleModelQualityTierChange}
+          onResetHardwareDefaults={handleResetHardwareDefaults}
+        />
+      </Tabs.Content>
+
       <Tabs.Content value="runtime">
         <SettingsRuntimeTab
+          runtimes={runtimesStore.runtimes}
+          activeGgufRuntimeId={settingsStore.activeRuntimes.gguf ?? null}
+          runtimeAutoUpdate={settingsStore.runtimeAutoUpdate}
+          runtimeUpdateChannel={settingsStore.runtimeUpdateChannel}
+          checkingUpdates={runtimesStore.checkingUpdates}
+          lastUpdateCheckCount={runtimesStore.lastUpdateCheckCount}
+          runtimeError={runtimesStore.error}
+          getProgress={runtimesStore.getProgress}
+          getRuntimeError={runtimesStore.getRuntimeError}
+          isBusy={runtimesStore.isBusy}
+          onActiveRuntimeChange={handleActiveRuntimeChange}
+          onRuntimeAutoUpdateChange={handleRuntimeAutoUpdateChange}
+          onRuntimeChannelChange={handleRuntimeChannelChange}
+          onCheckUpdates={handleCheckRuntimeUpdates}
+          onInstallRuntime={handleInstallRuntime}
+          onSetActiveRuntimeCard={handleSetActiveRuntimeCard}
           maxConcurrentJobs={settingsStore.maxConcurrentJobs}
           {clearingCache}
           {cacheFeedback}
