@@ -170,7 +170,7 @@ impl Default for RemoveBgOptions {
             conflict_policy: None,
             preserve_folder_structure: false,
             edge_feather_px: DEFAULT_EDGE_FEATHER_PX,
-            edge_decontaminate: false,
+            edge_decontaminate: true,
         }
     }
 }
