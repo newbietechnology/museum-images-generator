@@ -1,6 +1,9 @@
-use museum_image_generator_lib::model::provider::{ExecutionProvider, HardwareInfo};
+use museum_image_generator_lib::model::provider::{
+    CpuInfo, ExecutionProvider, GpuInfo, GpuVendor, HardwareInfo, HardwareSurvey,
+};
 use museum_image_generator_lib::services::hardware::{
-    detect_hardware_info, is_software_display_adapter, recommend_provider,
+    classify_gpu_vendor, detect_cpu_info, detect_hardware_info, is_cpu_compatible,
+    is_software_display_adapter, recommend_provider, survey_hardware,
 };
 
 #[test]
@@ -61,4 +64,86 @@ fn software_display_adapter_and_provider_recommendation_helpers_work() {
 
     assert_eq!(recommend_provider(true), ExecutionProvider::DirectMl);
     assert_eq!(recommend_provider(false), ExecutionProvider::Cpu);
+}
+
+#[test]
+fn gpu_vendor_classification_and_cpu_compatibility_helpers_work() {
+    assert_eq!(
+        classify_gpu_vendor(Some(0x10DE), "Unknown Adapter"),
+        GpuVendor::Nvidia
+    );
+    assert_eq!(
+        classify_gpu_vendor(Some(0x1002), "Unknown Adapter"),
+        GpuVendor::Amd
+    );
+    assert_eq!(
+        classify_gpu_vendor(Some(0x8086), "Unknown Adapter"),
+        GpuVendor::Intel
+    );
+    assert_eq!(
+        classify_gpu_vendor(None, "NVIDIA GeForce RTX 4080"),
+        GpuVendor::Nvidia
+    );
+    assert_eq!(
+        classify_gpu_vendor(None, "AMD Radeon RX 7900 XTX"),
+        GpuVendor::Amd
+    );
+    assert_eq!(
+        classify_gpu_vendor(None, "Intel(R) Arc A770"),
+        GpuVendor::Intel
+    );
+    assert_eq!(
+        classify_gpu_vendor(Some(0x10DE), "Microsoft Basic Render Driver"),
+        GpuVendor::Software
+    );
+
+    assert!(is_cpu_compatible("x86_64", &["x86_64".into()]));
+    assert!(!is_cpu_compatible("aarch64", &["neon".into()]));
+}
+
+#[test]
+fn survey_hardware_reports_cpu_simd_ram_and_serde_roundtrip() {
+    let cpu = detect_cpu_info();
+    assert!(!cpu.name.trim().is_empty());
+    assert_eq!(cpu.arch, std::env::consts::ARCH);
+    assert!(cpu.logical_cores >= 1);
+    assert!(!cpu.simd_features.is_empty());
+
+    let survey = survey_hardware();
+    assert_eq!(survey.os, std::env::consts::OS);
+    assert_eq!(survey.cpu.arch, std::env::consts::ARCH);
+    assert_eq!(
+        survey.recommended_provider,
+        recommend_provider(survey.directml_available)
+    );
+
+    let sample = HardwareSurvey {
+        os: "windows".into(),
+        cpu: CpuInfo {
+            name: "AMD Ryzen 7 5800X".into(),
+            arch: "x86_64".into(),
+            logical_cores: 16,
+            simd_features: vec!["x86_64".into(), "AVX".into(), "AVX2".into()],
+            compatible: true,
+        },
+        ram_mb: Some(32768),
+        vram_mb: Some(12288),
+        gpus: vec![GpuInfo {
+            name: "NVIDIA GeForce RTX 3060".into(),
+            vendor: GpuVendor::Nvidia,
+            vram_mb: Some(12288),
+            hardware_accelerated: true,
+        }],
+        directml_available: true,
+        recommended_provider: ExecutionProvider::DirectMl,
+    };
+
+    let json = serde_json::to_value(&sample).expect("HardwareSurvey should serialize");
+    assert_eq!(json["cpu"]["simdFeatures"][2], "AVX2");
+    assert_eq!(json["gpus"][0]["vendor"], "nvidia");
+    assert_eq!(json["vramMb"], 12288);
+
+    let decoded: HardwareSurvey =
+        serde_json::from_value(json).expect("HardwareSurvey should deserialize");
+    assert_eq!(decoded, sample);
 }
