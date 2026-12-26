@@ -13,7 +13,7 @@ pub enum ExecutionProvider {
     Cpu,
 }
 
-/// Snapshot of host hardware capabilities used for provider selection and diagnostics.
+/// Snapshot of host hardware capabilities used for provider selection and diagnostics (`FR-SET-08`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareInfo {
@@ -22,8 +22,13 @@ pub struct HardwareInfo {
     pub logical_cores: usize,
     pub total_memory_mb: Option<u64>,
     pub gpu_name: Option<String>,
+    pub cpu: CpuInfo,
+    pub ram_mb: Option<u64>,
+    pub vram_mb: Option<u64>,
+    pub gpus: Vec<GpuInfo>,
     pub directml_available: bool,
     pub recommended_provider: ExecutionProvider,
+    pub active_ep: ExecutionProvider,
 }
 
 /// Host CPU identity, architecture, and SIMD feature compatibility (`FR-SET-08`).

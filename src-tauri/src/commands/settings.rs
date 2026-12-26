@@ -3,7 +3,7 @@ use crate::model::provider::HardwareInfo;
 use crate::model::settings::{AppSettings, PartialAppSettings};
 use crate::services::config_store::ConfigStore;
 use crate::services::file_ops::AppCacheDir;
-use crate::services::hardware::detect_hardware_info;
+use crate::services::hardware::detect_hardware_info_with_provider;
 use crate::services::model_manager::ModelManager;
 use crate::services::ort_runtime::OrtRuntime;
 use tauri::State;
@@ -41,10 +41,16 @@ pub async fn update_settings(
     .map_err(|err| err.logged("commands::settings::update_settings"))
 }
 
-/// Probes host hardware capabilities offline (OS, arch, cores, RAM, GPU, DirectML readiness).
+/// Probes host hardware capabilities offline (CPU SIMD, RAM/VRAM, GPU adapters,
+/// DirectML readiness, and active execution provider).
 #[tauri::command]
-pub fn get_hardware_info() -> Result<HardwareInfo, AppError> {
-    Ok(detect_hardware_info())
+pub fn get_hardware_info(store: State<'_, ConfigStore>) -> Result<HardwareInfo, AppError> {
+    let settings = store
+        .get()
+        .map_err(|err| err.logged("commands::settings::get_hardware_info"))?;
+    Ok(detect_hardware_info_with_provider(
+        settings.execution_provider,
+    ))
 }
 
 /// Clears all temporary/cached files under `$APPCACHE` on a blocking worker thread

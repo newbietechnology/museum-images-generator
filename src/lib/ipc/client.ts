@@ -28,6 +28,10 @@ import type {
   ModelFeature,
   ModelInfo,
   RawAppError,
+  RuntimeChannel,
+  RuntimeFormat,
+  RuntimePackInfo,
+  RuntimeUpdateInfo,
   SaveImagesResult,
   SaveImagesTarget,
   SupportTicketRequest,
@@ -415,6 +419,56 @@ export async function importModel(
   sourcePath: string,
 ): Promise<ModelInfo> {
   return safeInvoke<ModelInfo>("import_model", { feature, sourcePath });
+}
+
+/**
+ * Lists downloadable runtime extension packs for `channel` (or the persisted channel),
+ * enriched with host hardware compatibility, installation state, and active status.
+ */
+export async function listRuntimes(
+  channel?: RuntimeChannel,
+): Promise<RuntimePackInfo[]> {
+  return safeInvoke<RuntimePackInfo[]>(
+    "list_runtimes",
+    channel !== undefined ? { channel } : {},
+  );
+}
+
+/**
+ * Downloads, SHA-256 verifies, extracts, and installs a runtime extension pack,
+ * emitting `runtime://download-progress` events throughout the lifecycle.
+ */
+export async function installRuntime(
+  runtimeId: string,
+  channel?: RuntimeChannel,
+): Promise<RuntimePackInfo> {
+  return safeInvoke<RuntimePackInfo>(
+    "install_runtime",
+    channel !== undefined ? { runtimeId, channel } : { runtimeId },
+  );
+}
+
+/**
+ * Sets the active installed runtime pack for `runtimeFormat` (e.g., `"gguf"`)
+ * and atomically persists it in `$APPCONFIG/settings.json`.
+ */
+export async function setActiveRuntime(
+  runtimeFormat: RuntimeFormat,
+  runtimeId: string,
+): Promise<AppSettings> {
+  return safeInvoke<AppSettings>("set_active_runtime", {
+    runtimeFormat,
+    runtimeId,
+  });
+}
+
+/**
+ * Checks available runtime extension pack updates for `channel` (`stable` / `beta`).
+ */
+export async function checkRuntimeUpdates(
+  channel: RuntimeChannel,
+): Promise<RuntimeUpdateInfo[]> {
+  return safeInvoke<RuntimeUpdateInfo[]>("check_runtime_updates", { channel });
 }
 
 /**

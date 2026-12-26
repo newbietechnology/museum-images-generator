@@ -1,5 +1,6 @@
 use crate::model::error::AppError;
 use crate::model::provider::ExecutionProvider;
+use crate::model::runtime::RuntimeChannel;
 use crate::utils::concurrency::is_valid_concurrent_jobs;
 pub use crate::utils::concurrency::{MAX_CONCURRENT_JOBS, MIN_CONCURRENT_JOBS};
 use crate::utils::path::{MAX_FILENAME_SUFFIX_LEN, is_invalid_filename_char};
@@ -88,6 +89,12 @@ pub struct AppSettings {
     pub model_storage_dir: Option<String>,
     /// Active default model ID overrides keyed by feature slot (`remove_bg`, `upscale`, etc.).
     pub default_models: BTreeMap<String, String>,
+    /// Active runtime pack IDs keyed by model format (e.g., `"gguf"` → `"llama-cpp-rocm-win-x64"`).
+    pub active_runtimes: BTreeMap<String, String>,
+    /// Update channel used when listing or checking downloadable runtime packs (`Stable` / `Beta`).
+    pub runtime_update_channel: RuntimeChannel,
+    /// Whether selected runtime extension packs should check/apply updates automatically.
+    pub runtime_auto_update: bool,
     pub output: OutputConfig,
     pub max_concurrent_jobs: u8,
 }
@@ -101,6 +108,9 @@ impl Default for AppSettings {
             execution_provider: ExecutionProvider::default(),
             model_storage_dir: None,
             default_models: BTreeMap::new(),
+            active_runtimes: BTreeMap::new(),
+            runtime_update_channel: RuntimeChannel::default(),
+            runtime_auto_update: true,
             output: OutputConfig::default(),
             max_concurrent_jobs: DEFAULT_MAX_CONCURRENT_JOBS,
         }
@@ -128,6 +138,9 @@ pub struct PartialAppSettings {
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub model_storage_dir: Option<Option<String>>,
     pub default_models: Option<BTreeMap<String, String>>,
+    pub active_runtimes: Option<BTreeMap<String, String>>,
+    pub runtime_update_channel: Option<RuntimeChannel>,
+    pub runtime_auto_update: Option<bool>,
     pub output: Option<PartialOutputConfig>,
     pub max_concurrent_jobs: Option<u8>,
 }
@@ -158,6 +171,18 @@ impl AppSettings {
                 .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
                 .collect();
         }
+        if let Some(active_runtimes) = patch.active_runtimes {
+            next.active_runtimes = active_runtimes
+                .into_iter()
+                .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+                .collect();
+        }
+        if let Some(runtime_update_channel) = patch.runtime_update_channel {
+            next.runtime_update_channel = runtime_update_channel;
+        }
+        if let Some(runtime_auto_update) = patch.runtime_auto_update {
+            next.runtime_auto_update = runtime_auto_update;
+        }
         if let Some(output_patch) = patch.output {
             if let Some(default_output_dir) = output_patch.default_output_dir {
                 next.output.default_output_dir = default_output_dir.map(|p| p.trim().to_string());
@@ -187,7 +212,8 @@ impl AppSettings {
         }
 
         validate_optional_dir("model_storage_dir", self.model_storage_dir.as_deref())?;
-        validate_default_models(&self.default_models)?;
+        validate_string_map("default_models", &self.default_models)?;
+        validate_string_map("active_runtimes", &self.active_runtimes)?;
         validate_optional_dir(
             "output.default_output_dir",
             self.output.default_output_dir.as_deref(),
@@ -198,16 +224,16 @@ impl AppSettings {
     }
 }
 
-fn validate_default_models(map: &BTreeMap<String, String>) -> Result<(), AppError> {
-    for (feature, model_id) in map {
-        if feature.trim().is_empty() || feature.contains('\0') {
-            return Err(AppError::ErrValidation(
-                "default_models feature key must not be empty".to_string(),
-            ));
-        }
-        if model_id.trim().is_empty() || model_id.contains('\0') {
+fn validate_string_map(field: &str, map: &BTreeMap<String, String>) -> Result<(), AppError> {
+    for (key, value) in map {
+        if key.trim().is_empty() || key.contains('\0') {
             return Err(AppError::ErrValidation(format!(
-                "default_models value for '{feature}' must not be empty"
+                "{field} key must not be empty"
+            )));
+        }
+        if value.trim().is_empty() || value.contains('\0') {
+            return Err(AppError::ErrValidation(format!(
+                "{field} value for '{key}' must not be empty"
             )));
         }
     }

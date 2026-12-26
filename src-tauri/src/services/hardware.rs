@@ -17,30 +17,56 @@ pub fn recommend_provider(directml_available: bool) -> ExecutionProvider {
     }
 }
 
-/// Probes host hardware capabilities offline with zero external dependencies.
-///
-/// Reports OS, CPU architecture, logical core count, total physical RAM (MB),
-/// primary hardware GPU adapter name, DirectML readiness, and recommended provider.
-pub fn detect_hardware_info() -> HardwareInfo {
-    let os = std::env::consts::OS.to_string();
-    let arch = std::env::consts::ARCH.to_string();
-    let logical_cores = std::thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1);
-    let total_memory_mb = detect_total_memory_mb();
-    let (gpu_name, has_hardware_gpu) = detect_primary_gpu();
-    let directml_available = detect_directml_available(has_hardware_gpu);
-    let recommended_provider = recommend_provider(directml_available);
+/// Resolves the effective runtime execution provider from the user's configured preference
+/// and host DirectML availability.
+pub fn resolve_active_ep(
+    configured: ExecutionProvider,
+    directml_available: bool,
+) -> ExecutionProvider {
+    match configured {
+        ExecutionProvider::Auto => recommend_provider(directml_available),
+        ExecutionProvider::DirectMl => {
+            if directml_available {
+                ExecutionProvider::DirectMl
+            } else {
+                ExecutionProvider::Cpu
+            }
+        }
+        ExecutionProvider::Cpu => ExecutionProvider::Cpu,
+    }
+}
+
+/// Probes host hardware capabilities offline with zero external dependencies, resolving
+/// `active_ep` from `configured_provider` (`FR-SET-08`).
+pub fn detect_hardware_info_with_provider(configured_provider: ExecutionProvider) -> HardwareInfo {
+    let survey = survey_hardware();
+    let gpu_name = survey
+        .gpus
+        .iter()
+        .find(|gpu| gpu.hardware_accelerated)
+        .or_else(|| survey.gpus.first())
+        .map(|gpu| gpu.name.clone());
+    let active_ep = resolve_active_ep(configured_provider, survey.directml_available);
 
     HardwareInfo {
-        os,
-        arch,
-        logical_cores,
-        total_memory_mb,
+        os: survey.os,
+        arch: survey.cpu.arch.clone(),
+        logical_cores: survey.cpu.logical_cores,
+        total_memory_mb: survey.ram_mb,
         gpu_name,
-        directml_available,
-        recommended_provider,
+        cpu: survey.cpu,
+        ram_mb: survey.ram_mb,
+        vram_mb: survey.vram_mb,
+        gpus: survey.gpus,
+        directml_available: survey.directml_available,
+        recommended_provider: survey.recommended_provider,
+        active_ep,
     }
+}
+
+/// Probes host hardware capabilities offline using `ExecutionProvider::Auto`.
+pub fn detect_hardware_info() -> HardwareInfo {
+    detect_hardware_info_with_provider(ExecutionProvider::Auto)
 }
 
 /// Runs the extended offline host hardware survey (`FR-SET-08`, `M2-AI-04`):

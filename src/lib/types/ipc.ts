@@ -1,4 +1,5 @@
-import type { ExecutionProvider } from "./settings";
+import type { ExecutionProvider, RuntimeChannel } from "./settings";
+export type { RuntimeChannel } from "./settings";
 
 /**
  * Centralized TypeScript IPC, error, image, job, download, and support DTOs
@@ -137,14 +138,36 @@ export interface SaveImagesResult {
   failures: SaveImageFailure[];
 }
 
+export interface CpuInfo {
+  name: string;
+  arch: string;
+  logicalCores: number;
+  simdFeatures: string[];
+  compatible: boolean;
+}
+
+export type GpuVendor = "nvidia" | "amd" | "intel" | "software" | "other";
+
+export interface GpuInfo {
+  name: string;
+  vendor: GpuVendor;
+  vramMb: number | null;
+  hardwareAccelerated: boolean;
+}
+
 export interface HardwareInfo {
   os: string;
   arch: string;
   logicalCores: number;
   totalMemoryMb: number | null;
   gpuName: string | null;
+  cpu: CpuInfo;
+  ramMb: number | null;
+  vramMb: number | null;
+  gpus: GpuInfo[];
   directmlAvailable: boolean;
   recommendedProvider: ExecutionProvider;
+  activeEp: ExecutionProvider;
 }
 
 export type ModelFeature =
@@ -205,6 +228,53 @@ export interface ModelManifestUpdatedEvent {
   updated_at: string;
   source: ModelManifestSource;
   model_count: number;
+}
+
+export type RuntimeFormat = "gguf";
+
+export type RuntimeBackendType = "cpu" | "rocm" | "vulkan" | "cuda";
+
+export type RuntimeCompatibility = "compatible" | "non_compatible";
+
+export type RuntimeInstallStatus =
+  | "not_installed"
+  | "downloading"
+  | "verifying"
+  | "extracting"
+  | "installed"
+  | "update_available";
+
+export interface RuntimePackInfo {
+  id: string;
+  name: string;
+  format: RuntimeFormat;
+  backend_type: RuntimeBackendType;
+  channel: RuntimeChannel;
+  version: string;
+  installed_version: string | null;
+  description: string;
+  release_notes: string;
+  compatibility: RuntimeCompatibility;
+  compatibility_reason: string | null;
+  status: RuntimeInstallStatus;
+  size_bytes: number;
+  license: string;
+  installed_path: string | null;
+  entrypoint_path: string | null;
+  is_active: boolean;
+}
+
+export interface RuntimeUpdateInfo {
+  runtime_id: string;
+  name: string;
+  backend_type: RuntimeBackendType;
+  channel: RuntimeChannel;
+  installed_version: string | null;
+  latest_version: string;
+  update_available: boolean;
+  release_notes: string;
+  size_bytes: number;
+  compatibility: RuntimeCompatibility;
 }
 
 export type RuntimeDownloadStatus =
