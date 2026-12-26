@@ -1046,7 +1046,7 @@ fn edge_refine_options_validate_bounds_and_serde_defaults() {
     let from_empty: RemoveBgOptions =
         serde_json::from_str("{}").expect("empty options JSON should deserialize with defaults");
     assert_eq!(from_empty.edge_feather_px, 0);
-    assert!(!from_empty.edge_decontaminate);
+    assert!(from_empty.edge_decontaminate);
     assert!(from_empty.validate().is_ok());
 
     let max_valid = RemoveBgOptions {
@@ -1240,6 +1240,129 @@ fn refine_and_composite_updates_without_rerunning_inference_and_wires_into_servi
         remove_bg_to_memory(&input_path, &refine_opts, &store, &manager, &runtime)
             .expect("refined remove_bg_to_memory");
     assert_eq!(refined_end_to_end.mask, re_refined_mask);
+}
+
+#[test]
+fn red_background_halo_regression_cleans_wide_fringe_and_faint_alpha_tail() {
+    // Horizontal slice: confident dark jacket interior on x=0..16, wide 10 px red-contaminated
+    // halo on x=16..26 (including high-alpha rim and far outer halo), faint haze on x=26..30,
+    // and pure red background on x=30..40.
+    let width = 40u32;
+    let height = 16u32;
+    let mut rgb = RgbImage::new(width, height);
+    let mut alpha = vec![0u8; (width * height) as usize];
+
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y * width + x) as usize;
+            if x < 16 {
+                rgb.put_pixel(x, y, Rgb([20, 22, 26]));
+                alpha[idx] = 255;
+            } else if x < 26 {
+                let dist = (x - 16) as f32;
+                let a = (200.0 - dist * 16.0).round() as u8;
+                // Heavily contaminated by studio red backdrop (#F01414)
+                let bg_mix = 1.0 - (f32::from(a) / 255.0);
+                let r = (20.0 * (1.0 - bg_mix) + 240.0 * bg_mix).round() as u8;
+                let g = (22.0 * (1.0 - bg_mix) + 20.0 * bg_mix).round() as u8;
+                let b = (26.0 * (1.0 - bg_mix) + 20.0 * bg_mix).round() as u8;
+                rgb.put_pixel(x, y, Rgb([r, g, b]));
+                alpha[idx] = a;
+            } else if x < 30 {
+                // Faint residual red haze outside silhouette
+                rgb.put_pixel(x, y, Rgb([240, 20, 20]));
+                alpha[idx] = 8;
+            } else {
+                rgb.put_pixel(x, y, Rgb([240, 20, 20]));
+                alpha[idx] = 0;
+            }
+        }
+    }
+
+    let fg = DynamicImage::ImageRgb8(rgb);
+    let mask = RemoveBgMask::from_alpha(width, height, alpha).expect("red halo mask");
+    let opts = RemoveBgOptions::default();
+    assert!(opts.edge_decontaminate);
+
+    let (refined_mask, composited) =
+        refine_and_composite(&fg, &mask, &opts, None).expect("default refine_and_composite");
+    let out = composited.to_rgba8();
+
+    // 1. Confident interior pixels (alpha >= 245) stay exact
+    assert_eq!(out.get_pixel(8, 8).0, [20, 22, 26, 255]);
+
+    // 2. Faint outer red haze (alpha = 8) is gated to fully transparent
+    assert_eq!(refined_mask.alpha_at(27, 8), Some(0));
+    assert_eq!(out.get_pixel(27, 8).0[3], 0);
+
+    // 3. Near-rim semi-transparent pixel (x=17, alpha=184) and far outer halo pixel (x=24, alpha=72)
+    //    both recover dark foreground RGB instead of glowing red
+    let near_rim = out.get_pixel(17, 8).0;
+    assert!(
+        near_rim[0] < 55,
+        "expected red spill removed on near rim, got {near_rim:?}"
+    );
+    let far_halo = out.get_pixel(24, 8).0;
+    assert!(
+        far_halo[0] < 45,
+        "expected wide-reach foreground recovery on outer halo, got {far_halo:?}"
+    );
+}
+
+#[test]
+fn inner_border_despill_cleans_opaque_red_lit_hair_rim_and_preserves_skin_and_red_clothing() {
+    let width = 40u32;
+    let height = 36u32;
+    let mut rgb = RgbImage::new(width, height);
+    let mut alpha = vec![0u8; (width * height) as usize];
+
+    // Three horizontal bands against a bright studio red backdrop (x >= 20, alpha = 0):
+    // - Band 0 (y = 0..12): Dark hair [18, 18, 22] with a 3 px opaque red-lit outer rim (x = 17..20)
+    // - Band 1 (y = 12..24): Warm skin [220, 175, 155] right up to the opaque edge (x = 0..20)
+    // - Band 2 (y = 24..36): Red clothing [210, 28, 28] right up to the opaque edge (x = 0..20)
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y * width + x) as usize;
+            if x >= 20 {
+                rgb.put_pixel(x, y, Rgb([240, 20, 20]));
+                alpha[idx] = 0;
+            } else if y < 12 {
+                alpha[idx] = 255;
+                if x >= 17 {
+                    rgb.put_pixel(x, y, Rgb([215, 22, 22]));
+                } else {
+                    rgb.put_pixel(x, y, Rgb([18, 18, 22]));
+                }
+            } else if y < 24 {
+                alpha[idx] = 255;
+                rgb.put_pixel(x, y, Rgb([220, 175, 155]));
+            } else {
+                alpha[idx] = 255;
+                rgb.put_pixel(x, y, Rgb([210, 28, 28]));
+            }
+        }
+    }
+
+    let fg = DynamicImage::ImageRgb8(rgb);
+    let mask = RemoveBgMask::from_alpha(width, height, alpha).expect("opaque rim mask");
+    let (_, composited) = refine_and_composite(&fg, &mask, &RemoveBgOptions::default(), None)
+        .expect("refine_and_composite");
+    let out = composited.to_rgba8();
+
+    // 1. Opaque red-lit hair rim (x=18, y=5) is despilled to dark hair
+    let hair_rim = out.get_pixel(18, 5).0;
+    assert!(
+        hair_rim[0] < 45,
+        "expected opaque red-lit hair rim despilled to dark hair, got {hair_rim:?}"
+    );
+    // Deep hair interior remains exact
+    assert_eq!(out.get_pixel(6, 5).0, [18, 18, 22, 255]);
+
+    // 2. Skin edge (x=19, y=18) stays untouched
+    assert_eq!(out.get_pixel(19, 18).0, [220, 175, 155, 255]);
+
+    // 3. Red clothing edge (x=19, y=30) stays untouched
+    assert_eq!(out.get_pixel(19, 30).0, [210, 28, 28, 255]);
 }
 
 #[test]
