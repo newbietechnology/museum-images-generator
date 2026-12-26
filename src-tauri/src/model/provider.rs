@@ -25,3 +25,48 @@ pub struct HardwareInfo {
     pub directml_available: bool,
     pub recommended_provider: ExecutionProvider,
 }
+
+/// Host CPU identity, architecture, and SIMD feature compatibility (`FR-SET-08`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuInfo {
+    pub name: String,
+    pub arch: String,
+    pub logical_cores: usize,
+    pub simd_features: Vec<String>,
+    pub compatible: bool,
+}
+
+/// Classified GPU vendor used to evaluate `CUDA` / `ROCm` / `Vulkan` runtime compatibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Intel,
+    Software,
+    Other,
+}
+
+/// Detected GPU adapter entry from the host GPU survey (`FR-SET-08`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuInfo {
+    pub name: String,
+    pub vendor: GpuVendor,
+    pub vram_mb: Option<u64>,
+    pub hardware_accelerated: bool,
+}
+
+/// Extended host hardware survey combining CPU SIMD, RAM/VRAM, and GPU adapters (`FR-SET-08`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HardwareSurvey {
+    pub os: String,
+    pub cpu: CpuInfo,
+    pub ram_mb: Option<u64>,
+    pub vram_mb: Option<u64>,
+    pub gpus: Vec<GpuInfo>,
+    pub directml_available: bool,
+    pub recommended_provider: ExecutionProvider,
+}

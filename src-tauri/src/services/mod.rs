@@ -6,4 +6,5 @@ pub mod job_queue;
 pub mod logger;
 pub mod model_manager;
 pub mod ort_runtime;
+pub mod runtime_manager;
 pub mod support;
