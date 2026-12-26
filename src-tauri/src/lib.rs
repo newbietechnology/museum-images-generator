@@ -11,8 +11,10 @@ use crate::services::job_queue::JobQueue;
 use crate::services::logger::{LogLevel, init_logger, log_backend};
 use crate::services::model_manager::download::TauriModelDownloadEmitter;
 use crate::services::model_manager::{DEFAULT_MODELS_SUBDIR, ModelManager};
+use crate::services::ort_runtime::{DEFAULT_IDLE_SWEEP_INTERVAL, OrtRuntime};
 use std::sync::Arc;
 use tauri::Manager;
+use tokio_util::sync::CancellationToken;
 
 /// Formats the baseline greeting response returned by the `greet` command.
 pub fn format_greeting(name: &str) -> String {
@@ -41,8 +43,19 @@ pub fn run() {
 
             let default_models_dir = app.path().app_data_dir()?.join(DEFAULT_MODELS_SUBDIR);
             let model_emitter = Arc::new(TauriModelDownloadEmitter::new(app.handle().clone()));
-            let model_manager = ModelManager::new(store, default_models_dir, model_emitter);
+            let model_manager = ModelManager::new(store.clone(), default_models_dir, model_emitter);
             app.manage(model_manager.clone());
+
+            let ort_runtime = OrtRuntime::new(store, model_manager.clone());
+            app.manage(ort_runtime.clone());
+
+            let reaper_runtime = ort_runtime;
+            let reaper_cancel = CancellationToken::new();
+            tauri::async_runtime::spawn(async move {
+                reaper_runtime
+                    .run_idle_reaper(DEFAULT_IDLE_SWEEP_INTERVAL, reaper_cancel)
+                    .await;
+            });
 
             tauri::async_runtime::spawn(async move {
                 if let Err(err) = model_manager.sync_remote_manifest().await {
