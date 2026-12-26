@@ -10,7 +10,7 @@ export type FontSize = "sm" | "md" | "lg";
 export type ExecutionProvider = "auto" | "direct_ml" | "cpu";
 export type RuntimeChannel = "stable" | "beta";
 export type ModelQualityTier = "eco" | "balanced" | "ultra";
-export type SettingsTabId = "general" | "runtime" | "model" | "about";
+export type SettingsTabId = "general" | "hardware" | "runtime" | "model" | "about";
 export type ConflictPolicy = "auto_rename" | "overwrite" | "skip";
 
 export const THEME_MODES = ["light", "dark", "system"] as const satisfies readonly ThemeMode[];
