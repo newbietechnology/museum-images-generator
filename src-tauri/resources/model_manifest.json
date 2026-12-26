@@ -1,6 +1,6 @@
 {
-  "manifest_version": 1,
-  "updated_at": "2026-12-25T15:30:25.329Z",
+  "manifest_version": 2,
+  "updated_at": "2026-12-26T05:21:15.488Z",
   "models": [
     {
       "id": "birefnet-lite",
@@ -14,6 +14,19 @@
       "license": "MIT",
       "default": true,
       "min_ram_mb": 4096
+    },
+    {
+      "id": "isnet-general-use",
+      "name": "IS-Net General Use (Light)",
+      "feature": "remove_bg",
+      "version": "362ef325895d",
+      "format": "onnx",
+      "url": "https://huggingface.co/x-Liola-x/isnet-general-use-onnx/resolve/main/isnet-general-use.onnx",
+      "sha256": "4c56bbc21588459dda11efba5a4a8ee163969da109ae170fb1988c1c2ea4a90a",
+      "size_bytes": 176213804,
+      "license": "Apache-2.0",
+      "default": false,
+      "min_ram_mb": 2048
     },
     {
       "id": "realesr-general-x4v3",

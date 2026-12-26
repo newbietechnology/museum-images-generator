@@ -1,4 +1,3 @@
-use crate::features::remove_bg::composite::apply_background_mode;
 use crate::features::remove_bg::dto::{
     DEFAULT_REMOVE_BG_MODEL_ID, RemoveBgBackgroundMode, RemoveBgBatchResult, RemoveBgItemResult,
     RemoveBgMask, RemoveBgMemoryResult, RemoveBgModelProfile, RemoveBgOptions,
@@ -8,6 +7,7 @@ use crate::features::remove_bg::pipeline::{
     RemoveBgModelSpec, postprocess_mask_tensor, preprocess_rgb_to_nchw_f32,
     resolve_input_dimensions,
 };
+use crate::features::remove_bg::refine::refine_and_composite;
 use crate::model::catalog::ModelFeature;
 use crate::model::error::AppError;
 use crate::model::job::{JobPayload, MessageParam};
@@ -216,9 +216,8 @@ where
         source.warnings.push(RemoveBgWarning::DirectMlFallbackToCpu);
     }
 
-    let mask = outcome.output;
-    let composited =
-        apply_background_mode(&source.image, &mask, &options.background, custom_background)?;
+    let (mask, composited) =
+        refine_and_composite(&source.image, &outcome.output, options, custom_background)?;
 
     let encoded_bytes = encode_remove_bg_output(&composited, options)?;
     let output_size_bytes = encoded_bytes.len() as u64;
