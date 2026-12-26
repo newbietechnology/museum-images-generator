@@ -58,7 +58,25 @@ describe("BeforeAfterSlider", () => {
 
     const zoomValue = screen.getByTestId("before-after-zoom-value");
     const stage = screen.getByTestId("before-after-stage");
+    const beforeClip = screen.getByTestId("before-after-before-clip");
+    const afterClip = screen.getByTestId("before-after-after-clip");
+    const beforeLayer = screen.getByTestId("before-after-before-layer");
     const afterLayer = screen.getByTestId("before-after-after-layer");
+
+    expect(screen.getByAltText("Before")).toHaveAttribute(
+      "src",
+      "asset://before.png",
+    );
+    expect(screen.getByAltText("After")).toHaveAttribute(
+      "src",
+      "asset://after.webp",
+    );
+    expect(beforeClip.style.clipPath).toMatch(/^inset\(0(?:px)? 50% 0(?:px)? 0(?:px)?\)$/);
+    expect(afterClip.style.clipPath).toMatch(/^inset\(0(?:px)? 0(?:px)? 0(?:px)? 50%\)$/);
+    expect(beforeClip.style.transform).toBe("");
+    expect(afterClip.style.transform).toBe("");
+    expect(beforeLayer.style.clipPath).toBe("");
+    expect(afterLayer.style.clipPath).toBe("");
 
     expect(zoomValue).toHaveTextContent("100%");
     expect(stage.className).toContain("bg-viewport");
@@ -67,17 +85,27 @@ describe("BeforeAfterSlider", () => {
     expect(zoomValue).toHaveTextContent("125%");
     expect(onZoomChange).toHaveBeenLastCalledWith(125);
 
-    // Drag to pan while zoomed > 100%
+    // Drag to pan while zoomed > 100% — clip wrappers stay unscaled/aligned with divider
     await fireEvent.pointerDown(stage, { button: 0, clientX: 100, clientY: 100 });
     await fireEvent.pointerMove(stage, { clientX: 140, clientY: 125 });
     await fireEvent.pointerUp(stage);
+    expect(beforeLayer.style.transform).toBe(
+      "translate3d(40px, 25px, 0px) scale(1.25)",
+    );
     expect(afterLayer.style.transform).toBe(
       "translate3d(40px, 25px, 0px) scale(1.25)",
     );
+    expect(beforeClip.style.transform).toBe("");
+    expect(afterClip.style.transform).toBe("");
+    expect(beforeClip.style.clipPath).toMatch(/^inset\(0(?:px)? 50% 0(?:px)? 0(?:px)?\)$/);
+    expect(afterClip.style.clipPath).toMatch(/^inset\(0(?:px)? 0(?:px)? 0(?:px)? 50%\)$/);
 
     // Wheel zoom out back to 100% resets pan
     await fireEvent.wheel(stage, { deltaY: 100 });
     expect(zoomValue).toHaveTextContent("100%");
+    expect(beforeLayer.style.transform).toBe(
+      "translate3d(0px, 0px, 0px) scale(1)",
+    );
     expect(afterLayer.style.transform).toBe(
       "translate3d(0px, 0px, 0px) scale(1)",
     );
