@@ -158,7 +158,7 @@ flowchart LR
 ### Frontend (Svelte)
 > **Context**: [features/settings.md](./features/settings.md) · [features/remove-bg.md](./features/remove-bg.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/state-and-ipc.md](./frontend/state-and-ipc.md)
 - [x] **`M2-FE-01`** *(Frontend · 3.0d · dep: `M2-BE-01`)* — Build `/settings` 4-tab shell (`General`, `Runtime` with `Max Concurrent Jobs` & `Temporary Cache`, `Model` with canonical `ModelStorageSelector` + local `.onnx`/`.gguf` import + search/category pills + `ModelCard` manager with `Reveal Location`, `About`) and `models.svelte.ts`. `[FR-SET-01, FR-SET-03]`
-- [ ] **`M2-FE-02`** *(Frontend · 2.5d · dep: `M2-FE-01, M2-BE-03`)* — Build `/remove-bg` page (`ModelRequiredBanner`, checkerboard Before/After, background mode picker, batch queue). `[FR-RB-01..03]`
+- [x] **`M2-FE-02`** *(Frontend · 2.5d · dep: `M2-FE-01, M2-BE-03`)* — Build `/remove-bg` page (`ModelRequiredBanner`, checkerboard Before/After, background mode picker, batch queue). `[FR-RB-01..03]`
 - [ ] **`M2-FE-03`** *(Frontend · 2.5d · dep: `M2-UX-01, M2-BE-04, M2-FE-01`)* — Expand `/settings` from 4 tabs to 5 tabs (`General`, `Hardware`, `Runtime`, `Model`, `About`), adding `SettingsHardwareTab` (CPU SIMD/compatibility, RAM/VRAM, GPU cards, relocated Model Performance `Eco`/`Balanced`/`Ultra High` & Execution Provider controls) and extending `SettingsRuntimeTab` with active runtime selector, auto-update toggle, `Stable`/`Beta` channel, and searchable/filterable `RuntimeCard` list. `[FR-SET-01, FR-SET-03, FR-SET-08, FR-SET-09]`
 
 ### QA & Verification
