@@ -24,7 +24,7 @@
         {m.settings_page_title()}
       </h1>
       <p class="text-sm text-muted-foreground">
-        {subtitle ?? m.settings_tab_general()}
+        {subtitle ?? m.settings_page_subtitle()}
       </p>
     </div>
   </div>

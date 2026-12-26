@@ -6,8 +6,10 @@ export {
   deleteModel,
   downloadModel,
   enqueueJob,
+  getHardwareInfo,
   getImageInfo,
   getSettings,
+  importModel,
   isIpcAppError,
   isTauriRuntime,
   listenFileDrop,
@@ -34,5 +36,6 @@ export {
 export {
   listenJobProgress,
   listenModelDownloadProgress,
+  listenModelManifestUpdated,
   listenRuntimeDownloadProgress,
 } from "./events";

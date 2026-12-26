@@ -509,6 +509,7 @@ export async function syncWindowTheme(theme: ThemeMode): Promise<void> {
 export interface PickFilesDialogOptions {
   multiple?: boolean;
   extensions?: readonly string[];
+  filterName?: string;
   defaultPath?: string;
 }
 
@@ -532,7 +533,7 @@ export async function pickFilesDialog(
     directory: false,
     multiple: options.multiple ?? false,
     defaultPath: options.defaultPath,
-    filters: [{ name: "Images", extensions }],
+    filters: [{ name: options.filterName ?? "Images", extensions }],
   });
 
   if (selected === null) {

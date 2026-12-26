@@ -7,8 +7,11 @@ import {
 import { getTextDirection, setLocale } from "$lib/paraglide/runtime";
 import {
   DEFAULT_APP_SETTINGS,
+  MAX_CONCURRENT_JOBS,
+  MIN_CONCURRENT_JOBS,
   type AppLocale,
   type AppSettings,
+  type ExecutionProvider,
   type FontSize,
   type PartialAppSettings,
   type ResolvedTheme,
@@ -211,6 +214,26 @@ export function createSettingsStore() {
     return update({ font_size: fontSize });
   }
 
+  function setExecutionProvider(
+    executionProvider: ExecutionProvider,
+  ): Promise<boolean> {
+    return update({ execution_provider: executionProvider });
+  }
+
+  function setModelStorageDir(
+    modelStorageDir: string | null,
+  ): Promise<boolean> {
+    return update({ model_storage_dir: modelStorageDir });
+  }
+
+  function setMaxConcurrentJobs(maxConcurrentJobs: number): Promise<boolean> {
+    const clamped = Math.max(
+      MIN_CONCURRENT_JOBS,
+      Math.min(MAX_CONCURRENT_JOBS, Math.round(maxConcurrentJobs)),
+    );
+    return update({ max_concurrent_jobs: clamped });
+  }
+
   function bindSystemThemeListener(): () => void {
     if (
       typeof window === "undefined" ||
@@ -269,6 +292,15 @@ export function createSettingsStore() {
     get fontSize(): FontSize {
       return settings.font_size;
     },
+    get executionProvider(): ExecutionProvider {
+      return settings.execution_provider;
+    },
+    get maxConcurrentJobs(): number {
+      return settings.max_concurrent_jobs;
+    },
+    get modelStorageDir(): string | null {
+      return settings.model_storage_dir;
+    },
     get resolvedTheme(): ResolvedTheme {
       return resolvedTheme;
     },
@@ -280,6 +312,9 @@ export function createSettingsStore() {
     setTheme,
     setLocale: setUserLocale,
     setFontSize,
+    setExecutionProvider,
+    setModelStorageDir,
+    setMaxConcurrentJobs,
     bindSystemThemeListener,
     syncEnvironment,
     reset,

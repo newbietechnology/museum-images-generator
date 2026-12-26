@@ -8,11 +8,17 @@ export type ResolvedTheme = "light" | "dark";
 export type AppLocale = "en" | "id";
 export type FontSize = "sm" | "md" | "lg";
 export type ExecutionProvider = "auto" | "direct_ml" | "cpu";
+export type ModelQualityTier = "eco" | "balanced" | "ultra";
+export type SettingsTabId = "general" | "runtime" | "model" | "about";
 export type ConflictPolicy = "auto_rename" | "overwrite" | "skip";
 
 export const THEME_MODES = ["light", "dark", "system"] as const satisfies readonly ThemeMode[];
 export const APP_LOCALES = ["en", "id"] as const satisfies readonly AppLocale[];
 export const FONT_SIZES = ["sm", "md", "lg"] as const satisfies readonly FontSize[];
+export const EXECUTION_PROVIDERS = ["auto", "direct_ml", "cpu"] as const satisfies readonly ExecutionProvider[];
+export const MODEL_QUALITY_TIERS = ["eco", "balanced", "ultra"] as const satisfies readonly ModelQualityTier[];
+export const MIN_CONCURRENT_JOBS = 1;
+export const MAX_CONCURRENT_JOBS = 4;
 
 export interface OutputConfig {
   default_output_dir: string | null;

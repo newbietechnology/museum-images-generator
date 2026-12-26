@@ -33,6 +33,9 @@
           {m.settings_language_label()}
         </label>
       </Card.Title>
+      <Card.Description>
+        {m.settings_general_language_description()}
+      </Card.Description>
     </Card.Header>
     <Card.Content>
       <LanguageSwitcher
@@ -46,6 +49,9 @@
   <Card.Root>
     <Card.Header>
       <Card.Title>{m.settings_theme_label()}</Card.Title>
+      <Card.Description>
+        {m.settings_general_theme_description()}
+      </Card.Description>
     </Card.Header>
     <Card.Content>
       <ThemeSwitcher value={theme} onChange={onThemeChange} />
@@ -59,6 +65,9 @@
           {m.settings_fontsize_label()}
         </label>
       </Card.Title>
+      <Card.Description>
+        {m.settings_general_fontsize_description()}
+      </Card.Description>
     </Card.Header>
     <Card.Content>
       <FontSizeSwitcher
