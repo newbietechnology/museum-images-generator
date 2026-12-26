@@ -162,12 +162,19 @@ flowchart LR
 - [x] **`M2-FE-03`** *(Frontend · 2.5d · dep: `M2-UX-01, M2-BE-04, M2-FE-01`)* — Expand `/settings` from 4 tabs to 5 tabs (`General`, `Hardware`, `Runtime`, `Model`, `About`), adding `SettingsHardwareTab` (CPU SIMD/compatibility, RAM/VRAM, GPU cards, relocated Model Performance `Eco`/`Balanced`/`Ultra High` & Execution Provider controls) and extending `SettingsRuntimeTab` with active runtime selector, auto-update toggle, `Stable`/`Beta` channel, and searchable/filterable `RuntimeCard` list. `[FR-SET-01, FR-SET-03, FR-SET-08, FR-SET-09]`
 
 ### QA & Verification
-> **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)
-- [ ] **`M2-QA-01`** *(QA · 1.5d · dep: `M2-FE-02`)* — Benchmark 1024px Remove BG (`< 3.0s` CPU), test SHA-256 mismatch rejection, and verify 20-image batch offline. `[FR-RB-06, FR-SET-01]`
+> **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md) · [features/settings.md](./features/settings.md) · [features/remove-bg.md](./features/remove-bg.md)
+- [ ] **`M2-QA-01`** *(QA · 1.5d · dep: `M2-FE-02, M2-FE-03, M2-BE-04, M2-BE-05, M2-DEVOPS-01`)* — Full M2 QA verification across four areas: `[FR-RB-01..04, FR-RB-06, FR-SET-01..03, FR-SET-08, FR-SET-09]`
+  - **Remove BG benchmark & quality**: Benchmark 1024px Remove BG (`< 3.0s` on reference CPU), verify 20-image batch offline, and confirm edge feather/decontamination + background-gated border despill produce clean hair/shoulder edges (no red halo/color spill on high-contrast red backdrops) with `BiRefNet-lite` / `IS-Net`.
+  - **Model & Remote Manifest Sync**: Test resumable download (`.part`), SHA-256 verification/tampered-file rejection, disk-space guard, custom `model_storage_dir` migration & persistence across restarts, local `.onnx`/`.gguf` import, and 3-tier manifest sync (embedded fallback → `manifest_cache.json` → public raw GitHub sync with license allowlist excluding `RMBG-1.4`/`RMBG-2.0`).
+  - **Runtime Pack Manager & 5-Tab Settings**: Verify `llama.cpp` runtime downloads (valid HTTP 200/302 URLs, SHA-256 verification before extraction, DEFLATE `.zip` extraction, `404`/`410` error messaging), Stable/Beta channel version formatting, CPU/GPU/RAM/VRAM/SIMD hardware detection, active runtime locking, and all 5 Settings tabs (`General`, `Hardware`, `Runtime`, `Model`, `About`).
+  - **Before/After Slider & UI**: Confirm the Remove BG Before/After slider renders both `Before` and `After` outputs properly and stays aligned across zoom/fit controls.
 
 ### M2 Exit Criteria
-- [ ] Model downloads resume, verify SHA-256, and reject tampered files cleanly.
-- [ ] 1024px Remove BG finishes in `< 3.0s` on reference CPU; 20-image batch completes offline.
+- [ ] Model and runtime pack downloads resume, verify SHA-256 before execution/activation, and reject tampered or missing (`404`) assets cleanly with clear user-facing errors.
+- [ ] Public remote manifest sync updates `$APPDATA/models/manifest_cache.json` atomically without auth, enforces the OSI-permissive license allowlist (excludes `RMBG-1.4`/`RMBG-2.0`), and falls back cleanly offline.
+- [ ] Canonical `model_storage_dir` persists in `settings.json`, migrates cleanly, and local `.onnx`/`.gguf` import works end-to-end.
+- [ ] 5-tab `/settings` (`General`, `Hardware`, `Runtime`, `Model`, `About`) accurately reports hardware/SIMD/GPU compatibility, active runtime state, and runtime/model catalogs.
+- [ ] 1024px Remove BG finishes in `< 3.0s` on reference CPU with clean halo-free edges (edge decontamination + inner-border despill), Before/After slider renders both sides properly, and a 20-image batch completes offline.
 
 ---
 
