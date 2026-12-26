@@ -1,9 +1,12 @@
+use crate::commands::ai_ops::enqueue_remove_bg_job;
 use crate::features::compress::service::run_compress_job;
 use crate::features::convert::service::run_convert_job;
 use crate::model::error::AppError;
 use crate::model::job::{JobHandle, JobKind, JobPayload, JobSummary};
 use crate::services::config_store::ConfigStore;
 use crate::services::job_queue::{JobQueue, ProgressEmitter, TauriProgressEmitter};
+use crate::services::model_manager::ModelManager;
+use crate::services::ort_runtime::OrtRuntime;
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 
@@ -13,6 +16,8 @@ pub async fn enqueue_job(
     app: AppHandle,
     queue: State<'_, JobQueue>,
     config: State<'_, ConfigStore>,
+    model_manager: State<'_, ModelManager>,
+    ort_runtime: State<'_, OrtRuntime>,
     kind: JobKind,
     payload: JobPayload,
 ) -> Result<JobHandle, AppError> {
@@ -38,6 +43,14 @@ pub async fn enqueue_job(
                 run_convert_job(ctx, job_payload, default_output)
             })
         }
+        (JobKind::RemoveBg, false) => enqueue_remove_bg_job(
+            queue.inner(),
+            config.inner(),
+            model_manager.inner(),
+            ort_runtime.inner(),
+            payload,
+            emitter,
+        ),
         _ => queue.enqueue(kind, payload, emitter),
     };
 
