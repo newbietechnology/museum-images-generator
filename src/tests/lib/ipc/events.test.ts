@@ -2,14 +2,17 @@ import { describe, expect, it, vi } from "vitest";
 import {
   listenJobProgress,
   listenModelDownloadProgress,
+  listenModelManifestUpdated,
   listenRuntimeDownloadProgress,
 } from "$lib/ipc/events";
 import {
   JOB_PROGRESS_EVENT,
   MODEL_DOWNLOAD_PROGRESS_EVENT,
+  MODEL_MANIFEST_UPDATED_EVENT,
   RUNTIME_DOWNLOAD_PROGRESS_EVENT,
   type JobProgressEvent,
   type ModelDownloadProgressEvent,
+  type ModelManifestUpdatedEvent,
   type RuntimeDownloadProgressEvent,
 } from "$lib/types/ipc";
 import {
@@ -69,13 +72,17 @@ describe("IPC events", () => {
     expect(received).toHaveLength(1);
   });
 
-  it("subscribes to model://download-progress and runtime://download-progress", async () => {
+  it("subscribes to model://download-progress, model://manifest-updated, and runtime://download-progress", async () => {
     mockIsTauri.mockReturnValue(true);
     const modelEvents: ModelDownloadProgressEvent[] = [];
+    const manifestEvents: ModelManifestUpdatedEvent[] = [];
     const runtimeEvents: RuntimeDownloadProgressEvent[] = [];
 
     const unlistenModel = await listenModelDownloadProgress((event) => {
       modelEvents.push(event);
+    });
+    const unlistenManifest = await listenModelManifestUpdated((event) => {
+      manifestEvents.push(event);
     });
     const unlistenRuntime = await listenRuntimeDownloadProgress((event) => {
       runtimeEvents.push(event);
@@ -89,6 +96,12 @@ describe("IPC events", () => {
       speed_bps: 512,
       error_code: null,
     };
+    const manifestPayload: ModelManifestUpdatedEvent = {
+      manifest_version: 2,
+      updated_at: "2026-12-26T12:00:00Z",
+      source: "remote",
+      model_count: 4,
+    };
     const runtimePayload: RuntimeDownloadProgressEvent = {
       runtime_id: "llama-cpp-vulkan-win-x64",
       version: "b5420",
@@ -100,12 +113,15 @@ describe("IPC events", () => {
     };
 
     emitMockTauriEvent(MODEL_DOWNLOAD_PROGRESS_EVENT, modelPayload);
+    emitMockTauriEvent(MODEL_MANIFEST_UPDATED_EVENT, manifestPayload);
     emitMockTauriEvent(RUNTIME_DOWNLOAD_PROGRESS_EVENT, runtimePayload);
 
     expect(modelEvents).toEqual([modelPayload]);
+    expect(manifestEvents).toEqual([manifestPayload]);
     expect(runtimeEvents).toEqual([runtimePayload]);
 
     unlistenModel();
+    unlistenManifest();
     unlistenRuntime();
   });
 

@@ -2,7 +2,7 @@
   import { onMount, type Snippet } from "svelte";
   import HelpFab from "$lib/components/support/HelpFab.svelte";
   import { logFrontendError } from "$lib/ipc";
-  import { jobsStore, settingsStore } from "$lib/stores";
+  import { jobsStore, modelsStore, settingsStore } from "$lib/stores";
   import { formatUnhandledErrorMessage } from "$lib/utils/support";
   import "../app.css";
 
@@ -12,6 +12,7 @@
     void settingsStore.hydrate();
     const unbindTheme = settingsStore.bindSystemThemeListener();
     const unlistenJobs = jobsStore.subscribe();
+    const unlistenModels = modelsStore.subscribe();
 
     const handleWindowError = (event: ErrorEvent) => {
       const message = formatUnhandledErrorMessage(
@@ -48,6 +49,7 @@
       );
       unbindTheme();
       unlistenJobs();
+      unlistenModels();
     };
   });
 </script>

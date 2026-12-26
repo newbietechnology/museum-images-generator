@@ -3,9 +3,11 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   JOB_PROGRESS_EVENT,
   MODEL_DOWNLOAD_PROGRESS_EVENT,
+  MODEL_MANIFEST_UPDATED_EVENT,
   RUNTIME_DOWNLOAD_PROGRESS_EVENT,
   type JobProgressEvent,
   type ModelDownloadProgressEvent,
+  type ModelManifestUpdatedEvent,
   type RuntimeDownloadProgressEvent,
 } from "$lib/types/ipc";
 
@@ -45,6 +47,20 @@ export function listenModelDownloadProgress(
 ): Promise<UnlistenFn> {
   return safeListen<ModelDownloadProgressEvent>(
     MODEL_DOWNLOAD_PROGRESS_EVENT,
+    handler,
+  );
+}
+
+/**
+ * Subscribes to Rust `model://manifest-updated` events emitted after background
+ * remote catalog synchronization succeeds.
+ * Returns a safe no-op cleanup function outside the Tauri runtime.
+ */
+export function listenModelManifestUpdated(
+  handler: (event: ModelManifestUpdatedEvent) => void,
+): Promise<UnlistenFn> {
+  return safeListen<ModelManifestUpdatedEvent>(
+    MODEL_MANIFEST_UPDATED_EVENT,
     handler,
   );
 }

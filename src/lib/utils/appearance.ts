@@ -99,6 +99,10 @@ export function mergeAppSettings(
       patch.model_storage_dir !== undefined
         ? patch.model_storage_dir
         : current.model_storage_dir,
+    default_models:
+      patch.default_models !== undefined
+        ? { ...patch.default_models }
+        : { ...current.default_models },
     max_concurrent_jobs: patch.max_concurrent_jobs ?? current.max_concurrent_jobs,
     output: {
       ...current.output,
