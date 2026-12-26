@@ -15,6 +15,17 @@
       "min_ram_mb": 4096
     },
     {
+      "id": "isnet-general-use",
+      "name": "IS-Net General Use (Light)",
+      "feature": "remove_bg",
+      "format": "onnx",
+      "repo_id": "x-Liola-x/isnet-general-use-onnx",
+      "file_path": "isnet-general-use.onnx",
+      "license": "Apache-2.0",
+      "default": false,
+      "min_ram_mb": 2048
+    },
+    {
       "id": "realesr-general-x4v3",
       "name": "Real-ESRGAN General x4v3",
       "feature": "upscale",

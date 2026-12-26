@@ -3,13 +3,16 @@ use museum_image_generator_lib::features::remove_bg::composite::{
     composite_custom_image, composite_solid_color, composite_transparent, scale_background_cover,
 };
 use museum_image_generator_lib::features::remove_bg::dto::{
-    BIREFNET_LITE_MODEL_ID, ISNET_GENERAL_MODEL_ID, RemoveBgBackgroundMode, RemoveBgBatchResult,
-    RemoveBgMask, RemoveBgModelProfile, RemoveBgOptions, RemoveBgOutputFormat, RemoveBgWarning,
-    RgbColor,
+    BIREFNET_LITE_MODEL_ID, ISNET_GENERAL_MODEL_ID, MAX_EDGE_FEATHER_PX, RemoveBgBackgroundMode,
+    RemoveBgBatchResult, RemoveBgMask, RemoveBgModelProfile, RemoveBgOptions, RemoveBgOutputFormat,
+    RemoveBgWarning, RgbColor,
 };
 use museum_image_generator_lib::features::remove_bg::pipeline::{
     IMAGENET_MEAN, IMAGENET_STD, ISNET_MEAN, ISNET_STD, MaskOutputActivation, RemoveBgModelSpec,
     postprocess_mask_tensor, preprocess_rgb_to_nchw_f32, resolve_input_dimensions,
+};
+use museum_image_generator_lib::features::remove_bg::refine::{
+    decontaminate_foreground, feather_mask, refine_and_composite,
 };
 use museum_image_generator_lib::features::remove_bg::service::{
     SegmentationSession, remove_bg_image, remove_bg_to_memory, run_remove_bg_job,
@@ -28,6 +31,7 @@ use museum_image_generator_lib::services::model_manager::ModelManager;
 use museum_image_generator_lib::services::model_manager::download::{
     DiskSpaceChecker, ModelDownloadEmitter,
 };
+use museum_image_generator_lib::services::model_manager::manifest::load_embedded_manifest;
 use museum_image_generator_lib::services::ort_runtime::{
     ActiveExecutionProvider, OrtInferenceError, OrtRuntime, OrtRuntimeConfig, OrtRuntimeCore,
     OrtSessionFactory,
@@ -1035,4 +1039,239 @@ async fn batch_job_mirrors_folders_isolates_item_errors_and_cancels_cleanly() {
             );
         }
     }
+}
+
+#[test]
+fn edge_refine_options_validate_bounds_and_serde_defaults() {
+    let from_empty: RemoveBgOptions =
+        serde_json::from_str("{}").expect("empty options JSON should deserialize with defaults");
+    assert_eq!(from_empty.edge_feather_px, 0);
+    assert!(!from_empty.edge_decontaminate);
+    assert!(from_empty.validate().is_ok());
+
+    let max_valid = RemoveBgOptions {
+        edge_feather_px: MAX_EDGE_FEATHER_PX,
+        edge_decontaminate: true,
+        ..Default::default()
+    };
+    assert!(max_valid.validate().is_ok());
+
+    let too_high = RemoveBgOptions {
+        edge_feather_px: MAX_EDGE_FEATHER_PX + 1,
+        ..Default::default()
+    };
+    assert!(matches!(
+        too_high.validate(),
+        Err(AppError::ErrValidation(_))
+    ));
+}
+
+#[test]
+fn feather_mask_softens_hard_edges_and_preserves_uniform_masks() {
+    let width = 16u32;
+    let height = 16u32;
+    let mut step = vec![0u8; (width * height) as usize];
+    for y in 0..height {
+        for x in 8..width {
+            step[(y * width + x) as usize] = 255;
+        }
+    }
+    let mask = RemoveBgMask::from_alpha(width, height, step).expect("step mask");
+
+    // Radius 0 is an exact no-op
+    let identity = feather_mask(&mask, 0).expect("radius 0 feather");
+    assert_eq!(identity, mask);
+
+    // Radius 2 softens the step boundary while preserving far exterior/interior
+    let feathered = feather_mask(&mask, 2).expect("radius 2 feather");
+    assert_eq!(feathered.alpha_at(0, 8), Some(0));
+    assert_eq!(feathered.alpha_at(15, 8), Some(255));
+    let left_edge = feathered.alpha_at(7, 8).expect("left edge");
+    let right_edge = feathered.alpha_at(8, 8).expect("right edge");
+    assert!(
+        left_edge > 0 && left_edge < 255,
+        "expected softened left boundary, got {left_edge}"
+    );
+    assert!(
+        right_edge > 0 && right_edge < 255,
+        "expected softened right boundary, got {right_edge}"
+    );
+    assert!(right_edge > left_edge);
+
+    // Uniform masks remain exact
+    let all_zero = RemoveBgMask::from_alpha(4, 4, vec![0; 16]).expect("all zero");
+    assert_eq!(
+        feather_mask(&all_zero, 4).expect("feather all zero"),
+        all_zero
+    );
+    let all_full = RemoveBgMask::from_alpha(4, 4, vec![255; 16]).expect("all full");
+    assert_eq!(
+        feather_mask(&all_full, 4).expect("feather all full"),
+        all_full
+    );
+
+    // Out-of-bounds radius rejected
+    assert!(matches!(
+        feather_mask(&mask, MAX_EDGE_FEATHER_PX + 1),
+        Err(AppError::ErrValidation(_))
+    ));
+}
+
+#[test]
+fn decontaminate_foreground_suppresses_green_fringe_and_preserves_interior() {
+    let width = 12u32;
+    let height = 12u32;
+    let mut rgb = RgbImage::new(width, height);
+    let mut alpha = vec![0u8; (width * height) as usize];
+
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y * width + x) as usize;
+            if (4..8).contains(&x) && (4..8).contains(&y) {
+                // Confident red foreground interior
+                rgb.put_pixel(x, y, Rgb([220, 30, 30]));
+                alpha[idx] = 255;
+            } else if (3..9).contains(&x) && (3..9).contains(&y) {
+                // Semi-transparent edge heavily contaminated by green-screen background
+                rgb.put_pixel(x, y, Rgb([80, 200, 40]));
+                alpha[idx] = 100;
+            } else {
+                // Pure green background
+                rgb.put_pixel(x, y, Rgb([0, 255, 0]));
+                alpha[idx] = 0;
+            }
+        }
+    }
+
+    let fg = DynamicImage::ImageRgb8(rgb);
+    let mask = RemoveBgMask::from_alpha(width, height, alpha).expect("fringe mask");
+
+    let cleaned = decontaminate_foreground(&fg, &mask)
+        .expect("decontamination should succeed")
+        .to_rgb8();
+
+    // Confident interior pixels remain untouched at 100% fidelity
+    assert_eq!(cleaned.get_pixel(5, 5).0, [220, 30, 30]);
+
+    // Contaminated semi-transparent edge shifts strongly toward red foreground and away from green
+    let edge_px = cleaned.get_pixel(3, 5).0;
+    assert!(
+        edge_px[0] > 170,
+        "expected red foreground recovery on edge, got {edge_px:?}"
+    );
+    assert!(
+        edge_px[1] < 90,
+        "expected green fringe suppression on edge, got {edge_px:?}"
+    );
+
+    // Mask with zero confident foreground pixels returns cleanly without division-by-zero
+    let faint_mask = RemoveBgMask::from_alpha(width, height, vec![64; (width * height) as usize])
+        .expect("faint mask");
+    let unchanged = decontaminate_foreground(&fg, &faint_mask)
+        .expect("faint mask should not fail")
+        .to_rgb8();
+    assert_eq!(unchanged.get_pixel(3, 5).0, [80, 200, 40]);
+
+    // RGBA source preserves its alpha channel untouched while cleaning RGB
+    let mut rgba = RgbaImage::new(width, height);
+    for y in 0..height {
+        for x in 0..width {
+            let p = fg.to_rgb8().get_pixel(x, y).0;
+            rgba.put_pixel(x, y, Rgba([p[0], p[1], p[2], 200]));
+        }
+    }
+    let cleaned_rgba = decontaminate_foreground(&DynamicImage::ImageRgba8(rgba), &mask)
+        .expect("rgba decontamination")
+        .to_rgba8();
+    assert_eq!(cleaned_rgba.get_pixel(3, 5).0[3], 200);
+    assert!(cleaned_rgba.get_pixel(3, 5).0[0] > 170);
+}
+
+#[test]
+fn refine_and_composite_updates_without_rerunning_inference_and_wires_into_service() {
+    let dummy_onnx = b"dummy-onnx-weights".to_vec();
+    let entry = remove_bg_manifest_entry(
+        BIREFNET_LITE_MODEL_ID,
+        "BiRefNet-lite",
+        "MIT",
+        &dummy_onnx,
+        true,
+    );
+    let (temp, store, manager) = setup_env(vec![(entry, Some(dummy_onnx))]);
+
+    let input_path = temp.path().join("subject.png");
+    write_subject_png(&input_path, 32, 32);
+
+    let factory = MockFallbackFactory::new(false, false, Duration::ZERO);
+    let runtime = OrtRuntimeCore::with_factory(
+        store.clone(),
+        manager.clone(),
+        OrtRuntimeConfig::default(),
+        factory,
+    );
+
+    // 1. Run inference once with default unfeathered options
+    let base = remove_bg_to_memory(
+        &input_path,
+        &RemoveBgOptions::default(),
+        &store,
+        &manager,
+        &runtime,
+    )
+    .expect("base remove_bg_to_memory");
+
+    // 2. Post-process cached mask directly without re-running ONNX inference (FR-RB-04)
+    let source_img = image::open(&input_path).expect("open source");
+    let refine_opts = RemoveBgOptions {
+        edge_feather_px: 2,
+        edge_decontaminate: true,
+        background: RemoveBgBackgroundMode::Transparent,
+        ..Default::default()
+    };
+    let (re_refined_mask, re_composited) =
+        refine_and_composite(&source_img, &base.mask, &refine_opts, None)
+            .expect("mask-only refine_and_composite");
+    assert_ne!(re_refined_mask, base.mask);
+    assert_eq!(re_composited.width(), 32);
+    assert_eq!(re_composited.height(), 32);
+
+    // 3. End-to-end service path produces the exact same refined mask
+    let refined_end_to_end =
+        remove_bg_to_memory(&input_path, &refine_opts, &store, &manager, &runtime)
+            .expect("refined remove_bg_to_memory");
+    assert_eq!(refined_end_to_end.mask, re_refined_mask);
+}
+
+#[test]
+fn embedded_manifest_publishes_verified_remove_bg_models() {
+    let manifest = load_embedded_manifest().expect("embedded model_manifest.json must be valid");
+    assert!(manifest.manifest_version >= 2);
+
+    let remove_bg_models: Vec<_> = manifest
+        .models
+        .iter()
+        .filter(|m| m.feature == ModelFeature::RemoveBg)
+        .collect();
+    assert!(
+        remove_bg_models.len() >= 2,
+        "expected both BiRefNet-lite and IS-Net in embedded manifest"
+    );
+
+    let birefnet = remove_bg_models
+        .iter()
+        .find(|m| m.id == BIREFNET_LITE_MODEL_ID)
+        .expect("birefnet-lite must exist in manifest");
+    assert_eq!(birefnet.license, "MIT");
+    assert!(birefnet.default);
+    assert_eq!(birefnet.sha256.len(), 64);
+    assert!(birefnet.size_bytes > 0);
+
+    let isnet = remove_bg_models
+        .iter()
+        .find(|m| m.id == ISNET_GENERAL_MODEL_ID)
+        .expect("isnet-general-use must exist in manifest");
+    assert_eq!(isnet.license, "Apache-2.0");
+    assert!(!isnet.default);
+    assert_eq!(isnet.sha256.len(), 64);
+    assert!(isnet.size_bytes > 0);
 }

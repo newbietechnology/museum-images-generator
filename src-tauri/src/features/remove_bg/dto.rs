@@ -29,6 +29,12 @@ pub const MAX_PNG_OPTIMIZATION_LEVEL: u8 = 6;
 /// Default `oxipng` optimization preset for PNG outputs.
 pub const DEFAULT_PNG_OPTIMIZATION_LEVEL: u8 = 2;
 
+/// Maximum edge feathering blur radius in pixels (`0..=20`, `FR-RB-04`).
+pub const MAX_EDGE_FEATHER_PX: u8 = 20;
+
+/// Default edge feathering blur radius in pixels (`0` = disabled).
+pub const DEFAULT_EDGE_FEATHER_PX: u8 = 0;
+
 /// Supported local ONNX segmentation model families for Remove Background (`FR-RB-01`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,6 +150,10 @@ pub struct RemoveBgOptions {
     pub conflict_policy: Option<ConflictPolicy>,
     /// Preserve relative folder hierarchy when batch-processing dropped directories (`FR-RB-03`).
     pub preserve_folder_structure: bool,
+    /// Optional edge feathering softness radius in pixels (`0..=20`, `0` = off, `FR-RB-04`).
+    pub edge_feather_px: u8,
+    /// Enable foreground color decontamination along semi-transparent edges to reduce color fringe (`FR-RB-04`).
+    pub edge_decontaminate: bool,
 }
 
 impl Default for RemoveBgOptions {
@@ -159,6 +169,8 @@ impl Default for RemoveBgOptions {
             suffix_pattern: None,
             conflict_policy: None,
             preserve_folder_structure: false,
+            edge_feather_px: DEFAULT_EDGE_FEATHER_PX,
+            edge_decontaminate: false,
         }
     }
 }
@@ -217,6 +229,13 @@ impl RemoveBgOptions {
                     ));
                 }
             }
+        }
+
+        if self.edge_feather_px > MAX_EDGE_FEATHER_PX {
+            return Err(AppError::ErrValidation(format!(
+                "edge_feather_px must be between 0 and {MAX_EDGE_FEATHER_PX}, got {}",
+                self.edge_feather_px
+            )));
         }
 
         if let Some(suffix) = self.suffix_pattern.as_deref()
