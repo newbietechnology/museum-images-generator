@@ -173,5 +173,13 @@
   "settings_runtime_action_unavailable": "Tidak Tersedia",
   "settings_runtime_empty_catalog": "Tidak ada paket runtime untuk saluran ini.",
   "settings_runtime_no_matches": "Tidak ada paket runtime yang cocok dengan filter Anda.",
-  "settings_runtime_progress_aria": "Progres unduhan untuk {runtime}"
+  "settings_runtime_progress_aria": "Progres unduhan untuk {runtime}",
+  "settings_model_pagination_summary": "Menampilkan {start}–{end} dari {total} model",
+  "settings_model_pagination_aria": "Paginasi katalog model",
+  "settings_model_pagination_prev": "Sebelumnya",
+  "settings_model_pagination_next": "Berikutnya",
+  "settings_model_pagination_prev_aria": "Ke halaman sebelumnya",
+  "settings_model_pagination_next_aria": "Ke halaman berikutnya",
+  "settings_model_recommend_gpu": "Disarankan: GPU (VRAM {vram}+ GB)",
+  "settings_model_recommend_cpu": "Disarankan: CPU saja ({cores}+ core)"
 }

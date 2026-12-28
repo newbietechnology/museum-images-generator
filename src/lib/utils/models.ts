@@ -37,6 +37,53 @@ export interface ModelFeatureGroup {
   models: ModelInfo[];
 }
 
+export interface ModelHardwareRecommendation {
+  device: "gpu" | "cpu";
+  minVramGb: number | null;
+  minCpuCores: number;
+}
+
+/**
+ * Recommends GPU (with minimum VRAM in GB) or CPU-only (with minimum CPU cores)
+ * for a local model based on its feature class, weight size, and RAM budget.
+ */
+export function getModelHardwareRecommendation(
+  model: Pick<ModelInfo, "feature" | "size_bytes" | "min_ram_mb">,
+): ModelHardwareRecommendation {
+  switch (model.feature) {
+    case "yt_face_scoring":
+      return { device: "cpu", minVramGb: null, minCpuCores: 2 };
+    case "yt_transcript":
+      return { device: "cpu", minVramGb: null, minCpuCores: 4 };
+    case "yt_context_vlm":
+      if (model.size_bytes < 250_000_000) {
+        return { device: "cpu", minVramGb: null, minCpuCores: 4 };
+      }
+      if (model.size_bytes >= 800_000_000) {
+        return { device: "gpu", minVramGb: 4, minCpuCores: 6 };
+      }
+      return { device: "gpu", minVramGb: 2, minCpuCores: 4 };
+    case "upscale":
+      if (model.size_bytes < 10_000_000) {
+        return { device: "gpu", minVramGb: 2, minCpuCores: 4 };
+      }
+      return { device: "gpu", minVramGb: 4, minCpuCores: 4 };
+    case "remove_bg":
+      if (model.size_bytes >= 300_000_000) {
+        return { device: "gpu", minVramGb: 6, minCpuCores: 6 };
+      }
+      if (model.min_ram_mb <= 2048) {
+        return { device: "gpu", minVramGb: 2, minCpuCores: 4 };
+      }
+      return { device: "gpu", minVramGb: 4, minCpuCores: 4 };
+    case "erase_object":
+      if (model.size_bytes < 50_000_000) {
+        return { device: "gpu", minVramGb: 2, minCpuCores: 4 };
+      }
+      return { device: "gpu", minVramGb: 4, minCpuCores: 4 };
+  }
+}
+
 /**
  * Returns `true` when a model belongs to the selected Model tab filter category.
  */

@@ -201,8 +201,8 @@ describe("/settings route", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      within(hardwareRegion).getByRole("radiogroup", { name: "Quality Tier" }),
-    ).toBeInTheDocument();
+      within(hardwareRegion).queryByRole("radiogroup", { name: "Quality Tier" }),
+    ).not.toBeInTheDocument();
 
     // Switch to Runtime tab
     await fireEvent.click(runtimeTab);
@@ -230,9 +230,15 @@ describe("/settings route", () => {
     // Switch to Model tab
     await fireEvent.click(modelTab);
     expect(modelTab).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByText("Model Storage Directory")).toBeInTheDocument();
+    const modelRegion = screen.getByRole("region", { name: "Model" });
     expect(
-      screen.getByRole("article", { name: "BiRefNet-lite" }),
+      within(modelRegion).getByText("Model Storage Directory"),
+    ).toBeInTheDocument();
+    expect(
+      within(modelRegion).getByRole("radiogroup", { name: "Quality Tier" }),
+    ).toBeInTheDocument();
+    expect(
+      within(modelRegion).getByRole("article", { name: "BiRefNet-lite" }),
     ).toBeInTheDocument();
 
     // Switch to About tab
@@ -288,6 +294,7 @@ describe("/settings route", () => {
       });
     });
 
+    await fireEvent.click(screen.getByRole("tab", { name: "Model" }));
     await fireEvent.click(screen.getByRole("radio", { name: /^Eco\b/i }));
     expect(settingsStore.modelQualityTier).toBe("eco");
     expect(localStorage.getItem("mig:model-quality-tier")).toBe("eco");
