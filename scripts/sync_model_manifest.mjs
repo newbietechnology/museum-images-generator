@@ -2,13 +2,20 @@
 /**
  * Zero-dependency Hugging Face -> src-tauri/resources/model_manifest.json sync script.
  *
- * Uses native Node.js 24 APIs (`fetch`, `node:crypto`, `node:fs/promises`) only.
- * Enforces the OSI-permissive license allowlist (MIT, Apache-2.0, BSD-3-Clause),
- * blocks non-commercial models (RMBG-1.4 / RMBG-2.0), computes/verifies SHA-256 digests,
- * and bumps `manifest_version` + `updated_at` only when model entries change.
+ * Uses native Node.js APIs (`fetch`, `node:crypto`, `node:fs/promises`) only.
+ * Combines stable pinned default seeds with dynamic Hugging Face Hub API discovery
+ * (`https://huggingface.co/api/models`) across upscale, remove_bg, erase_object,
+ * yt_face_scoring, and yt_context_vlm.
+ *
+ * Security & Compliance gates (`security-ai.md`):
+ * - OSI-permissive license allowlist only (MIT, Apache-2.0, BSD-3-Clause)
+ * - Explicit exclusion of non-commercial models (RMBG-1.4 / RMBG-2.0)
+ * - Local desktop size/VRAM cap (<= 2 GiB file, min_ram_mb <= 4096)
+ * - Verified 64-char lowercase hex SHA-256 digest required (unverified candidates skipped)
+ * - Stable default model IDs preserved across syncs
  *
  * Usage:
- *   node scripts/sync_model_manifest.mjs [--dry-run] [--stream-sha256] [--offline-validate]
+ *   node scripts/sync_model_manifest.mjs [--dry-run] [--stream-sha256] [--offline-validate] [--no-discover]
  */
 
 import { createHash } from 'node:crypto';
@@ -22,11 +29,16 @@ const SOURCES_PATH = resolve(__dirname, 'model_sources.json');
 const MANIFEST_PATH = resolve(REPO_ROOT, 'src-tauri/resources/model_manifest.json');
 
 const ALLOWED_LICENSES = new Set(['MIT', 'Apache-2.0', 'BSD-3-Clause']);
-const BANNED_MODEL_RE = /rmbg[-_ ]?(1\.4|2\.0)|briaai\/rmbg/i;
+const BANNED_MODEL_RE = /rmbg[-_ ]?(1\.4|2\.0)|briaai\/rmbg|cc-by-nc|non[-_ ]?commercial/i;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const HF_API_BASE = 'https://huggingface.co/api/models';
 const HF_RESOLVE_BASE = 'https://huggingface.co';
-const USER_AGENT = 'museum-images-generator-manifest-sync/1.0';
+const USER_AGENT = 'museum-images-generator-manifest-sync/2.0';
+const DEFAULT_MAX_SIZE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB (<= 4 GB VRAM / 8 GB RAM target)
+const MIN_DISCOVERED_SIZE_BYTES = 100 * 1024; // 100 KiB minimum to skip toy/stub files
+const DEFAULT_MAX_MIN_RAM_MB = 4096;
+const DISCOVERY_SEARCH_LIMIT = 10;
 
 /**
  * Normalizes a Hugging Face license tag/string to canonical SPDX identifiers.
@@ -50,12 +62,31 @@ function normalizeLicense(raw) {
 }
 
 /**
+ * Extracts normalized SPDX license from Hugging Face repo metadata.
+ */
+function extractRepoLicense(repoMeta) {
+  const cardLicense = repoMeta?.cardData?.license;
+  const repoTags = Array.isArray(repoMeta?.tags) ? repoMeta.tags : [];
+  const tagLicense = repoTags.find((tag) => typeof tag === 'string' && tag.startsWith('license:'));
+  return normalizeLicense(cardLicense || tagLicense);
+}
+
+/**
+ * Returns true if any identifier/tag/URL matches the non-commercial denylist.
+ */
+function isBanned(fields) {
+  const joined = fields.filter(Boolean).join(' ');
+  return BANNED_MODEL_RE.test(joined);
+}
+
+/**
  * Enforces commercial-safe OSI license policy and explicit model denylist.
  */
 function assertCompliance({ id, name, repo_id, url, license }) {
-  const fieldsToScan = [id, name, repo_id, url].filter(Boolean).join(' ');
-  if (BANNED_MODEL_RE.test(fieldsToScan)) {
-    throw new Error(`Compliance violation: banned non-commercial model detected in "${id}" (${repo_id || url})`);
+  if (isBanned([id, name, repo_id, url])) {
+    throw new Error(
+      `Compliance violation: banned non-commercial model detected in "${id}" (${repo_id || url})`
+    );
   }
 
   const normalized = normalizeLicense(license);
@@ -68,9 +99,23 @@ function assertCompliance({ id, name, repo_id, url, license }) {
 }
 
 /**
- * Validates a manifest object's structure, timestamps, licenses, and SHA-256 digests.
+ * Converts a repo/file stem into a safe manifest ID (`[A-Za-z0-9_-]`, <= 128 chars).
  */
-function validateManifest(manifest) {
+function toSafeModelId(raw) {
+  const cleaned = String(raw)
+    .toLowerCase()
+    .replace(/\.(onnx|gguf)$/i, '')
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-')
+    .slice(0, 128);
+  return cleaned;
+}
+
+/**
+ * Validates a manifest object's structure, timestamps, licenses, size caps, and SHA-256 digests.
+ */
+function validateManifest(manifest, { maxSizeBytes = DEFAULT_MAX_SIZE_BYTES } = {}) {
   if (!manifest || typeof manifest !== 'object') {
     throw new Error('Manifest must be a JSON object');
   }
@@ -86,8 +131,8 @@ function validateManifest(manifest) {
 
   const seenIds = new Set();
   for (const model of manifest.models) {
-    if (!model.id || typeof model.id !== 'string') {
-      throw new Error('Every model entry must have a non-empty string id');
+    if (!model.id || typeof model.id !== 'string' || !SAFE_ID_RE.test(model.id)) {
+      throw new Error(`Invalid model id in manifest: "${model.id}"`);
     }
     if (seenIds.has(model.id)) {
       throw new Error(`Duplicate model id in manifest: ${model.id}`);
@@ -102,6 +147,11 @@ function validateManifest(manifest) {
     if (!Number.isInteger(model.size_bytes) || model.size_bytes <= 0) {
       throw new Error(`Model "${model.id}" has invalid size_bytes: ${model.size_bytes}`);
     }
+    if (model.size_bytes > maxSizeBytes) {
+      throw new Error(
+        `Model "${model.id}" exceeds desktop size cap (${model.size_bytes} > ${maxSizeBytes})`
+      );
+    }
     if (typeof model.url !== 'string' || !model.url.startsWith('https://huggingface.co/')) {
       throw new Error(`Model "${model.id}" has invalid Hugging Face url: "${model.url}"`);
     }
@@ -109,7 +159,7 @@ function validateManifest(manifest) {
 }
 
 /**
- * Fetches JSON from Hugging Face API with basic error reporting.
+ * Fetches JSON from Hugging Face API with bounded error reporting.
  */
 async function fetchJson(url) {
   const headers = { 'User-Agent': USER_AGENT, Accept: 'application/json' };
@@ -145,16 +195,13 @@ async function computeStreamingSha256(url) {
 }
 
 /**
- * Resolves a single curated Hugging Face source into a verified manifest entry.
+ * Resolves a pinned default seed entry into a verified manifest entry.
  */
-async function resolveSourceEntry(source, { streamSha256 }) {
+async function resolveSeedEntry(source, { streamSha256, maxSizeBytes }) {
   const declaredLicense = assertCompliance(source);
 
   const repoMeta = await fetchJson(`${HF_API_BASE}/${source.repo_id}`);
-  const repoTags = Array.isArray(repoMeta.tags) ? repoMeta.tags : [];
-  const cardLicense = repoMeta.cardData?.license;
-  const tagLicense = repoTags.find((tag) => typeof tag === 'string' && tag.startsWith('license:'));
-  const detectedLicense = normalizeLicense(cardLicense || tagLicense);
+  const detectedLicense = extractRepoLicense(repoMeta);
 
   if (detectedLicense && !ALLOWED_LICENSES.has(detectedLicense)) {
     throw new Error(
@@ -193,6 +240,12 @@ async function resolveSourceEntry(source, { streamSha256 }) {
     sizeBytes = streamed.sizeBytes;
   }
 
+  if (sizeBytes <= 0 || sizeBytes > maxSizeBytes) {
+    throw new Error(
+      `Seed model "${source.id}" size (${sizeBytes} bytes) violates cap (${maxSizeBytes} bytes)`
+    );
+  }
+
   const commitSha = typeof repoMeta.sha === 'string' ? repoMeta.sha.slice(0, 12) : 'main';
 
   return {
@@ -208,6 +261,149 @@ async function resolveSourceEntry(source, { streamSha256 }) {
     default: Boolean(source.default),
     min_ram_mb: Number(source.min_ram_mb ?? 4096),
   };
+}
+
+/**
+ * Picks the best matching model weight file from a Hugging Face repo file tree.
+ * Skips any file missing a verified 64-char hex LFS SHA-256 or exceeding the desktop size cap.
+ */
+function pickBestCandidateFile(
+  treeEntries,
+  { format, filePreference, excludeRegexes, maxSizeBytes }
+) {
+  if (!Array.isArray(treeEntries)) return null;
+  const ext = `.${format.toLowerCase()}`;
+  const prefs = (filePreference ?? []).map((p) => p.toLowerCase());
+
+  const valid = treeEntries
+    .filter((item) => {
+      if (item.type !== 'file' || typeof item.path !== 'string') return false;
+      const lower = item.path.toLowerCase();
+      if (!lower.endsWith(ext)) return false;
+      if (excludeRegexes?.some((re) => re.test(item.path))) return false;
+      // Skip multi-part mmproj sidecars for GGUF VLM main weight discovery.
+      if (format === 'gguf' && lower.includes('mmproj')) return false;
+      const sha256 = item.lfs?.oid ? String(item.lfs.oid).toLowerCase() : '';
+      if (!SHA256_HEX_RE.test(sha256)) return false;
+      const sizeBytes = Number(item.lfs?.size ?? item.size ?? 0);
+      return sizeBytes >= MIN_DISCOVERED_SIZE_BYTES && sizeBytes <= maxSizeBytes;
+    })
+    .map((item) => {
+      const lower = item.path.toLowerCase();
+      let score = 0;
+      for (let i = 0; i < prefs.length; i += 1) {
+        if (lower.includes(prefs[i])) {
+          score += (prefs.length - i) * 10;
+        }
+      }
+      const sizeBytes = Number(item.lfs?.size ?? item.size ?? 0);
+      return {
+        path: item.path,
+        sha256: String(item.lfs.oid).toLowerCase(),
+        sizeBytes,
+        score,
+      };
+    })
+    .sort((a, b) => b.score - a.score || a.sizeBytes - b.sizeBytes);
+
+  return valid[0] ?? null;
+}
+
+/**
+ * Dynamically discovers compliant local AI models from the Hugging Face Hub API
+ * for a single feature category.
+ */
+async function discoverFeatureModels(
+  querySpec,
+  { seenIds, seenUrls, seenRepos, seenSha256, maxSizeBytes, maxMinRamMb }
+) {
+  const discovered = [];
+  const limit = Number(querySpec.max_discovered ?? 1);
+  if (limit <= 0) return discovered;
+
+  const searchTerms = Array.isArray(querySpec.search) ? querySpec.search : [querySpec.search];
+  const excludeRegexes = Array.isArray(querySpec.exclude_patterns)
+    ? querySpec.exclude_patterns.map((pat) => new RegExp(pat, 'i'))
+    : [];
+
+  for (const term of searchTerms) {
+    if (discovered.length >= limit) break;
+
+    const searchUrl = `${HF_API_BASE}?search=${encodeURIComponent(term)}&sort=downloads&direction=-1&limit=${DISCOVERY_SEARCH_LIMIT}&full=true`;
+    let repos;
+    try {
+      repos = await fetchJson(searchUrl);
+    } catch (err) {
+      console.warn(`[sync] Discovery search skipped for "${term}": ${err.message}`);
+      continue;
+    }
+
+    if (!Array.isArray(repos)) continue;
+
+    for (const repo of repos) {
+      if (discovered.length >= limit) break;
+      const repoId = repo?.id;
+      if (!repoId || typeof repoId !== 'string') continue;
+      if (repo.private || repo.disabled || repo.gated) continue;
+      if (seenRepos.has(repoId.toLowerCase())) continue;
+
+      const tags = Array.isArray(repo.tags) ? repo.tags : [];
+      if (isBanned([repoId, ...tags])) continue;
+      if (excludeRegexes.some((re) => re.test(repoId))) continue;
+
+      const license = extractRepoLicense(repo);
+      if (!license || !ALLOWED_LICENSES.has(license)) continue;
+
+      let treeEntries;
+      try {
+        treeEntries = await fetchJson(`${HF_API_BASE}/${repoId}/tree/main?recursive=true`);
+      } catch {
+        continue;
+      }
+
+      const best = pickBestCandidateFile(treeEntries, {
+        format: querySpec.format,
+        filePreference: querySpec.file_preference,
+        excludeRegexes,
+        maxSizeBytes,
+      });
+      if (!best) continue;
+
+      const downloadUrl = `${HF_RESOLVE_BASE}/${repoId}/resolve/main/${best.path}`;
+      if (seenUrls.has(downloadUrl) || seenSha256.has(best.sha256)) continue;
+
+      const repoShort = repoId.split('/').pop() || repoId;
+      const candidateId = toSafeModelId(repoShort);
+      if (!candidateId || !SAFE_ID_RE.test(candidateId) || seenIds.has(candidateId)) continue;
+
+      const commitSha = typeof repo.sha === 'string' ? repo.sha.slice(0, 12) : 'main';
+      const entry = {
+        id: candidateId,
+        name: repoShort.replace(/[-_]+/g, ' '),
+        feature: querySpec.feature,
+        version: commitSha,
+        format: querySpec.format,
+        url: downloadUrl,
+        sha256: best.sha256,
+        size_bytes: best.sizeBytes,
+        license,
+        default: false,
+        min_ram_mb: Math.min(Number(querySpec.min_ram_mb ?? 4096), maxMinRamMb),
+      };
+
+      assertCompliance(entry);
+      seenIds.add(entry.id);
+      seenUrls.add(entry.url);
+      seenRepos.add(repoId.toLowerCase());
+      seenSha256.add(entry.sha256);
+      discovered.push(entry);
+      console.log(
+        `[sync] Discovered [${entry.feature}] ${entry.id} from ${repoId} (${entry.license}, ${(entry.size_bytes / 1_048_576).toFixed(2)} MiB, sha256=${entry.sha256.slice(0, 12)}...)`
+      );
+    }
+  }
+
+  return discovered;
 }
 
 async function readExistingManifest() {
@@ -227,14 +423,22 @@ async function main() {
   const dryRun = args.has('--dry-run');
   const streamSha256 = args.has('--stream-sha256');
   const offlineValidate = args.has('--offline-validate');
+  const noDiscover = args.has('--no-discover');
 
   const sourcesConfig = JSON.parse(await readFile(SOURCES_PATH, 'utf8'));
-  if (!Array.isArray(sourcesConfig.sources) || sourcesConfig.sources.length === 0) {
-    throw new Error('scripts/model_sources.json must contain a non-empty sources array');
+  const seeds = Array.isArray(sourcesConfig.default_seeds) ? sourcesConfig.default_seeds : [];
+  const discoveryQueries = Array.isArray(sourcesConfig.discovery_queries)
+    ? sourcesConfig.discovery_queries
+    : [];
+  const maxSizeBytes = Number(sourcesConfig.max_size_bytes ?? DEFAULT_MAX_SIZE_BYTES);
+  const maxMinRamMb = Number(sourcesConfig.max_min_ram_mb ?? DEFAULT_MAX_MIN_RAM_MB);
+
+  if (seeds.length === 0) {
+    throw new Error('scripts/model_sources.json must contain a non-empty default_seeds array');
   }
 
-  for (const source of sourcesConfig.sources) {
-    assertCompliance(source);
+  for (const seed of seeds) {
+    assertCompliance(seed);
   }
 
   const existing = await readExistingManifest();
@@ -242,7 +446,7 @@ async function main() {
     if (!existing) {
       throw new Error(`Manifest not found at ${MANIFEST_PATH}`);
     }
-    validateManifest(existing);
+    validateManifest(existing, { maxSizeBytes });
     console.log(
       `[sync] Offline validation PASSED: ${existing.models.length} models, manifest_version=${existing.manifest_version}, updated_at=${existing.updated_at}`
     );
@@ -250,12 +454,46 @@ async function main() {
   }
 
   const resolvedModels = [];
-  for (const source of sourcesConfig.sources) {
-    const entry = await resolveSourceEntry(source, { streamSha256 });
+  const seenIds = new Set();
+  const seenUrls = new Set();
+  const seenRepos = new Set();
+  const seenSha256 = new Set();
+
+  for (const seed of seeds) {
+    const entry = await resolveSeedEntry(seed, { streamSha256, maxSizeBytes });
     resolvedModels.push(entry);
+    seenIds.add(entry.id);
+    seenUrls.add(entry.url);
+    seenRepos.add(seed.repo_id.toLowerCase());
+    seenSha256.add(entry.sha256);
     console.log(
-      `[sync] Verified ${entry.id} (${entry.license}, ${(entry.size_bytes / 1_048_576).toFixed(2)} MiB, sha256=${entry.sha256.slice(0, 12)}...)`
+      `[sync] Verified seed ${entry.id} (${entry.license}, ${(entry.size_bytes / 1_048_576).toFixed(2)} MiB, sha256=${entry.sha256.slice(0, 12)}...)`
     );
+  }
+
+  if (!noDiscover) {
+    for (const querySpec of discoveryQueries) {
+      const extras = await discoverFeatureModels(querySpec, {
+        seenIds,
+        seenUrls,
+        seenRepos,
+        seenSha256,
+        maxSizeBytes,
+        maxMinRamMb,
+      });
+      resolvedModels.push(...extras);
+    }
+  }
+
+  // Ensure every feature that has models has at least one default entry without altering pinned defaults.
+  const featuresWithDefault = new Set(
+    resolvedModels.filter((m) => m.default).map((m) => m.feature)
+  );
+  for (const model of resolvedModels) {
+    if (!featuresWithDefault.has(model.feature)) {
+      model.default = true;
+      featuresWithDefault.add(model.feature);
+    }
   }
 
   const modelsChanged =
@@ -275,7 +513,7 @@ async function main() {
     models: resolvedModels,
   };
 
-  validateManifest(nextManifest);
+  validateManifest(nextManifest, { maxSizeBytes });
 
   if (!modelsChanged) {
     console.log(

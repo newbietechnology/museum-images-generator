@@ -61,6 +61,9 @@ pub struct GpuInfo {
     pub vendor: GpuVendor,
     pub vram_mb: Option<u64>,
     pub hardware_accelerated: bool,
+    /// DXGI adapter ordinal from `IDXGIFactory1::EnumAdapters1` (maps 1:1 to DirectML `device_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter_index: Option<u32>,
 }
 
 /// Extended host hardware survey combining CPU SIMD, RAM/VRAM, and GPU adapters (`FR-SET-08`).

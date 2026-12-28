@@ -1,8 +1,8 @@
 {
-  "schema_version": 1,
-  "allowed_licenses": ["MIT", "Apache-2.0", "BSD-3-Clause"],
-  "banned_patterns": ["rmbg-1.4", "rmbg-2.0", "rmbg_1.4", "rmbg_2.0", "briaai/rmbg"],
-  "sources": [
+  "schema_version": 2,
+  "max_size_bytes": 2147483648,
+  "max_min_ram_mb": 4096,
+  "default_seeds": [
     {
       "id": "birefnet-lite",
       "name": "BiRefNet-lite",
@@ -37,6 +37,39 @@
       "min_ram_mb": 4096
     },
     {
+      "id": "realplksr-x4",
+      "name": "RealPLKSR x4 (Photo Faithful)",
+      "feature": "upscale",
+      "format": "onnx",
+      "repo_id": "darktable-org/upscale-realplksr-onnx",
+      "file_path": "onnx/model_x4.onnx",
+      "license": "MIT",
+      "default": false,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "realplksr-x2",
+      "name": "RealPLKSR x2 (Photo Faithful)",
+      "feature": "upscale",
+      "format": "onnx",
+      "repo_id": "darktable-org/upscale-realplksr-onnx",
+      "file_path": "onnx/model_x2.onnx",
+      "license": "MIT",
+      "default": false,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "swinir-m-x4",
+      "name": "SwinIR-M x4 (Detail)",
+      "feature": "upscale",
+      "format": "onnx",
+      "repo_id": "rocca/swin-ir-onnx",
+      "file_path": "003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x4_GAN.onnx",
+      "license": "Apache-2.0",
+      "default": false,
+      "min_ram_mb": 4096
+    },
+    {
       "id": "yunet-face-detection",
       "name": "YuNet Face Detection",
       "feature": "yt_face_scoring",
@@ -56,6 +89,49 @@
       "file_path": "SmolVLM-500M-Instruct-Q8_0.gguf",
       "license": "Apache-2.0",
       "default": true,
+      "min_ram_mb": 4096
+    }
+  ],
+  "discovery_queries": [
+    {
+      "feature": "upscale",
+      "format": "onnx",
+      "search": ["realesrgan onnx"],
+      "file_preference": ["x4plus", "anime", "fp16", "esrgan", "upscale"],
+      "exclude_patterns": ["super-resolution-10", "espcn", "[-_]128\\.onnx$", "128x128"],
+      "max_discovered": 2,
+      "min_ram_mb": 4096
+    },
+    {
+      "feature": "remove_bg",
+      "format": "onnx",
+      "search": ["birefnet onnx", "u2net onnx"],
+      "file_preference": ["fp16", "quantized", "int8", "lite", "u2net"],
+      "max_discovered": 1,
+      "min_ram_mb": 4096
+    },
+    {
+      "feature": "erase_object",
+      "format": "onnx",
+      "search": ["lama onnx", "migan onnx", "inpainting onnx"],
+      "file_preference": ["migan", "lama", "inpaint", "fp16"],
+      "max_discovered": 2,
+      "min_ram_mb": 4096
+    },
+    {
+      "feature": "yt_face_scoring",
+      "format": "onnx",
+      "search": ["yunet onnx", "face detection onnx"],
+      "file_preference": ["yunet", "face", "int8"],
+      "max_discovered": 1,
+      "min_ram_mb": 2048
+    },
+    {
+      "feature": "yt_context_vlm",
+      "format": "gguf",
+      "search": ["SmolVLM GGUF", "moondream2 GGUF"],
+      "file_preference": ["q4_k_m", "q8_0", "f16"],
+      "max_discovered": 2,
       "min_ram_mb": 4096
     }
   ]

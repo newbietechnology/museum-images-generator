@@ -48,7 +48,7 @@
 
 ## 4. Model Manifest Schema (`src-tauri/resources/model_manifest.json`) & 3-Tier Sync Strategy
 
-Because this repository is public, `src-tauri/resources/model_manifest.json` serves as the single source of truth for the curated model catalog and is auto-updated via a weekly GitHub Action (`.github/workflows/update-model-manifest.yml`) that fetches metadata from curated Hugging Face repos, enforces the OSI-permissive license allowlist (excluding `RMBG-1.4` / `RMBG-2.0`), verifies SHA-256 digests, and opens a Pull Request (never auto-pushing to `main`).
+Because this repository is public, `src-tauri/resources/model_manifest.json` serves as the single source of truth for the curated model catalog and is auto-updated via a weekly GitHub Action (`.github/workflows/update-model-manifest.yml`) running `scripts/sync_model_manifest.mjs`. The sync script combines stable pinned default seeds (`scripts/model_sources.json`) with dynamic Hugging Face Hub API discovery (`https://huggingface.co/api/models`) across `upscale`, `remove_bg`, `erase_object`, `yt_face_scoring`, and `yt_context_vlm`, enforcing the OSI-permissive license allowlist (excluding `RMBG-1.4` / `RMBG-2.0`), a `<= 2 GiB` desktop size cap (`min_ram_mb <= 4096`), SHA-256 deduplication, and mandatory 64-char hex LFS SHA-256 verification (skipping unverified candidates) before opening a Pull Request (never auto-pushing to `main`).
 
 ### 3-Tier Manifest Loading Strategy (`services/model_manager/manifest.rs`)
 

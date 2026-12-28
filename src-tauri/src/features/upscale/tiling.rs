@@ -1,6 +1,7 @@
 use crate::features::upscale::dto::UpscaleTileProgress;
 use crate::model::error::AppError;
 use image::RgbImage;
+use rayon::prelude::*;
 use tokio_util::sync::CancellationToken;
 
 /// Spatial coordinates of a single tile in input pixel space.
@@ -240,6 +241,18 @@ impl TileBlendAccumulator {
         let tile_out_x0 = tile.in_x.saturating_mul(self.scale);
         let tile_out_y0 = tile.in_y.saturating_mul(self.scale);
         let out_w = self.output_width as usize;
+        let first_global_y = tile_out_y0.saturating_add(keep_y0);
+        let last_global_y = tile_out_y0.saturating_add(keep_y1 - 1);
+        if first_global_y < self.band_start_y
+            || last_global_y >= self.band_start_y.saturating_add(self.band_rows)
+        {
+            return Err(AppError::ErrValidation(format!(
+                "Tile {} output rows [{first_global_y}..={last_global_y}] fell outside active blend band [{}..{})",
+                tile.index,
+                self.band_start_y,
+                self.band_start_y + self.band_rows
+            )));
+        }
 
         let wx_table: Vec<f32> = (keep_x0..keep_x1)
             .map(|lx| {
@@ -254,38 +267,43 @@ impl TileBlendAccumulator {
             })
             .collect();
 
-        for ly in keep_y0..keep_y1 {
-            let global_y = tile_out_y0.saturating_add(ly);
-            if global_y < self.band_start_y || global_y >= self.band_start_y + self.band_rows {
-                return Err(AppError::ErrValidation(format!(
-                    "Tile {} output row {global_y} fell outside active blend band [{}..{})",
-                    tile.index,
-                    self.band_start_y,
-                    self.band_start_y + self.band_rows
-                )));
-            }
+        let band_start_row = (first_global_y - self.band_start_y) as usize;
+        let row_count = (keep_y1 - keep_y0) as usize;
+        let tile_w = expected_w as usize;
+        let tile_raw = upscaled_tile.as_raw();
+        let ramp_out = self.ramp_out;
+        let touches_top = tile.touches_top;
+        let touches_bottom = tile.touches_bottom;
+        let start_x = tile_out_x0.saturating_add(keep_x0) as usize;
+        let keep_x0_usize = keep_x0 as usize;
+        let band_slice =
+            &mut self.band_rgba[band_start_row * out_w..(band_start_row + row_count) * out_w];
 
-            let wy = axis_weight(
-                ly,
-                keep_y0,
-                keep_y1,
-                self.ramp_out,
-                !tile.touches_top,
-                !tile.touches_bottom,
-            );
-            let band_row_offset = ((global_y - self.band_start_y) as usize) * out_w;
+        band_slice
+            .par_chunks_exact_mut(out_w)
+            .enumerate()
+            .for_each(|(row_idx, band_row)| {
+                let ly = keep_y0 + row_idx as u32;
+                let wy = axis_weight(
+                    ly,
+                    keep_y0,
+                    keep_y1,
+                    ramp_out,
+                    !touches_top,
+                    !touches_bottom,
+                );
+                let src_row = &tile_raw[(ly as usize) * tile_w * 3..(ly as usize + 1) * tile_w * 3];
+                let dst_span = &mut band_row[start_x..start_x + wx_table.len()];
 
-            for (offset_x, lx) in (keep_x0..keep_x1).enumerate() {
-                let global_x = tile_out_x0.saturating_add(lx) as usize;
-                let weight = wx_table[offset_x] * wy;
-                let px = upscaled_tile.get_pixel(lx, ly).0;
-                let acc = &mut self.band_rgba[band_row_offset + global_x];
-                acc[0] += f32::from(px[0]) * weight;
-                acc[1] += f32::from(px[1]) * weight;
-                acc[2] += f32::from(px[2]) * weight;
-                acc[3] += weight;
-            }
-        }
+                for (offset_x, (&wx, acc)) in wx_table.iter().zip(dst_span.iter_mut()).enumerate() {
+                    let weight = wx * wy;
+                    let px_base = (keep_x0_usize + offset_x) * 3;
+                    acc[0] += f32::from(src_row[px_base]) * weight;
+                    acc[1] += f32::from(src_row[px_base + 1]) * weight;
+                    acc[2] += f32::from(src_row[px_base + 2]) * weight;
+                    acc[3] += weight;
+                }
+            });
 
         Ok(())
     }
@@ -302,21 +320,23 @@ impl TileBlendAccumulator {
 
         let flush_count = (flush_until - self.band_start_y) as usize;
         let out_w = self.output_width as usize;
-        let out_raw = self.output.as_mut();
+        let start_byte = (self.band_start_y as usize) * out_w * 3;
+        let end_byte = start_byte + flush_count * out_w * 3;
+        let dst_slice = &mut self.output.as_mut()[start_byte..end_byte];
+        let band_slice = &self.band_rgba[..flush_count * out_w];
 
-        for local_row in 0..flush_count {
-            let global_y = (self.band_start_y as usize) + local_row;
-            let band_row = &self.band_rgba[local_row * out_w..(local_row + 1) * out_w];
-            let dst_row = &mut out_raw[global_y * out_w * 3..(global_y + 1) * out_w * 3];
-
-            for (x, acc) in band_row.iter().enumerate() {
-                let inv_w = if acc[3] > 0.0 { 1.0_f32 / acc[3] } else { 0.0 };
-                let base = x * 3;
-                dst_row[base] = (acc[0] * inv_w).round().clamp(0.0, 255.0) as u8;
-                dst_row[base + 1] = (acc[1] * inv_w).round().clamp(0.0, 255.0) as u8;
-                dst_row[base + 2] = (acc[2] * inv_w).round().clamp(0.0, 255.0) as u8;
-            }
-        }
+        dst_slice
+            .par_chunks_exact_mut(out_w * 3)
+            .zip(band_slice.par_chunks_exact(out_w))
+            .for_each(|(dst_row, band_row)| {
+                for (x, acc) in band_row.iter().enumerate() {
+                    let inv_w = if acc[3] > 0.0 { 1.0_f32 / acc[3] } else { 0.0 };
+                    let base = x * 3;
+                    dst_row[base] = (acc[0] * inv_w).round().clamp(0.0, 255.0) as u8;
+                    dst_row[base + 1] = (acc[1] * inv_w).round().clamp(0.0, 255.0) as u8;
+                    dst_row[base + 2] = (acc[2] * inv_w).round().clamp(0.0, 255.0) as u8;
+                }
+            });
 
         let remaining_rows = (self.band_rows as usize).saturating_sub(flush_count);
         if remaining_rows > 0 {

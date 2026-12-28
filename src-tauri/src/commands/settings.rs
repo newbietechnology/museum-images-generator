@@ -25,13 +25,17 @@ pub async fn update_settings(
     patch: PartialAppSettings,
 ) -> Result<AppSettings, AppError> {
     let model_manager = manager.inner().clone();
-    let should_unload_sessions =
-        patch.model_storage_dir.is_some() || patch.execution_provider.is_some();
+    let should_reset_provider_health =
+        patch.execution_provider.is_some() || patch.performance_profile.is_some();
+    let should_unload_sessions = patch.model_storage_dir.is_some() || should_reset_provider_health;
     let runtime = ort_runtime.inner().clone();
 
     tokio::task::spawn_blocking(move || {
         if should_unload_sessions {
             runtime.unload_all();
+        }
+        if should_reset_provider_health {
+            runtime.reset_provider_health();
         }
         model_manager.update_settings_with_migration(patch)
     })

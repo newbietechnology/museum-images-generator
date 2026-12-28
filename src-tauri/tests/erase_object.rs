@@ -969,7 +969,7 @@ fn erase_image_handles_directml_cpu_fallback_cancellation_and_atomic_write() {
     let temp = TempTestDir::new("erase-fallback-cancel");
     let (config_store, model_manager) = setup_erase_env(
         temp.path(),
-        ExecutionProvider::DirectMl,
+        ExecutionProvider::Auto,
         MIGAN_MODEL_ID,
         "MIT",
         b"mock",

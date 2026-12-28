@@ -23,9 +23,6 @@ pub const NATIVE_UPSCALE_FACTOR: u32 = 4;
 /// Hard maximum output edge length in pixels to prevent OOM on 8 GB systems (`FR-UP-04`).
 pub const MAX_UPSCALE_OUTPUT_DIMENSION: u32 = 16_384;
 
-/// Default tile edge length in input pixels when running on GPU (DirectML).
-pub const DEFAULT_GPU_TILE_SIZE: u32 = 512;
-
 /// Default tile edge length in input pixels when running on CPU or after VRAM OOM halving.
 pub const DEFAULT_CPU_TILE_SIZE: u32 = 256;
 
@@ -52,9 +49,6 @@ pub const DEFAULT_UPSCALE_QUALITY: u8 = 90;
 
 /// Maximum `oxipng` optimization preset (`0..=6`) for PNG outputs.
 pub const MAX_PNG_OPTIMIZATION_LEVEL: u8 = 6;
-
-/// Default `oxipng` optimization preset for PNG outputs.
-pub const DEFAULT_PNG_OPTIMIZATION_LEVEL: u8 = 2;
 
 /// Target output spatial scale factor for `/enhance` (`2x`, `4x`, `6x`, `8x`, `10x` matching `M3-UX-01`).
 ///
@@ -323,12 +317,6 @@ impl Default for UpscaleOptions {
 }
 
 impl UpscaleOptions {
-    /// Resolves effective `oxipng` preset optimization level (`0..=6`).
-    pub fn effective_png_level(&self) -> u8 {
-        self.png_optimization_level
-            .unwrap_or(DEFAULT_PNG_OPTIMIZATION_LEVEL)
-    }
-
     /// Validates all option invariants and returns [`AppError::ErrValidation`] on invalid input.
     pub fn validate(&self) -> Result<(), AppError> {
         if let Some(tile_size) = self.tile_size

@@ -1,6 +1,10 @@
 use crate::model::error::AppError;
 use crate::model::provider::ExecutionProvider;
+use crate::model::settings::PerformanceProfile;
 use crate::services::config_store::ConfigStore;
+use crate::services::hardware::{
+    DirectMlAdapter, select_preferred_directml_adapter, survey_hardware,
+};
 use crate::services::logger::{LogLevel, log_backend};
 use crate::services::model_manager::{ModelLease, ModelManager};
 use ort::environment::Environment;
@@ -9,7 +13,7 @@ use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
@@ -90,14 +94,48 @@ impl OrtRuntimeConfig {
                 .clamp(1, MAX_DEFAULT_CPU_THREADS)
         })
     }
+
+    /// Resolves effective cache, idle timeout, and CPU thread limits for `profile`,
+    /// preserving explicit non-default test/caller overrides.
+    pub fn for_profile(&self, profile: PerformanceProfile) -> Self {
+        let cores = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(2);
+        let budget = profile.budget(cores);
+        let max_cached_sessions = if self.max_cached_sessions == DEFAULT_MAX_CACHED_SESSIONS {
+            budget.max_cached_sessions
+        } else {
+            self.max_cached_sessions
+                .min(budget.max_cached_sessions)
+                .max(1)
+        };
+        let idle_timeout = if self.idle_timeout == DEFAULT_IDLE_TIMEOUT {
+            Duration::from_secs(budget.idle_timeout_secs)
+        } else {
+            self.idle_timeout
+        };
+        let cpu_intra_threads = Some(
+            self.cpu_intra_threads
+                .unwrap_or(budget.max_cpu_threads)
+                .max(1),
+        );
+
+        Self {
+            max_cached_sessions,
+            idle_timeout,
+            cpu_intra_threads,
+        }
+    }
 }
 
-/// Outcome returned from an ONNX inference call, including effective provider and fallback state.
+/// Outcome returned from an ONNX inference call, including effective provider, adapter, and fallback state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InferenceOutcome<T> {
     pub output: T,
     pub requested_provider: ExecutionProvider,
     pub active_provider: ActiveExecutionProvider,
+    pub adapter_name: Option<String>,
+    pub device_id: Option<i32>,
     pub fallback_to_cpu: bool,
     pub fallback_reason: Option<String>,
 }
@@ -129,6 +167,7 @@ pub struct CachedSessionInfo {
     pub model_id: String,
     pub model_path: PathBuf,
     pub provider: ActiveExecutionProvider,
+    pub profile: PerformanceProfile,
     pub active_uses: usize,
     pub idle_for: Duration,
 }
@@ -140,6 +179,11 @@ pub trait OrtSessionFactory: Send + Sync + 'static {
 
     /// Returns `true` when this factory can attempt DirectML GPU initialization on the current host.
     fn directml_supported(&self) -> bool;
+
+    /// Returns the preferred hardware DirectML adapter (`device_id` + display name), if known.
+    fn directml_adapter(&self) -> Option<DirectMlAdapter> {
+        None
+    }
 
     /// Creates a new inference session from `model_path` using `provider`.
     fn create_session(
@@ -172,7 +216,30 @@ impl OrtSessionFactory for RealOrtSessionFactory {
     type Session = Session;
 
     fn directml_supported(&self) -> bool {
-        cfg!(windows)
+        #[cfg(windows)]
+        {
+            ep::directml::api().is_some() && self.directml_adapter().is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    fn directml_adapter(&self) -> Option<DirectMlAdapter> {
+        #[cfg(windows)]
+        {
+            let survey = survey_hardware();
+            if survey.directml_available {
+                select_preferred_directml_adapter(&survey)
+            } else {
+                None
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
     }
 
     fn create_session(
@@ -186,16 +253,39 @@ impl OrtSessionFactory for RealOrtSessionFactory {
         let mut builder = Session::builder(env)
             .map_err(|err| format!("Failed to create ONNX Runtime session builder: {err}"))?;
 
+        let opt_level = match provider {
+            ActiveExecutionProvider::DirectMl => GraphOptimizationLevel::Level3,
+            ActiveExecutionProvider::Cpu if config.max_cached_sessions <= 1 => {
+                GraphOptimizationLevel::Level1
+            }
+            ActiveExecutionProvider::Cpu => GraphOptimizationLevel::Level3,
+        };
         builder = builder
-            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .with_optimization_level(opt_level)
             .map_err(|err| format!("Failed to set ONNX graph optimization level: {err}"))?;
 
         match provider {
             ActiveExecutionProvider::DirectMl => {
                 #[cfg(windows)]
                 {
+                    let dml_ep = if let Some(adapter) = self.directml_adapter() {
+                        ep::DirectML::default()
+                            .with_device_id(adapter.device_id)
+                            .build()
+                            .error_on_failure()
+                    } else {
+                        ep::DirectML::default()
+                            .with_device_filter(ep::directml::DeviceFilter::Gpu)
+                            .with_performance_preference(
+                                ep::directml::PerformancePreference::HighPerformance,
+                            )
+                            .build()
+                            .error_on_failure()
+                    };
+
                     // DirectML requires disabling parallel execution and memory pattern optimization
-                    // per Microsoft ONNX Runtime DirectML execution provider guidelines.
+                    // per Microsoft ONNX Runtime DirectML guidelines; capping CPU threads prevents
+                    // ORT from spinning all host CPU cores while kernels run on the discrete GPU.
                     builder = builder
                         .with_parallel_execution(false)
                         .map_err(|err| {
@@ -205,9 +295,15 @@ impl OrtSessionFactory for RealOrtSessionFactory {
                         .map_err(|err| {
                             format!("Failed to configure DirectML memory pattern flag: {err}")
                         })?
-                        .with_execution_providers([ep::DirectML::default()
-                            .build()
-                            .error_on_failure()])
+                        .with_intra_threads(1)
+                        .map_err(|err| {
+                            format!("Failed to configure DirectML intra-op thread count: {err}")
+                        })?
+                        .with_inter_threads(1)
+                        .map_err(|err| {
+                            format!("Failed to configure DirectML inter-op thread count: {err}")
+                        })?
+                        .with_execution_providers([dml_ep])
                         .map_err(|err| {
                             format!("Failed to register DirectML execution provider: {err}")
                         })?;
@@ -240,6 +336,7 @@ struct SessionCacheKey {
     model_id: String,
     model_path: PathBuf,
     provider: ActiveExecutionProvider,
+    profile: PerformanceProfile,
 }
 
 struct CachedSessionEntry<S> {
@@ -268,6 +365,7 @@ struct OrtRuntimeInner<F: OrtSessionFactory> {
     factory: F,
     cache: Arc<Mutex<SessionCacheState<F::Session>>>,
     lru_clock: AtomicU64,
+    directml_degraded: AtomicBool,
 }
 
 struct SessionCheckout<S> {
@@ -341,13 +439,29 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                 factory,
                 cache: Arc::new(Mutex::new(SessionCacheState::default())),
                 lru_clock: AtomicU64::new(1),
+                directml_degraded: AtomicBool::new(false),
             }),
         }
     }
 
-    /// Returns the normalized runtime configuration.
-    pub fn config(&self) -> &OrtRuntimeConfig {
-        &self.inner.config
+    /// Returns `true` when DirectML previously failed and `Auto` mode is bypassing GPU probing.
+    pub fn is_directml_degraded(&self) -> bool {
+        self.inner.directml_degraded.load(Ordering::Acquire)
+    }
+
+    /// Clears any recorded DirectML degradation state (e.g. after provider or profile changes).
+    pub fn reset_provider_health(&self) {
+        self.inner.directml_degraded.store(false, Ordering::Release);
+    }
+
+    fn effective_profile_config(&self) -> (PerformanceProfile, OrtRuntimeConfig) {
+        let profile = self
+            .inner
+            .config_store
+            .get()
+            .map(|settings| settings.performance_profile)
+            .unwrap_or_default();
+        (profile, self.inner.config.for_profile(profile))
     }
 
     /// Runs an inference closure against `model_id` using the configured `execution_provider`
@@ -391,47 +505,178 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
             .model_manager
             .resolve_installed_model_path(trimmed_id)?;
         validate_onnx_extension(&model_path)?;
+        let (profile, effective_config) = self.effective_profile_config();
+
+        let adapter = self.inner.factory.directml_adapter();
+        let adapter_name = adapter.as_ref().map(|a| a.name.clone());
+        let device_id = adapter.as_ref().map(|a| a.device_id);
 
         match requested_provider {
             ExecutionProvider::Cpu => {
                 let output = self.execute_on_provider(
-                    trimmed_id,
-                    &model_path,
-                    ActiveExecutionProvider::Cpu,
+                    ProviderExecRequest {
+                        model_id: trimmed_id,
+                        model_path: &model_path,
+                        provider: ActiveExecutionProvider::Cpu,
+                        profile,
+                        config: &effective_config,
+                    },
                     lease,
                     &mut run_fn,
                 )?;
+                log_inference_execution(
+                    trimmed_id,
+                    requested_provider,
+                    ActiveExecutionProvider::Cpu,
+                    None,
+                    None,
+                    None,
+                );
                 Ok(InferenceOutcome {
                     output,
                     requested_provider,
                     active_provider: ActiveExecutionProvider::Cpu,
+                    adapter_name: None,
+                    device_id: None,
                     fallback_to_cpu: false,
                     fallback_reason: None,
                 })
             }
-            ExecutionProvider::Auto | ExecutionProvider::DirectMl => {
-                let fallback_reason = if !self.inner.factory.directml_supported() {
+            ExecutionProvider::DirectMl => {
+                if !self.inner.factory.directml_supported() {
+                    let reason = "DirectML GPU execution provider is unavailable on this host (no hardware D3D12 GPU or DirectML runtime)".to_string();
+                    log_directml_failure(
+                        trimmed_id,
+                        "host-check",
+                        adapter_name.as_deref(),
+                        device_id,
+                        &reason,
+                    );
+                    return Err(AppError::ErrGpuExecution(reason));
+                }
+
+                match self.execute_on_provider_raw(
+                    ProviderExecRequest {
+                        model_id: trimmed_id,
+                        model_path: &model_path,
+                        provider: ActiveExecutionProvider::DirectMl,
+                        profile,
+                        config: &effective_config,
+                    },
+                    lease,
+                    &mut run_fn,
+                ) {
+                    Ok(output) => {
+                        self.inner.directml_degraded.store(false, Ordering::Release);
+                        log_inference_execution(
+                            trimmed_id,
+                            requested_provider,
+                            ActiveExecutionProvider::DirectMl,
+                            adapter_name.as_deref(),
+                            device_id,
+                            None,
+                        );
+                        Ok(InferenceOutcome {
+                            output,
+                            requested_provider,
+                            active_provider: ActiveExecutionProvider::DirectMl,
+                            adapter_name,
+                            device_id,
+                            fallback_to_cpu: false,
+                            fallback_reason: None,
+                        })
+                    }
+                    Err(ProviderExecutionError::App(app_err)) => Err(app_err),
+                    Err(ProviderExecutionError::Init(reason)) => {
+                        log_directml_failure(
+                            trimmed_id,
+                            "session-init",
+                            adapter_name.as_deref(),
+                            device_id,
+                            &reason,
+                        );
+                        Err(format_directml_error(
+                            adapter_name.as_deref(),
+                            device_id,
+                            &reason,
+                        ))
+                    }
+                    Err(ProviderExecutionError::Runtime(reason)) => {
+                        if is_model_input_error(&reason) {
+                            return Err(AppError::ErrValidation(format!(
+                                "ONNX model '{trimmed_id}' rejected input tensor shape/type: {reason}"
+                            )));
+                        }
+                        self.invalidate_entry(&SessionCacheKey {
+                            model_id: trimmed_id.to_string(),
+                            model_path: model_path.clone(),
+                            provider: ActiveExecutionProvider::DirectMl,
+                            profile,
+                        });
+                        log_directml_failure(
+                            trimmed_id,
+                            "runtime",
+                            adapter_name.as_deref(),
+                            device_id,
+                            &reason,
+                        );
+                        Err(format_directml_error(
+                            adapter_name.as_deref(),
+                            device_id,
+                            &reason,
+                        ))
+                    }
+                }
+            }
+            ExecutionProvider::Auto => {
+                let fallback_reason = if self.is_directml_degraded() {
+                    Some(
+                        "DirectML previously failed; using CPU fallback until provider settings reset"
+                            .to_string(),
+                    )
+                } else if !self.inner.factory.directml_supported() {
                     let reason =
                         "DirectML execution provider is unavailable on this host".to_string();
-                    log_directml_fallback(trimmed_id, "host-check", &reason);
+                    log_directml_fallback(
+                        trimmed_id,
+                        "host-check",
+                        adapter_name.as_deref(),
+                        device_id,
+                        &reason,
+                    );
                     Some(reason)
                 } else {
                     // Acquire a second lease handle for the DirectML attempt while keeping the
                     // primary lease alive in case we fall back to CPU cleanly.
                     let dml_lease = self.inner.model_manager.acquire_model_lease(trimmed_id)?;
                     match self.execute_on_provider_raw(
-                        trimmed_id,
-                        &model_path,
-                        ActiveExecutionProvider::DirectMl,
+                        ProviderExecRequest {
+                            model_id: trimmed_id,
+                            model_path: &model_path,
+                            provider: ActiveExecutionProvider::DirectMl,
+                            profile,
+                            config: &effective_config,
+                        },
                         dml_lease,
                         &mut run_fn,
                     ) {
                         Ok(output) => {
+                            self.inner.directml_degraded.store(false, Ordering::Release);
                             drop(lease);
+                            log_inference_execution(
+                                trimmed_id,
+                                requested_provider,
+                                ActiveExecutionProvider::DirectMl,
+                                adapter_name.as_deref(),
+                                device_id,
+                                None,
+                            );
                             return Ok(InferenceOutcome {
                                 output,
                                 requested_provider,
                                 active_provider: ActiveExecutionProvider::DirectMl,
+                                adapter_name,
+                                device_id,
                                 fallback_to_cpu: false,
                                 fallback_reason: None,
                             });
@@ -440,33 +685,67 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                             return Err(app_err);
                         }
                         Err(ProviderExecutionError::Init(reason)) => {
-                            log_directml_fallback(trimmed_id, "session-init", &reason);
+                            self.inner.directml_degraded.store(true, Ordering::Release);
+                            log_directml_fallback(
+                                trimmed_id,
+                                "session-init",
+                                adapter_name.as_deref(),
+                                device_id,
+                                &reason,
+                            );
                             Some(reason)
                         }
                         Err(ProviderExecutionError::Runtime(reason)) => {
+                            if is_model_input_error(&reason) {
+                                return Err(AppError::ErrValidation(format!(
+                                    "ONNX model '{trimmed_id}' rejected input tensor shape/type: {reason}"
+                                )));
+                            }
+                            self.inner.directml_degraded.store(true, Ordering::Release);
                             self.invalidate_entry(&SessionCacheKey {
                                 model_id: trimmed_id.to_string(),
                                 model_path: model_path.clone(),
                                 provider: ActiveExecutionProvider::DirectMl,
+                                profile,
                             });
-                            log_directml_fallback(trimmed_id, "runtime", &reason);
+                            log_directml_fallback(
+                                trimmed_id,
+                                "runtime",
+                                adapter_name.as_deref(),
+                                device_id,
+                                &reason,
+                            );
                             Some(reason)
                         }
                     }
                 };
 
                 let output = self.execute_on_provider(
-                    trimmed_id,
-                    &model_path,
-                    ActiveExecutionProvider::Cpu,
+                    ProviderExecRequest {
+                        model_id: trimmed_id,
+                        model_path: &model_path,
+                        provider: ActiveExecutionProvider::Cpu,
+                        profile,
+                        config: &effective_config,
+                    },
                     lease,
                     &mut run_fn,
                 )?;
 
+                log_inference_execution(
+                    trimmed_id,
+                    requested_provider,
+                    ActiveExecutionProvider::Cpu,
+                    None,
+                    None,
+                    fallback_reason.as_deref(),
+                );
                 Ok(InferenceOutcome {
                     output,
                     requested_provider,
                     active_provider: ActiveExecutionProvider::Cpu,
+                    adapter_name: None,
+                    device_id: None,
                     fallback_to_cpu: true,
                     fallback_reason,
                 })
@@ -474,15 +753,16 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
         }
     }
 
-    /// Unloads all idle cached sessions whose elapsed idle time is at least `config.idle_timeout`.
-    /// Returns the number of evicted sessions.
+    /// Unloads all idle cached sessions whose elapsed idle time is at least the active profile's
+    /// idle timeout. Returns the number of evicted sessions.
     pub fn unload_idle_sessions(&self) -> usize {
         self.unload_idle_sessions_at(Instant::now())
     }
 
     /// Unloads idle cached sessions relative to `now` (deterministic helper for tests/reaper).
     pub fn unload_idle_sessions_at(&self, now: Instant) -> usize {
-        let timeout = self.inner.config.idle_timeout;
+        let (_, effective_config) = self.effective_profile_config();
+        let timeout = effective_config.idle_timeout;
         let evicted = {
             let mut state = self
                 .inner
@@ -578,6 +858,7 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                 model_id: key.model_id.clone(),
                 model_path: key.model_path.clone(),
                 provider: key.provider,
+                profile: key.profile,
                 active_uses: entry.active_uses,
                 idle_for: now.saturating_duration_since(entry.last_used),
             })
@@ -617,30 +898,36 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
 
     fn execute_on_provider<T, R>(
         &self,
-        model_id: &str,
-        model_path: &Path,
-        provider: ActiveExecutionProvider,
+        req: ProviderExecRequest<'_>,
         lease: ModelLease,
         run_fn: &mut R,
     ) -> Result<T, AppError>
     where
         R: FnMut(&mut F::Session) -> Result<T, OrtInferenceError>,
     {
-        match self.execute_on_provider_raw(model_id, model_path, provider, lease, run_fn) {
+        match self.execute_on_provider_raw(req, lease, run_fn) {
             Ok(value) => Ok(value),
             Err(ProviderExecutionError::App(err)) => Err(err),
             Err(ProviderExecutionError::Init(reason))
-            | Err(ProviderExecutionError::Runtime(reason)) => {
-                Err(AppError::ErrGpuExecution(reason))
-            }
+            | Err(ProviderExecutionError::Runtime(reason)) => match req.provider {
+                ActiveExecutionProvider::DirectMl => Err(AppError::ErrGpuExecution(reason)),
+                ActiveExecutionProvider::Cpu if is_model_input_error(&reason) => {
+                    Err(AppError::ErrValidation(format!(
+                        "ONNX model '{}' rejected input tensor shape/type: {reason}",
+                        req.model_id
+                    )))
+                }
+                ActiveExecutionProvider::Cpu => Err(AppError::ErrImageDecode(format!(
+                    "CPU ONNX inference failed for '{}': {reason}",
+                    req.model_id
+                ))),
+            },
         }
     }
 
     fn execute_on_provider_raw<T, R>(
         &self,
-        model_id: &str,
-        model_path: &Path,
-        provider: ActiveExecutionProvider,
+        req: ProviderExecRequest<'_>,
         lease: ModelLease,
         run_fn: &mut R,
     ) -> Result<T, ProviderExecutionError>
@@ -648,13 +935,21 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
         R: FnMut(&mut F::Session) -> Result<T, OrtInferenceError>,
     {
         let checkout = self
-            .checkout_session(model_id, model_path, provider, lease)
+            .checkout_session(
+                req.model_id,
+                req.model_path,
+                req.provider,
+                req.profile,
+                req.config,
+                lease,
+            )
             .map_err(ProviderExecutionError::Init)?;
 
         let mut session_guard = checkout.session.lock().map_err(|_| {
             ProviderExecutionError::Runtime(format!(
-                "ONNX session mutex poisoned for model '{model_id}' ({})",
-                provider.as_str()
+                "ONNX session mutex poisoned for model '{}' ({})",
+                req.model_id,
+                req.provider.as_str()
             ))
         })?;
 
@@ -672,12 +967,15 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
         model_id: &str,
         model_path: &Path,
         provider: ActiveExecutionProvider,
+        profile: PerformanceProfile,
+        effective_config: &OrtRuntimeConfig,
         lease: ModelLease,
     ) -> Result<SessionCheckout<F::Session>, String> {
         let key = SessionCacheKey {
             model_id: model_id.to_string(),
             model_path: model_path.to_path_buf(),
             provider,
+            profile,
         };
 
         // Fast path: reuse warm session if already cached.
@@ -701,10 +999,10 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
         }
 
         // Slow path: initialize outside cache lock so other models are never blocked.
-        let created =
-            self.inner
-                .factory
-                .create_session(model_path, provider, &self.inner.config)?;
+        let created = self
+            .inner
+            .factory
+            .create_session(model_path, provider, effective_config)?;
         let created_arc = Arc::new(Mutex::new(created));
 
         let session_arc = {
@@ -716,7 +1014,7 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
 
             // Evict any expired idle entries opportunistically before inserting.
             let now = Instant::now();
-            let timeout = self.inner.config.idle_timeout;
+            let timeout = effective_config.idle_timeout;
             state.entries.retain(|_, entry| {
                 entry.active_uses > 0 || now.saturating_duration_since(entry.last_used) < timeout
             });
@@ -737,7 +1035,7 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                         lru_tick: tick,
                     },
                 );
-                self.evict_lru_idle_entries(&mut state);
+                self.evict_lru_idle_entries(&mut state, effective_config.max_cached_sessions);
                 created_arc
             }
         };
@@ -759,8 +1057,7 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
         state.entries.remove(key);
     }
 
-    fn evict_lru_idle_entries(&self, state: &mut SessionCacheState<F::Session>) {
-        let limit = self.inner.config.max_cached_sessions;
+    fn evict_lru_idle_entries(&self, state: &mut SessionCacheState<F::Session>, limit: usize) {
         while state.entries.len() > limit {
             let lru_idle_key = state
                 .entries
@@ -783,6 +1080,15 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ProviderExecRequest<'a> {
+    model_id: &'a str,
+    model_path: &'a Path,
+    provider: ActiveExecutionProvider,
+    profile: PerformanceProfile,
+    config: &'a OrtRuntimeConfig,
+}
+
 enum ProviderExecutionError {
     Init(String),
     Runtime(String),
@@ -803,13 +1109,91 @@ fn validate_onnx_extension(path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-fn log_directml_fallback(model_id: &str, stage: &str, reason: &str) {
+fn is_model_input_error(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("got invalid dimensions")
+        || lower.contains("invalid dimensions")
+        || lower.contains("unexpected input data type")
+        || lower.contains("invalid rank for input")
+        || lower.contains("invalid feed input name")
+        || lower.contains("missing input")
+}
+
+fn format_directml_error(
+    adapter_name: Option<&str>,
+    device_id: Option<i32>,
+    reason: &str,
+) -> AppError {
+    let target = match (adapter_name, device_id) {
+        (Some(name), Some(id)) => format!("{name} (device_id={id})"),
+        (Some(name), None) => name.to_string(),
+        (None, Some(id)) => format!("device_id={id}"),
+        (None, None) => "default DirectML adapter".to_string(),
+    };
+    AppError::ErrGpuExecution(format!("DirectML failed on {target}: {reason}"))
+}
+
+fn log_directml_fallback(
+    model_id: &str,
+    stage: &str,
+    adapter_name: Option<&str>,
+    device_id: Option<i32>,
+    reason: &str,
+) {
+    let adapter = adapter_name.unwrap_or("unknown");
+    let dev = device_id.map_or_else(|| "none".to_string(), |id| id.to_string());
     log_backend(
         LogLevel::Warn,
         "services::ort_runtime",
         None,
         &format!(
-            "DirectML {stage} failed for model '{model_id}', falling back to CPU execution provider: {reason}"
+            "DirectML {stage} failed for model '{model_id}' (adapter='{adapter}', device_id={dev}), falling back to CPU execution provider: {reason}"
+        ),
+    );
+}
+
+fn log_directml_failure(
+    model_id: &str,
+    stage: &str,
+    adapter_name: Option<&str>,
+    device_id: Option<i32>,
+    reason: &str,
+) {
+    let adapter = adapter_name.unwrap_or("unknown");
+    let dev = device_id.map_or_else(|| "none".to_string(), |id| id.to_string());
+    log_backend(
+        LogLevel::Error,
+        "services::ort_runtime",
+        None,
+        &format!(
+            "Explicit DirectML {stage} failed for model '{model_id}' (adapter='{adapter}', device_id={dev}): {reason}"
+        ),
+    );
+}
+
+fn log_inference_execution(
+    model_id: &str,
+    requested: ExecutionProvider,
+    active: ActiveExecutionProvider,
+    adapter_name: Option<&str>,
+    device_id: Option<i32>,
+    fallback_reason: Option<&str>,
+) {
+    let req_str = match requested {
+        ExecutionProvider::Auto => "auto",
+        ExecutionProvider::DirectMl => "direct_ml",
+        ExecutionProvider::Cpu => "cpu",
+    };
+    let adapter = adapter_name.unwrap_or("none");
+    let dev = device_id.map_or_else(|| "none".to_string(), |id| id.to_string());
+    let fallback = fallback_reason.unwrap_or("none");
+    log_backend(
+        LogLevel::Info,
+        "services::ort_runtime",
+        None,
+        &format!(
+            "ONNX inference completed: model='{model_id}' requested_ep={req_str} active_ep={} adapter='{adapter}' device_id={dev} fallback_reason={fallback}",
+            active.as_str()
         ),
     );
 }

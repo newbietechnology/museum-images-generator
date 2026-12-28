@@ -8,6 +8,62 @@ const PCI_VENDOR_AMD: u32 = 0x1002;
 const PCI_VENDOR_AMD_LEGACY: u32 = 0x1022;
 const PCI_VENDOR_INTEL: u32 = 0x8086;
 
+/// Selected hardware GPU adapter targeted by DirectML (`device_id` matches DXGI `EnumAdapters1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectMlAdapter {
+    pub device_id: i32,
+    pub name: String,
+    pub vendor: GpuVendor,
+    pub vram_mb: Option<u64>,
+}
+
+/// Selects the highest-priority hardware GPU adapter for DirectML execution, excluding software
+/// renderers (`Microsoft Basic Render Driver`) and prioritizing the highest dedicated VRAM
+/// discrete GPU (e.g. AMD Radeon RX / NVIDIA GeForce RTX) over integrated graphics.
+pub fn select_preferred_directml_adapter(survey: &HardwareSurvey) -> Option<DirectMlAdapter> {
+    survey
+        .gpus
+        .iter()
+        .enumerate()
+        .filter(|(_, gpu)| {
+            gpu.hardware_accelerated
+                && gpu.vendor != GpuVendor::Software
+                && !is_software_display_adapter(&gpu.name)
+        })
+        .max_by_key(|(idx, gpu)| {
+            let vram = gpu.vram_mb.unwrap_or(0);
+            let discrete_rank = discrete_gpu_rank(gpu);
+            let ordinal = gpu.adapter_index.unwrap_or(*idx as u32);
+            (vram, discrete_rank, std::cmp::Reverse(ordinal))
+        })
+        .map(|(idx, gpu)| DirectMlAdapter {
+            device_id: i32::try_from(gpu.adapter_index.unwrap_or(idx as u32)).unwrap_or(0),
+            name: gpu.name.clone(),
+            vendor: gpu.vendor,
+            vram_mb: gpu.vram_mb,
+        })
+}
+
+fn discrete_gpu_rank(gpu: &GpuInfo) -> u8 {
+    let lower = gpu.name.to_ascii_lowercase();
+    let looks_integrated = lower.contains("uhd graphics")
+        || lower.contains("iris")
+        || lower.contains("hd graphics")
+        || lower == "amd radeon(tm) graphics"
+        || lower == "amd radeon graphics";
+
+    if looks_integrated {
+        return 0;
+    }
+
+    match gpu.vendor {
+        GpuVendor::Nvidia | GpuVendor::Amd => 2,
+        GpuVendor::Intel if lower.contains("arc ") => 2,
+        GpuVendor::Intel | GpuVendor::Other => 1,
+        GpuVendor::Software => 0,
+    }
+}
+
 /// Computes the recommended execution provider from hardware capabilities.
 pub fn recommend_provider(directml_available: bool) -> ExecutionProvider {
     if directml_available {
@@ -40,12 +96,9 @@ pub fn resolve_active_ep(
 /// `active_ep` from `configured_provider` (`FR-SET-08`).
 pub fn detect_hardware_info_with_provider(configured_provider: ExecutionProvider) -> HardwareInfo {
     let survey = survey_hardware();
-    let gpu_name = survey
-        .gpus
-        .iter()
-        .find(|gpu| gpu.hardware_accelerated)
-        .or_else(|| survey.gpus.first())
-        .map(|gpu| gpu.name.clone());
+    let gpu_name = select_preferred_directml_adapter(&survey)
+        .map(|adapter| adapter.name)
+        .or_else(|| survey.gpus.first().map(|gpu| gpu.name.clone()));
     let active_ep = resolve_active_ep(configured_provider, survey.directml_available);
 
     HardwareInfo {
@@ -316,6 +369,7 @@ fn survey_gpus() -> Vec<GpuInfo> {
                 vendor,
                 vram_mb: None,
                 hardware_accelerated: has_hw && vendor != GpuVendor::Software,
+                adapter_index: None,
             }]
         }
         None => Vec::new(),
@@ -485,8 +539,15 @@ fn survey_gpus_dxgi() -> Vec<GpuInfo> {
                             vendor,
                             vram_mb,
                             hardware_accelerated: !is_software && vendor != GpuVendor::Software,
+                            adapter_index: Some(index),
                         };
-                        if !gpus.contains(&entry) {
+                        let already_seen = gpus.iter().any(|existing: &GpuInfo| {
+                            existing.name == entry.name
+                                && existing.vendor == entry.vendor
+                                && existing.vram_mb == entry.vram_mb
+                                && existing.hardware_accelerated == entry.hardware_accelerated
+                        });
+                        if !already_seen {
                             gpus.push(entry);
                         }
                     }

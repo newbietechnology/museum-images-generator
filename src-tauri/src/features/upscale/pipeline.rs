@@ -1,13 +1,18 @@
 use crate::features::upscale::dto::UpscaleModelProfile;
 use crate::model::error::AppError;
-use image::imageops::{FilterType, resize};
 use image::{DynamicImage, GrayImage, RgbImage, RgbaImage};
+use rayon::prelude::*;
 
-/// Static inference specification for a Real-ESRGAN super-resolution model profile.
+const PARALLEL_PIXEL_THRESHOLD: usize = 16_384;
+const LANCZOS3_RADIUS: f64 = 3.0;
+
+/// Static inference specification for a super-resolution model profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpscaleModelSpec {
     pub profile: UpscaleModelProfile,
     pub native_scale: u32,
+    /// Required spatial alignment multiple (`8` for SwinIR window attention, `1` otherwise).
+    pub window_multiple: u32,
 }
 
 impl UpscaleModelSpec {
@@ -16,8 +21,48 @@ impl UpscaleModelSpec {
         Self {
             profile,
             native_scale: profile.native_scale(),
+            window_multiple: 1,
         }
     }
+
+    /// Resolves native scale (`2x` vs `4x`) and window-alignment multiple from `model_id`.
+    pub fn for_model(model_id: &str, profile: UpscaleModelProfile) -> Self {
+        let lower = model_id.to_ascii_lowercase();
+        let native_scale = if lower.contains("-x2")
+            || lower.contains("_x2")
+            || lower.contains("-2x")
+            || lower.ends_with("x2")
+        {
+            2
+        } else {
+            profile.native_scale()
+        };
+        let window_multiple = if lower.contains("swin") { 8 } else { 1 };
+        Self {
+            profile,
+            native_scale,
+            window_multiple,
+        }
+    }
+}
+
+/// Computes `(sub_tile, sub_pad)` for a fixed static `(static_w, static_h)` model so that
+/// every padded tile crop (`sub_tile + 2 * sub_pad`) stays strictly `<= min(static_w, static_h)`.
+pub fn compute_static_sub_tile(static_w: u32, static_h: u32) -> (u32, u32) {
+    let min_edge = static_w.min(static_h).max(1);
+    let sub_pad = (min_edge / 16).min(16);
+    let sub_tile = min_edge.saturating_sub(sub_pad.saturating_mul(2)).max(1);
+    (sub_tile, sub_pad)
+}
+
+/// Rounds `(width, height)` up to the next multiple of `multiple` (no-op when `multiple <= 1`).
+pub fn compute_padded_window_dims(width: u32, height: u32, multiple: u32) -> (u32, u32) {
+    if multiple <= 1 {
+        return (width, height);
+    }
+    let pad_w = width.div_ceil(multiple).saturating_mul(multiple);
+    let pad_h = height.div_ceil(multiple).saturating_mul(multiple);
+    (pad_w, pad_h)
 }
 
 /// Preprocesses an RGB tile into an NCHW `[1, 3, H, W]` `f32` tensor normalized to `[0.0, 1.0]`.
@@ -43,11 +88,28 @@ pub fn preprocess_rgb_tile_to_nchw_f32(tile: &RgbImage) -> Result<Vec<f32>, AppE
     let (plane_g, plane_b) = rest.split_at_mut(plane_len);
 
     let inv_255 = 1.0_f32 / 255.0_f32;
-    for (idx, pixel) in tile.pixels().enumerate() {
-        let [r, g, b] = pixel.0;
-        plane_r[idx] = f32::from(r) * inv_255;
-        plane_g[idx] = f32::from(g) * inv_255;
-        plane_b[idx] = f32::from(b) * inv_255;
+    let raw = tile.as_raw();
+    let row_pixels = width as usize;
+    let row_bytes = row_pixels * 3;
+    if plane_len >= PARALLEL_PIXEL_THRESHOLD {
+        plane_r
+            .par_chunks_exact_mut(row_pixels)
+            .zip(plane_g.par_chunks_exact_mut(row_pixels))
+            .zip(plane_b.par_chunks_exact_mut(row_pixels))
+            .zip(raw.par_chunks_exact(row_bytes))
+            .for_each(|(((r_row, g_row), b_row), src_row)| {
+                for (x, px) in src_row.chunks_exact(3).enumerate() {
+                    r_row[x] = f32::from(px[0]) * inv_255;
+                    g_row[x] = f32::from(px[1]) * inv_255;
+                    b_row[x] = f32::from(px[2]) * inv_255;
+                }
+            });
+    } else {
+        for (idx, px) in raw.chunks_exact(3).enumerate() {
+            plane_r[idx] = f32::from(px[0]) * inv_255;
+            plane_g[idx] = f32::from(px[1]) * inv_255;
+            plane_b[idx] = f32::from(px[2]) * inv_255;
+        }
     }
 
     Ok(tensor)
@@ -95,11 +157,29 @@ pub fn postprocess_rgb_tile_tensor(
     let plane_b = &data[plane_len * 2..expected_len];
 
     let mut raw_rgb = vec![0_u8; expected_len];
-    for idx in 0..plane_len {
-        let base = idx * 3;
-        raw_rgb[base] = clamp_unit_to_u8(plane_r[idx]);
-        raw_rgb[base + 1] = clamp_unit_to_u8(plane_g[idx]);
-        raw_rgb[base + 2] = clamp_unit_to_u8(plane_b[idx]);
+    let row_pixels = out_width as usize;
+    let row_bytes = row_pixels * 3;
+    if plane_len >= PARALLEL_PIXEL_THRESHOLD {
+        raw_rgb
+            .par_chunks_exact_mut(row_bytes)
+            .zip(plane_r.par_chunks_exact(row_pixels))
+            .zip(plane_g.par_chunks_exact(row_pixels))
+            .zip(plane_b.par_chunks_exact(row_pixels))
+            .for_each(|(((dst_row, r_row), g_row), b_row)| {
+                for x in 0..row_pixels {
+                    let base = x * 3;
+                    dst_row[base] = clamp_unit_to_u8(r_row[x]);
+                    dst_row[base + 1] = clamp_unit_to_u8(g_row[x]);
+                    dst_row[base + 2] = clamp_unit_to_u8(b_row[x]);
+                }
+            });
+    } else {
+        for idx in 0..plane_len {
+            let base = idx * 3;
+            raw_rgb[base] = clamp_unit_to_u8(plane_r[idx]);
+            raw_rgb[base + 1] = clamp_unit_to_u8(plane_g[idx]);
+            raw_rgb[base + 2] = clamp_unit_to_u8(plane_b[idx]);
+        }
     }
 
     RgbImage::from_raw(out_width, out_height, raw_rgb).ok_or_else(|| {
@@ -140,7 +220,8 @@ fn clamp_unit_to_u8(raw: f32) -> u8 {
     (clamped * 255.0_f32).round() as u8
 }
 
-/// Resizes an RGB image (e.g. native `4x` Real-ESRGAN output) to `(target_width, target_height)` via `Lanczos3`.
+/// Resizes an RGB image (e.g. native `4x` Real-ESRGAN output) to `(target_width, target_height)`
+/// using a separable `rayon`-parallel `Lanczos3` resampler.
 pub fn resize_rgb_lanczos3(
     image: &RgbImage,
     target_width: u32,
@@ -151,12 +232,26 @@ pub fn resize_rgb_lanczos3(
             "Target resize dimensions must be non-zero".to_string(),
         ));
     }
-    Ok(resize(
-        image,
-        target_width,
-        target_height,
-        FilterType::Lanczos3,
-    ))
+    let (src_w, src_h) = image.dimensions();
+    if src_w == 0 || src_h == 0 {
+        return Err(AppError::ErrImageDecode(
+            "Cannot resize a zero-sized RGB image".to_string(),
+        ));
+    }
+    if src_w == target_width && src_h == target_height {
+        return Ok(image.clone());
+    }
+
+    let raw = resize_interleaved_lanczos3::<3>(
+        image.as_raw(),
+        src_w as usize,
+        src_h as usize,
+        target_width as usize,
+        target_height as usize,
+    )?;
+    RgbImage::from_raw(target_width, target_height, raw).ok_or_else(|| {
+        AppError::ErrImageDecode("Failed to construct resized RGB image".to_string())
+    })
 }
 
 /// Extracts an 8-bit alpha channel when `image` has an alpha channel with at least one non-opaque pixel.
@@ -185,7 +280,8 @@ pub fn extract_non_opaque_alpha(image: &DynamicImage) -> Option<GrayImage> {
     GrayImage::from_raw(width, height, alpha_bytes)
 }
 
-/// Upscales an 8-bit alpha channel to `(target_width, target_height)` via `Lanczos3`.
+/// Upscales an 8-bit alpha channel to `(target_width, target_height)` using a separable
+/// `rayon`-parallel `Lanczos3` resampler.
 pub fn upscale_alpha_lanczos3(
     alpha: &GrayImage,
     target_width: u32,
@@ -196,12 +292,142 @@ pub fn upscale_alpha_lanczos3(
             "Target alpha upscale dimensions must be non-zero".to_string(),
         ));
     }
-    Ok(resize(
-        alpha,
-        target_width,
-        target_height,
-        FilterType::Lanczos3,
-    ))
+    let (src_w, src_h) = alpha.dimensions();
+    if src_w == 0 || src_h == 0 {
+        return Err(AppError::ErrImageDecode(
+            "Cannot resize a zero-sized alpha image".to_string(),
+        ));
+    }
+    if src_w == target_width && src_h == target_height {
+        return Ok(alpha.clone());
+    }
+
+    let raw = resize_interleaved_lanczos3::<1>(
+        alpha.as_raw(),
+        src_w as usize,
+        src_h as usize,
+        target_width as usize,
+        target_height as usize,
+    )?;
+    GrayImage::from_raw(target_width, target_height, raw).ok_or_else(|| {
+        AppError::ErrImageDecode("Failed to construct resized alpha image".to_string())
+    })
+}
+
+struct AxisTaps {
+    start: usize,
+    weights: Vec<f32>,
+}
+
+fn lanczos3_kernel(x: f64) -> f64 {
+    let ax = x.abs();
+    if ax < 1e-8 {
+        1.0
+    } else if ax < LANCZOS3_RADIUS {
+        let px = std::f64::consts::PI * ax;
+        let px_a = px / LANCZOS3_RADIUS;
+        (px.sin() / px) * (px_a.sin() / px_a)
+    } else {
+        0.0
+    }
+}
+
+fn build_lanczos3_taps(src_len: usize, dst_len: usize) -> Vec<AxisTaps> {
+    let ratio = src_len as f64 / dst_len as f64;
+    let filter_scale = ratio.max(1.0);
+    let support = LANCZOS3_RADIUS * filter_scale;
+
+    (0..dst_len)
+        .map(|dst_i| {
+            let center = (dst_i as f64 + 0.5) * ratio - 0.5;
+            let left = (center - support).floor().max(0.0) as usize;
+            let right = (center + support)
+                .ceil()
+                .min(src_len.saturating_sub(1) as f64) as usize;
+
+            let mut weights = Vec::with_capacity(right.saturating_sub(left) + 1);
+            let mut sum = 0.0_f64;
+            for src_i in left..=right {
+                let w = lanczos3_kernel((src_i as f64 - center) / filter_scale);
+                weights.push(w);
+                sum += w;
+            }
+
+            let inv_sum = if sum.abs() > 1e-12 { 1.0 / sum } else { 0.0 };
+            let norm_weights = weights.into_iter().map(|w| (w * inv_sum) as f32).collect();
+            AxisTaps {
+                start: left,
+                weights: norm_weights,
+            }
+        })
+        .collect()
+}
+
+fn resize_interleaved_lanczos3<const C: usize>(
+    src: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+) -> Result<Vec<u8>, AppError> {
+    let horiz_taps = build_lanczos3_taps(src_w, dst_w);
+    let vert_taps = build_lanczos3_taps(src_h, dst_h);
+
+    let tmp_len = src_h
+        .checked_mul(dst_w)
+        .and_then(|v| v.checked_mul(C))
+        .ok_or_else(|| {
+            AppError::ErrValidation("Resize intermediate buffer overflowed".to_string())
+        })?;
+    let dst_len = dst_h
+        .checked_mul(dst_w)
+        .and_then(|v| v.checked_mul(C))
+        .ok_or_else(|| AppError::ErrValidation("Resize output buffer overflowed".to_string()))?;
+
+    // Pass 1: horizontal Lanczos-3 across source rows in parallel.
+    let mut tmp = vec![0.0_f32; tmp_len];
+    let src_row_stride = src_w * C;
+    let tmp_row_stride = dst_w * C;
+    tmp.par_chunks_exact_mut(tmp_row_stride)
+        .enumerate()
+        .for_each(|(y, tmp_row)| {
+            let src_row = &src[y * src_row_stride..(y + 1) * src_row_stride];
+            for (x, tap) in horiz_taps.iter().enumerate() {
+                let mut acc = [0.0_f32; C];
+                for (k, &w) in tap.weights.iter().enumerate() {
+                    let s_base = (tap.start + k) * C;
+                    for c in 0..C {
+                        acc[c] += f32::from(src_row[s_base + c]) * w;
+                    }
+                }
+                let d_base = x * C;
+                tmp_row[d_base..d_base + C].copy_from_slice(&acc);
+            }
+        });
+
+    // Pass 2: vertical Lanczos-3 across destination rows in parallel (reusing one buffer per worker).
+    let mut dst = vec![0_u8; dst_len];
+    dst.par_chunks_exact_mut(tmp_row_stride)
+        .enumerate()
+        .for_each_init(
+            || vec![0.0_f32; tmp_row_stride],
+            |row_acc, (y, dst_row)| {
+                row_acc.fill(0.0);
+                let tap = &vert_taps[y];
+                for (k, &w) in tap.weights.iter().enumerate() {
+                    let t_row = &tmp
+                        [(tap.start + k) * tmp_row_stride..(tap.start + k + 1) * tmp_row_stride];
+                    for (acc_val, &src_val) in row_acc.iter_mut().zip(t_row.iter()) {
+                        *acc_val += src_val * w;
+                    }
+                }
+                for (dst_byte, &acc_val) in dst_row.iter_mut().zip(row_acc.iter()) {
+                    *dst_byte = acc_val.round().clamp(0.0, 255.0) as u8;
+                }
+            },
+        );
+
+    Ok(dst)
 }
 
 /// Recombines an upscaled `RgbImage` and matching-dimension `GrayImage` alpha channel into `RgbaImage`.
