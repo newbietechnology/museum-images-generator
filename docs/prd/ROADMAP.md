@@ -184,7 +184,7 @@ flowchart LR
 
 ### UI/UX
 > **Context**: [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/interactions-a11y-i18n.md](./ui/interactions-a11y-i18n.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md)
-- [ ] **`M3-UX-01`** *(UI/UX · 1.5d · dep: `M0-UX-01`)* — Finalize `MaskEditor` brush/eraser toolbar, cursor ring, and high-res Upscale size-guard modal. `[FR-ER-01, FR-UP-04]`
+- [x] **`M3-UX-01`** *(UI/UX · 1.5d · dep: `M0-UX-01`)* — Finalize `MaskEditor` brush/eraser toolbar, cursor ring, and high-res Upscale size-guard modal. `[FR-ER-01, FR-UP-04]`
 
 ### Backend & AI
 > **Context**: [features/upscale.md](./features/upscale.md) · [features/erase-object.md](./features/erase-object.md) · [model/inference-pipelines.md](./model/inference-pipelines.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)

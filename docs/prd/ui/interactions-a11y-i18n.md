@@ -185,9 +185,20 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_enhance_tile_progress` | Tile {current} / {total} | Tile {current} / {total} |
 | | `tools_enhance_size_guard_title` | High-Resolution Output Warning | Peringatan Resolusi Sangat Tinggi |
 | | `tools_enhance_size_guard_body` | Output will be {width}×{height} px and may take longer or use more memory. Continue? | Hasil akan berukuran {width}×{height} px dan mungkin memakan waktu serta memori lebih besar. Lanjutkan? |
-| **Erase Object** (`/remove-object`) | `tools_erase_brush_label` | Brush | Kuas |
+| | `tools_enhance_size_guard_warn_banner` | Large image ({width}×{height} px → {outWidth}×{outHeight} px, ~{tiles} tiles). Processing may take longer. | Gambar berukuran besar ({width}×{height} px → {outWidth}×{outHeight} px, ~{tiles} tile). Proses mungkin memakan waktu lebih lama. |
+| | `tools_enhance_size_guard_source_label` | Source | Asli |
+| | `tools_enhance_size_guard_output_label` | Estimated Output | Estimasi Output |
+| | `tools_enhance_size_guard_tiles_label` | ~{tiles} tiles | ~{tiles} tile |
+| | `tools_enhance_size_guard_switch_2x` | Switch to 2x | Ubah ke 2x |
+| | `tools_enhance_size_guard_continue` | Continue Anyway | Tetap Lanjutkan |
+| **Erase Object** (`/remove-object`) | `tools_erase_toolbar_aria` | Mask editor controls | Kontrol editor masker |
+| | `tools_erase_brush_label` | Brush | Kuas |
 | | `tools_erase_eraser_label` | Eraser | Penghapus |
 | | `tools_erase_brush_size_label` | Brush Size | Ukuran Kuas |
+| | `tools_erase_brush_decrease_aria` | Decrease brush size ([) | Kecilkan ukuran kuas ([) |
+| | `tools_erase_brush_increase_aria` | Increase brush size (]) | Besarkan ukuran kuas (]) |
+| | `tools_erase_mask_show_aria` | Show mask overlay | Tampilkan lapisan masker |
+| | `tools_erase_mask_hide_aria` | Hide mask overlay | Sembunyikan lapisan masker |
 | | `tools_erase_undo_aria` | Undo (Ctrl+Z) | Urungkan (Ctrl+Z) |
 | | `tools_erase_redo_aria` | Redo (Ctrl+Y) | Ulangi (Ctrl+Y) |
 | | `tools_erase_clear_mask_action` | Clear Mask | Hapus Masker |
