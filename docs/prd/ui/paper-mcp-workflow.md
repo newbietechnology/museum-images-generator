@@ -32,8 +32,8 @@
 | `Remove BG` | `Home` (Upload), `Process`, `Result` | `/remove-bg` | `ToolUploadStep`, `ToolProcessLayout`, `OptionsSidebar`, `BeforeAfterSlider`, `BatchThumbnailGrid`, `ToolResultStep`, `ModelRequiredBanner` |
 | `Kompress Img` | `Home` (Upload), `Process`, `Result` | `/compress` | `ToolUploadStep`, `ToolProcessLayout`, `OptionsSidebar`, `BeforeAfterSlider`, `BatchThumbnailGrid`, `ToolResultStep` |
 | `Konversi Format` | `Home` (Upload), `Process`, `Result` | `/convert` | `ToolUploadStep`, `ToolProcessLayout`, `OptionsSidebar`, `BatchThumbnailGrid`, `ToolResultStep` |
-| `Echanced Img` | `Home` (Upload), `Process`, `Result` | `/enhance` | `ToolUploadStep`, `ToolProcessLayout`, `OptionsSidebar`, `BeforeAfterSlider`, `ToolResultStep`, `ModelRequiredBanner` |
-| `Hapus Object` | `Home` (Upload), `Process`, `Result` | `/remove-object` | `ToolUploadStep`, `ToolProcessLayout`, `MaskEditor`, `OptionsSidebar`, `ToolResultStep`, `ModelRequiredBanner` |
+| `Echanced Img` | `Home` (Upload), `Process`, `Result`, plus paired `Process + Size Guard — Light (M3-UX-01)` & `Process + Size Guard — Dark (M3-UX-01)` | `/enhance` | `ToolUploadStep`, `ToolProcessLayout`, `OptionsSidebar`, `BeforeAfterSlider`, `UpscaleSizeGuardModal`, `ToolResultStep`, `ModelRequiredBanner` |
+| `Hapus Object` | `Home` (Upload), `Process`, `Result`, plus paired `Process — Light (M3-UX-01)` & `Process — Dark (M3-UX-01)` | `/remove-object` | `ToolUploadStep`, `ToolProcessLayout`, `MaskEditor`, `MaskEditorToolbar`, `OptionsSidebar`, `ToolResultStep`, `ModelRequiredBanner` |
 | `Generate Thumbnail` | `process 1`, `process 2`, `process 3`, `process 4`, `result`, `Edit` | `/thumbnail` | `ThumbnailStepper`, `StepUrlInput`, `StepCustomFace`, `StepInstructions`, `StepAnalyzing`, `ThumbnailResultGrid`, `ThumbnailComposer` |
 
 ---
