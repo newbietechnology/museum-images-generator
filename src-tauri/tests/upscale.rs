@@ -841,27 +841,46 @@ fn upscale_resolves_x4plus_and_anime_profiles_and_honors_conflict_policy() {
 
 #[test]
 fn upscale_scale_and_tile_progress_dto_contract() {
-    use museum_image_generator_lib::features::upscale::dto::{UpscaleScale, UpscaleTileProgress};
+    use museum_image_generator_lib::features::upscale::dto::{
+        MAX_UPSCALE_OUTPUT_DIMENSION, UpscaleScale, UpscaleTileProgress,
+    };
+
+    assert_eq!(MAX_UPSCALE_OUTPUT_DIMENSION, 16_384);
 
     let defaults = UpscaleOptions::default();
     assert_eq!(defaults.scale, UpscaleScale::X4);
-    assert_eq!(UpscaleScale::X2.factor(), 2);
-    assert_eq!(UpscaleScale::X4.factor(), 4);
-    assert_eq!(UpscaleScale::X2.as_str(), "2x");
-    assert_eq!(UpscaleScale::X4.as_str(), "4x");
 
-    let x2_from_str: UpscaleScale = serde_json::from_str("\"2x\"").expect("parse 2x");
-    let x2_from_alias: UpscaleScale = serde_json::from_str("\"2\"").expect("parse 2 alias");
-    let x4_from_str: UpscaleScale = serde_json::from_str("\"4x\"").expect("parse 4x");
-    let x4_from_alias: UpscaleScale = serde_json::from_str("\"4\"").expect("parse 4 alias");
-    assert_eq!(x2_from_str, UpscaleScale::X2);
-    assert_eq!(x2_from_alias, UpscaleScale::X2);
-    assert_eq!(x4_from_str, UpscaleScale::X4);
-    assert_eq!(x4_from_alias, UpscaleScale::X4);
-    assert_eq!(
-        serde_json::to_string(&UpscaleScale::X2).expect("serialize 2x"),
-        "\"2x\""
-    );
+    let cases = [
+        (UpscaleScale::X2, 2_u32, "2x", "\"2x\"", "\"2\"", "2"),
+        (UpscaleScale::X4, 4_u32, "4x", "\"4x\"", "\"4\"", "4"),
+        (UpscaleScale::X6, 6_u32, "6x", "\"6x\"", "\"6\"", "6"),
+        (UpscaleScale::X8, 8_u32, "8x", "\"8x\"", "\"8\"", "8"),
+        (UpscaleScale::X10, 10_u32, "10x", "\"10x\"", "\"10\"", "10"),
+    ];
+    for (scale, factor, label, json_str, json_alias, json_int) in cases {
+        assert_eq!(scale.factor(), factor);
+        assert_eq!(scale.as_str(), label);
+        assert_eq!(
+            serde_json::from_str::<UpscaleScale>(json_str).expect("parse str"),
+            scale
+        );
+        assert_eq!(
+            serde_json::from_str::<UpscaleScale>(json_alias).expect("parse alias"),
+            scale
+        );
+        assert_eq!(
+            serde_json::from_str::<UpscaleScale>(json_int).expect("parse int"),
+            scale
+        );
+        assert_eq!(serde_json::to_string(&scale).expect("serialize"), json_str);
+    }
+
+    for invalid in ["\"3x\"", "\"5\"", "3", "12", "0"] {
+        assert!(
+            serde_json::from_str::<UpscaleScale>(invalid).is_err(),
+            "invalid scale {invalid} should be rejected"
+        );
+    }
 
     let progress = UpscaleTileProgress {
         tile_index: 4,
@@ -873,15 +892,19 @@ fn upscale_scale_and_tile_progress_dto_contract() {
 }
 
 #[test]
-fn downsample_rgb_lanczos3_handles_odd_dimensions_and_rejects_zero() {
-    use museum_image_generator_lib::features::upscale::pipeline::downsample_rgb_lanczos3;
+fn resize_rgb_lanczos3_handles_downsample_upscale_and_rejects_zero() {
+    use museum_image_generator_lib::features::upscale::pipeline::resize_rgb_lanczos3;
 
     let src = RgbImage::from_pixel(68, 52, Rgb([42, 128, 210]));
-    let down = downsample_rgb_lanczos3(&src, 34, 26).expect("2x Lanczos3 downsample");
+    let down = resize_rgb_lanczos3(&src, 34, 26).expect("2x Lanczos3 downsample");
     assert_eq!(down.dimensions(), (34, 26));
     assert_eq!(*down.get_pixel(17, 13), Rgb([42, 128, 210]));
 
-    let err = downsample_rgb_lanczos3(&src, 0, 26).expect_err("zero width rejected");
+    let up = resize_rgb_lanczos3(&src, 102, 78).expect("6x Lanczos3 post-upscale");
+    assert_eq!(up.dimensions(), (102, 78));
+    assert_eq!(*up.get_pixel(51, 39), Rgb([42, 128, 210]));
+
+    let err = resize_rgb_lanczos3(&src, 0, 26).expect_err("zero width rejected");
     assert!(matches!(err, AppError::ErrValidation(_)));
 }
 
@@ -1381,4 +1404,162 @@ fn upscale_service_emits_per_tile_progress_and_cancels_without_cpu_fallback() {
     assert_eq!(pre_err, AppError::ErrCancelled);
     assert_eq!(dml_pre.load(Ordering::SeqCst), 0);
     assert_eq!(cpu_pre.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn upscale_6x_8x_10x_post_resizes_single_4x_pass_and_preserves_alpha() {
+    use image::{Rgba, RgbaImage};
+    use museum_image_generator_lib::features::upscale::dto::UpscaleScale;
+
+    let temp = TempTestDir::new("upscale-6x-8x-10x");
+    let onnx_bytes = build_upscale_4x_onnx_bytes();
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::Cpu,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        &onnx_bytes,
+    );
+    let ort_runtime = OrtRuntime::new(config_store.clone(), model_manager.clone());
+
+    let mut rgba = RgbaImage::from_pixel(15, 11, Rgba([80, 160, 220, 255]));
+    for y in 0..11 {
+        for x in 0..7 {
+            rgba.put_pixel(x, y, Rgba([80, 160, 220, 0]));
+        }
+    }
+    let src = DynamicImage::ImageRgba8(rgba);
+
+    for (scale, expected_w, expected_h) in [
+        (UpscaleScale::X6, 90_u32, 66_u32),
+        (UpscaleScale::X8, 120_u32, 88_u32),
+        (UpscaleScale::X10, 150_u32, 110_u32),
+    ] {
+        let opts = UpscaleOptions {
+            scale,
+            tile_size: Some(64),
+            tile_pad: 8,
+            ..Default::default()
+        };
+        let outcome = upscale_dynamic_image(
+            &src,
+            REALESR_GENERAL_X4V3_MODEL_ID,
+            UpscaleModelProfile::GeneralX4v3,
+            &opts,
+            &config_store,
+            &ort_runtime,
+        )
+        .expect("upscale 6x/8x/10x");
+
+        assert_eq!(outcome.scale, scale);
+        assert!(outcome.has_alpha);
+        assert_eq!(outcome.tile_count, 1);
+        assert_eq!(
+            (outcome.image.width(), outcome.image.height()),
+            (expected_w, expected_h)
+        );
+        let out_rgba = outcome.image.to_rgba8();
+        assert_eq!(out_rgba.get_pixel(2, expected_h / 2).0[3], 0);
+        assert_eq!(out_rgba.get_pixel(expected_w - 3, expected_h / 2).0[3], 255);
+    }
+}
+
+#[test]
+fn upscale_rejects_outputs_exceeding_max_dimension_or_webp_cap_before_inference() {
+    use museum_image_generator_lib::features::upscale::dto::UpscaleScale;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct PanicIfCalledSession {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl SuperResolutionSession for PanicIfCalledSession {
+        fn run_tile(
+            &mut self,
+            tile: &RgbImage,
+            spec: &UpscaleModelSpec,
+        ) -> Result<RgbImage, OrtInferenceError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(RgbImage::from_pixel(
+                tile.width() * spec.native_scale,
+                tile.height() * spec.native_scale,
+                Rgb([0, 0, 0]),
+            ))
+        }
+    }
+
+    struct CountingFactory {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl OrtSessionFactory for CountingFactory {
+        type Session = PanicIfCalledSession;
+
+        fn directml_supported(&self) -> bool {
+            false
+        }
+
+        fn create_session(
+            &self,
+            _model_path: &Path,
+            _provider: ActiveExecutionProvider,
+            _config: &OrtRuntimeConfig,
+        ) -> Result<Self::Session, String> {
+            Ok(PanicIfCalledSession {
+                calls: Arc::clone(&self.calls),
+            })
+        }
+    }
+
+    let temp = TempTestDir::new("upscale-output-cap");
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::Cpu,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        b"mock-onnx-bytes",
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runtime = OrtRuntimeCore::with_factory(
+        config_store.clone(),
+        model_manager.clone(),
+        OrtRuntimeConfig::default(),
+        CountingFactory {
+            calls: Arc::clone(&calls),
+        },
+    );
+
+    // 2048 * 10 = 20,480 > 16,384 -> rejected up front for PNG with 0 tiles run.
+    let src_over_16k = DynamicImage::ImageRgb8(RgbImage::from_pixel(2048, 16, Rgb([10, 20, 30])));
+    let png_err = upscale_dynamic_image(
+        &src_over_16k,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        UpscaleModelProfile::GeneralX4v3,
+        &UpscaleOptions {
+            scale: UpscaleScale::X10,
+            output_format: UpscaleOutputFormat::Png,
+            ..Default::default()
+        },
+        &config_store,
+        &runtime,
+    )
+    .expect_err("20480px PNG output must be rejected");
+    assert!(matches!(png_err, AppError::ErrValidation(_)));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 2048 * 8 = 16,384 -> exceeds WebP's 16,383 limit -> rejected up front with 0 tiles run.
+    let webp_err = upscale_dynamic_image(
+        &src_over_16k,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        UpscaleModelProfile::GeneralX4v3,
+        &UpscaleOptions {
+            scale: UpscaleScale::X8,
+            output_format: UpscaleOutputFormat::Webp,
+            ..Default::default()
+        },
+        &config_store,
+        &runtime,
+    )
+    .expect_err("16384px WebP output must be rejected");
+    assert!(matches!(webp_err, AppError::ErrValidation(_)));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

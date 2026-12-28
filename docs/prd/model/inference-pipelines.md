@@ -19,8 +19,8 @@
 ## 2. Upscale (`Real-ESRGAN`)
 
 - **Input**: RGB float32 normalized to `[0.0, 1.0]`, NCHW.
-- **Tiled Inference**: Split image into `256×256` (CPU/low VRAM) or `512×512` (GPU) tiles with `16–32px` overlap padding. Run 4x inference per tile, discard edge padding, blend overlaps linearly, and check `CancellationToken` between tiles. For `2x` output, downsample 4x output via `Lanczos3`.
-- **Alpha Handling**: If source image has alpha, upscale RGB via Real-ESRGAN and alpha channel via `Lanczos3`, then recombine.
+- **Tiled Inference**: Split image into `256×256` (CPU/low VRAM) or `512×512` (GPU) tiles with `16–32px` overlap padding. Run a single native `4x` inference pass per tile, discard edge padding, blend overlaps linearly, and check `CancellationToken` between tiles. Supported discrete output scales are `2x`, `4x`, `6x`, `8x`, and `10x`: keep native `4x`, or resize the blended `4x` RGB output via `Lanczos3` (`0.5×` for `2x`; `1.5×`/`2.0×`/`2.5×` for `6x`/`8x`/`10x`). Reject target outputs exceeding `16,384 px` (`16,383 px` for WebP) up front with `ErrValidation`.
+- **Alpha Handling**: If source image has non-opaque alpha, upscale RGB via the single tiled `4x` Real-ESRGAN pass (+ `Lanczos3` post-resize when scale ≠ `4x`) and scale the alpha channel directly to the target `2x`–`10x` dimensions via `Lanczos3`, then recombine.
 
 ---
 

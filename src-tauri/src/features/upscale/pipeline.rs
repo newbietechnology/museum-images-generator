@@ -140,15 +140,15 @@ fn clamp_unit_to_u8(raw: f32) -> u8 {
     (clamped * 255.0_f32).round() as u8
 }
 
-/// Downsamples a 4x RGB image to `(target_width, target_height)` using `Lanczos3` (`FR-UP-01`).
-pub fn downsample_rgb_lanczos3(
+/// Resizes an RGB image (e.g. native `4x` Real-ESRGAN output) to `(target_width, target_height)` via `Lanczos3`.
+pub fn resize_rgb_lanczos3(
     image: &RgbImage,
     target_width: u32,
     target_height: u32,
 ) -> Result<RgbImage, AppError> {
     if target_width == 0 || target_height == 0 {
         return Err(AppError::ErrValidation(
-            "Target downsample dimensions must be non-zero".to_string(),
+            "Target resize dimensions must be non-zero".to_string(),
         ));
     }
     Ok(resize(

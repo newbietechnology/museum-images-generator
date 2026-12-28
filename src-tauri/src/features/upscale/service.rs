@@ -1,11 +1,11 @@
 use crate::features::upscale::dto::{
-    DEFAULT_CPU_TILE_SIZE, DEFAULT_GPU_TILE_SIZE, DEFAULT_UPSCALE_MODEL_ID, UpscaleItemResult,
-    UpscaleMemoryResult, UpscaleModelProfile, UpscaleOptions, UpscaleOutputFormat, UpscaleScale,
-    UpscaleTileProgress, UpscaleWarning,
+    DEFAULT_CPU_TILE_SIZE, DEFAULT_GPU_TILE_SIZE, DEFAULT_UPSCALE_MODEL_ID,
+    MAX_UPSCALE_OUTPUT_DIMENSION, UpscaleItemResult, UpscaleMemoryResult, UpscaleModelProfile,
+    UpscaleOptions, UpscaleOutputFormat, UpscaleScale, UpscaleTileProgress, UpscaleWarning,
 };
 use crate::features::upscale::pipeline::{
-    UpscaleModelSpec, downsample_rgb_lanczos3, extract_non_opaque_alpha,
-    postprocess_rgb_tile_tensor, preprocess_rgb_tile_to_nchw_f32, recombine_rgb_and_alpha,
+    UpscaleModelSpec, extract_non_opaque_alpha, postprocess_rgb_tile_tensor,
+    preprocess_rgb_tile_to_nchw_f32, recombine_rgb_and_alpha, resize_rgb_lanczos3,
     upscale_alpha_lanczos3,
 };
 use crate::features::upscale::tiling::run_tiled_upscale_controlled;
@@ -19,9 +19,9 @@ use crate::services::file_ops::{
     OutputNamingOptions, OutputPathResolution, commit_output_atomically, ensure_writable_dir,
 };
 use crate::services::image_ops::{
-    ExtractedMetadata, encode_jpeg_mozjpeg, encode_png_oxipng, encode_webp_libwebp,
-    is_animated_gif, is_multipage_tiff, normalize_to_srgb8, open_validated_reader,
-    supported_format_name, validate_dimensions, validate_input_path,
+    ExtractedMetadata, MAX_WEBP_DIMENSION, encode_jpeg_mozjpeg, encode_png_oxipng,
+    encode_webp_libwebp, is_animated_gif, is_multipage_tiff, normalize_to_srgb8,
+    open_validated_reader, supported_format_name, validate_dimensions, validate_input_path,
 };
 use crate::services::model_manager::ModelManager;
 use crate::services::ort_runtime::{OrtInferenceError, OrtRuntimeCore, OrtSessionFactory};
@@ -227,6 +227,17 @@ where
         .checked_mul(target_scale.factor())
         .ok_or_else(|| AppError::ErrValidation("Upscaled output height overflowed".to_string()))?;
 
+    let max_output_dim = match options.output_format {
+        UpscaleOutputFormat::Webp => MAX_WEBP_DIMENSION.min(MAX_UPSCALE_OUTPUT_DIMENSION),
+        UpscaleOutputFormat::Png | UpscaleOutputFormat::Jpeg => MAX_UPSCALE_OUTPUT_DIMENSION,
+    };
+    if target_width > max_output_dim || target_height > max_output_dim {
+        return Err(AppError::ErrValidation(format!(
+            "Target upscaled dimensions {target_width}x{target_height} exceed the maximum supported {} output limit of {max_output_dim}px",
+            options.output_format.format_name()
+        )));
+    }
+
     let alpha_channel = extract_non_opaque_alpha(image);
     let rgb = image.to_rgb8();
     let spec = UpscaleModelSpec::for_profile(profile);
@@ -293,7 +304,9 @@ where
 
     let final_rgb = match target_scale {
         UpscaleScale::X4 => upscaled_4x,
-        UpscaleScale::X2 => downsample_rgb_lanczos3(&upscaled_4x, target_width, target_height)?,
+        UpscaleScale::X2 | UpscaleScale::X6 | UpscaleScale::X8 | UpscaleScale::X10 => {
+            resize_rgb_lanczos3(&upscaled_4x, target_width, target_height)?
+        }
     };
 
     if cancel_token.is_cancelled() {
