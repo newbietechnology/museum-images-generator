@@ -100,4 +100,23 @@ describe("JobProgress & ToolLoadingStep", () => {
       screen.queryByRole("button", { name: "Cancel" }),
     ).not.toBeInTheDocument();
   });
+
+  it("renders job_upscale_tile tile/total params once without duplicating item counters", () => {
+    render(JobProgress, {
+      props: {
+        job: makeJob({
+          message_key: "job_upscale_tile",
+          message_params: { tile: 4, total: 16, label: "Tile 4/16" },
+          item_index: 4,
+          item_total: 16,
+          progress: 0.25,
+        }),
+        elapsedSeconds: 5,
+      },
+    });
+
+    expect(screen.getByText("25%")).toBeInTheDocument();
+    expect(screen.getByText("Tile 4 / 16")).toBeInTheDocument();
+    expect(screen.queryByText(/Item 4 \/ 16/)).not.toBeInTheDocument();
+  });
 });

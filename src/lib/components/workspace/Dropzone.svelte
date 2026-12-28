@@ -45,10 +45,15 @@
   function emitFilteredPaths(rawPaths: readonly string[]): void {
     const filtered = filterSupportedImagePaths(rawPaths, accept);
     const paths = multiple ? filtered.paths : filtered.paths.slice(0, 1);
+    const truncatedCount = Math.max(0, filtered.paths.length - paths.length);
     skippedCount = filtered.skippedCount;
 
     if (paths.length > 0 || filtered.skippedCount > 0) {
-      onFilesSelected({ paths, skippedCount: filtered.skippedCount });
+      onFilesSelected({
+        paths,
+        skippedCount: filtered.skippedCount,
+        ...(truncatedCount > 0 ? { truncatedCount } : {}),
+      });
     }
   }
 
