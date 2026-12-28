@@ -1,0 +1,840 @@
+use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+use museum_image_generator_lib::features::upscale::dto::{
+    DEFAULT_TILE_PAD, MAX_PNG_OPTIMIZATION_LEVEL, MAX_TILE_PAD, MAX_TILE_SIZE, MAX_UPSCALE_QUALITY,
+    MIN_TILE_SIZE, MIN_UPSCALE_QUALITY, NATIVE_UPSCALE_FACTOR, REALESR_GENERAL_X4V3_MODEL_ID,
+    REALESRGAN_X4PLUS_ANIME_6B_MODEL_ID, REALESRGAN_X4PLUS_MODEL_ID, UpscaleModelProfile,
+    UpscaleOptions, UpscaleOutputFormat, UpscaleWarning,
+};
+use museum_image_generator_lib::features::upscale::pipeline::{
+    UpscaleModelSpec, postprocess_rgb_tile_tensor, preprocess_rgb_tile_to_nchw_f32,
+};
+use museum_image_generator_lib::features::upscale::service::{
+    SuperResolutionSession, resolve_upscale_model, upscale_dynamic_image, upscale_image,
+};
+use museum_image_generator_lib::features::upscale::tiling::{compute_tile_plan, run_tiled_upscale};
+use museum_image_generator_lib::model::catalog::{
+    ModelDownloadProgressEvent, ModelFeature, ModelFormat, ModelManifest, ModelManifestEntry,
+    ModelManifestUpdatedEvent,
+};
+use museum_image_generator_lib::model::error::AppError;
+use museum_image_generator_lib::model::provider::ExecutionProvider;
+use museum_image_generator_lib::model::settings::{
+    ConflictPolicy, OutputConfig, PartialAppSettings,
+};
+use museum_image_generator_lib::services::config_store::ConfigStore;
+use museum_image_generator_lib::services::model_manager::ModelManager;
+use museum_image_generator_lib::services::model_manager::download::{
+    DiskSpaceChecker, ModelDownloadEmitter,
+};
+use museum_image_generator_lib::services::ort_runtime::{
+    ActiveExecutionProvider, OrtInferenceError, OrtRuntime, OrtRuntimeConfig, OrtRuntimeCore,
+    OrtSessionFactory,
+};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[test]
+fn upscale_model_profile_maps_all_three_real_esrgan_variants() {
+    assert_eq!(
+        UpscaleModelProfile::from_model_id("realesr-general-x4v3"),
+        UpscaleModelProfile::GeneralX4v3
+    );
+    assert_eq!(
+        UpscaleModelProfile::from_model_id("RealESRGAN_x4plus"),
+        UpscaleModelProfile::X4Plus
+    );
+    assert_eq!(
+        UpscaleModelProfile::from_model_id("realesrgan-x4plus"),
+        UpscaleModelProfile::X4Plus
+    );
+    assert_eq!(
+        UpscaleModelProfile::from_model_id("RealESRGAN_x4plus_anime_6B"),
+        UpscaleModelProfile::X4PlusAnime6B
+    );
+    assert_eq!(
+        UpscaleModelProfile::from_model_id("x4plus_anime"),
+        UpscaleModelProfile::X4PlusAnime6B
+    );
+
+    assert_eq!(
+        UpscaleModelProfile::GeneralX4v3.default_model_id(),
+        REALESR_GENERAL_X4V3_MODEL_ID
+    );
+    assert_eq!(
+        UpscaleModelProfile::X4Plus.default_model_id(),
+        REALESRGAN_X4PLUS_MODEL_ID
+    );
+    assert_eq!(
+        UpscaleModelProfile::X4PlusAnime6B.default_model_id(),
+        REALESRGAN_X4PLUS_ANIME_6B_MODEL_ID
+    );
+    assert_eq!(
+        UpscaleModelProfile::GeneralX4v3.native_scale(),
+        NATIVE_UPSCALE_FACTOR
+    );
+    assert_eq!(UpscaleOutputFormat::Png.extension(), "png");
+    assert_eq!(UpscaleOutputFormat::Webp.extension(), "webp");
+    assert_eq!(UpscaleOutputFormat::Jpeg.extension(), "jpg");
+}
+
+#[test]
+fn upscale_options_validate_rejects_invalid_tile_quality_and_suffix() {
+    let default_opts = UpscaleOptions::default();
+    assert_eq!(default_opts.tile_pad, DEFAULT_TILE_PAD);
+    assert!(default_opts.validate().is_ok());
+
+    let cases = [
+        UpscaleOptions {
+            tile_size: Some(MIN_TILE_SIZE - 1),
+            ..Default::default()
+        },
+        UpscaleOptions {
+            tile_size: Some(MAX_TILE_SIZE + 1),
+            ..Default::default()
+        },
+        UpscaleOptions {
+            tile_size: Some(64),
+            tile_pad: 32,
+            ..Default::default()
+        },
+        UpscaleOptions {
+            tile_pad: MAX_TILE_PAD + 1,
+            ..Default::default()
+        },
+        UpscaleOptions {
+            quality: MIN_UPSCALE_QUALITY - 1,
+            ..Default::default()
+        },
+        UpscaleOptions {
+            quality: MAX_UPSCALE_QUALITY + 1,
+            ..Default::default()
+        },
+        UpscaleOptions {
+            png_optimization_level: Some(MAX_PNG_OPTIMIZATION_LEVEL + 1),
+            ..Default::default()
+        },
+        UpscaleOptions {
+            model_id: Some("   ".to_string()),
+            ..Default::default()
+        },
+        UpscaleOptions {
+            suffix_pattern: Some("../bad".to_string()),
+            ..Default::default()
+        },
+    ];
+
+    for opts in cases {
+        assert!(
+            matches!(opts.validate(), Err(AppError::ErrValidation(_))),
+            "expected ErrValidation for {opts:?}"
+        );
+    }
+}
+
+#[test]
+fn preprocess_and_postprocess_rgb_tile_round_trips_nchw_zero_to_one() {
+    let spec = UpscaleModelSpec::for_profile(UpscaleModelProfile::GeneralX4v3);
+    assert_eq!(spec.native_scale, 4);
+
+    let mut tile = RgbImage::new(3, 2);
+    let pixels = [
+        Rgb([0, 64, 255]),
+        Rgb([128, 0, 128]),
+        Rgb([255, 255, 0]),
+        Rgb([10, 20, 30]),
+        Rgb([100, 150, 200]),
+        Rgb([250, 125, 5]),
+    ];
+    for (idx, px) in pixels.iter().enumerate() {
+        tile.put_pixel((idx % 3) as u32, (idx / 3) as u32, *px);
+    }
+
+    let tensor = preprocess_rgb_tile_to_nchw_f32(&tile).expect("preprocess tile");
+    assert_eq!(tensor.len(), 3 * 2 * 3);
+    assert!((tensor[0] - 0.0).abs() < 1e-6);
+    assert!((tensor[2] - 1.0).abs() < 1e-6);
+    assert!((tensor[6] - (64.0 / 255.0)).abs() < 1e-6);
+    assert!((tensor[12] - 1.0).abs() < 1e-6);
+
+    let round_tripped =
+        postprocess_rgb_tile_tensor(&[1, 3, 2, 3], &tensor, 3, 2).expect("postprocess tile");
+    assert_eq!(round_tripped, tile);
+}
+
+#[test]
+fn postprocess_rgb_tile_tensor_clamps_non_finite_and_rejects_bad_shapes() {
+    let raw = vec![
+        f32::NAN,
+        f32::NEG_INFINITY,
+        f32::INFINITY,
+        1.5,
+        -0.5,
+        0.5,
+        0.0,
+        1.0,
+        0.25,
+        0.75,
+        2.0,
+        -2.0,
+    ];
+    let img = postprocess_rgb_tile_tensor(&[1, 3, 2, 2], &raw, 2, 2).expect("clamp non-finite");
+    assert_eq!(*img.get_pixel(0, 0), Rgb([0, 0, 64]));
+    assert_eq!(*img.get_pixel(1, 0), Rgb([0, 128, 191]));
+    assert_eq!(*img.get_pixel(0, 1), Rgb([255, 0, 255]));
+    assert_eq!(*img.get_pixel(1, 1), Rgb([255, 255, 0]));
+
+    assert!(matches!(
+        postprocess_rgb_tile_tensor(&[1, 1, 2, 2], &[0.0; 4], 2, 2),
+        Err(AppError::ErrImageDecode(_))
+    ));
+    assert!(matches!(
+        postprocess_rgb_tile_tensor(&[1, 3, 4, 4], &[0.0; 48], 2, 2),
+        Err(AppError::ErrImageDecode(_))
+    ));
+    assert!(matches!(
+        postprocess_rgb_tile_tensor(&[1, 3, 2, 2], &[0.0; 6], 2, 2),
+        Err(AppError::ErrImageDecode(_))
+    ));
+}
+
+fn nearest_upscale_4x(tile: &RgbImage) -> RgbImage {
+    let (w, h) = tile.dimensions();
+    let mut out = RgbImage::new(w * 4, h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let px = *tile.get_pixel(x, y);
+            for dy in 0..4 {
+                for dx in 0..4 {
+                    out.put_pixel(x * 4 + dx, y * 4 + dy, px);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn compute_tile_plan_handles_small_and_non_divisible_dimensions() {
+    let tiny = compute_tile_plan(1, 1, 64, 16, 4).expect("1x1 plan");
+    assert_eq!(tiny.tiles.len(), 1);
+    assert_eq!((tiny.output_width, tiny.output_height), (4, 4));
+    assert_eq!((tiny.tiles[0].in_w, tiny.tiles[0].in_h), (1, 1));
+
+    let small = compute_tile_plan(17, 31, 64, 16, 4).expect("17x31 plan");
+    assert_eq!(small.tiles.len(), 1);
+    assert_eq!((small.output_width, small.output_height), (68, 124));
+
+    let plan = compute_tile_plan(300, 199, 128, 16, 4).expect("300x199 plan");
+    assert_eq!((plan.cols, plan.rows), (3, 2));
+    assert_eq!(plan.tiles.len(), 6);
+    assert_eq!((plan.output_width, plan.output_height), (1200, 796));
+    for tile in &plan.tiles {
+        assert!(tile.in_w > 0 && tile.in_h > 0);
+        assert!(tile.in_x + tile.in_w <= 300);
+        assert!(tile.in_y + tile.in_h <= 199);
+    }
+}
+
+#[test]
+fn tiled_upscale_exact_reconstruction_on_constant_and_gradient_images() {
+    let mut src = RgbImage::new(160, 140);
+    for y in 0..src.height() {
+        for x in 0..src.width() {
+            src.put_pixel(x, y, Rgb([(x % 256) as u8, (y % 256) as u8, 120]));
+        }
+    }
+
+    let expected = nearest_upscale_4x(&src);
+    let (actual, tile_count) = run_tiled_upscale(&src, 64, 16, 4, |_spec, tile| {
+        Ok::<RgbImage, AppError>(nearest_upscale_4x(tile))
+    })
+    .expect("tiled upscale gradient");
+
+    assert_eq!(tile_count, 9);
+    assert_eq!(actual.dimensions(), expected.dimensions());
+    let max_diff = actual
+        .as_raw()
+        .iter()
+        .zip(expected.as_raw().iter())
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert_eq!(
+        max_diff, 0,
+        "exact tiled reconstruction must have zero drift"
+    );
+}
+
+#[test]
+fn tiled_upscale_eliminates_hard_seams_under_per_tile_brightness_shift_and_border_artifacts() {
+    let src = RgbImage::from_pixel(160, 140, Rgb([100, 100, 100]));
+    let discard_out = (16 / 2) * 4; // 32 output px discarded on interior edges
+
+    let (actual, tile_count) = run_tiled_upscale(&src, 64, 16, 4, |spec, tile| {
+        let mut out = nearest_upscale_4x(tile);
+        let bias: u8 = if (spec.row + spec.col) % 2 == 1 {
+            16
+        } else {
+            0
+        };
+        for px in out.pixels_mut() {
+            px.0[0] = px.0[0].saturating_add(bias);
+            px.0[1] = px.0[1].saturating_add(bias);
+            px.0[2] = px.0[2].saturating_add(bias);
+        }
+
+        // Corrupt the outer discarded interior border with bright 255 artifacts.
+        let (ow, oh) = out.dimensions();
+        for y in 0..oh {
+            for x in 0..ow {
+                let on_bad_left = !spec.touches_left && x < discard_out;
+                let on_bad_right = !spec.touches_right && x >= ow.saturating_sub(discard_out);
+                let on_bad_top = !spec.touches_top && y < discard_out;
+                let on_bad_bottom = !spec.touches_bottom && y >= oh.saturating_sub(discard_out);
+                if on_bad_left || on_bad_right || on_bad_top || on_bad_bottom {
+                    out.put_pixel(x, y, Rgb([255, 0, 255]));
+                }
+            }
+        }
+        Ok::<RgbImage, AppError>(out)
+    })
+    .expect("tiled upscale with drift and border artifacts");
+
+    assert_eq!(tile_count, 9);
+    // Zero magenta border artifact leakage anywhere in the output.
+    for px in actual.pixels() {
+        assert!(
+            (100..=116).contains(&px.0[0])
+                && (100..=116).contains(&px.0[1])
+                && (100..=116).contains(&px.0[2]),
+            "unexpected pixel {px:?} leaked from discarded border"
+        );
+    }
+
+    // Smooth monotonic transition across horizontal and vertical tile seams (no hard jump).
+    for y in 0..actual.height() {
+        for x in 1..actual.width() {
+            let step = actual.get_pixel(x, y).0[0].abs_diff(actual.get_pixel(x - 1, y).0[0]);
+            assert!(step <= 2, "hard horizontal seam step {step} at ({x}, {y})");
+        }
+    }
+    for y in 1..actual.height() {
+        for x in 0..actual.width() {
+            let step = actual.get_pixel(x, y).0[0].abs_diff(actual.get_pixel(x, y - 1).0[0]);
+            assert!(step <= 2, "hard vertical seam step {step} at ({x}, {y})");
+        }
+    }
+}
+
+struct TempTestDir {
+    path: PathBuf,
+}
+
+impl TempTestDir {
+    fn new(prefix: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("mig-{prefix}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempTestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+struct NoopModelEmitter;
+
+impl ModelDownloadEmitter for NoopModelEmitter {
+    fn emit_progress(&self, _event: ModelDownloadProgressEvent) {}
+    fn emit_manifest_updated(&self, _event: ModelManifestUpdatedEvent) {}
+}
+
+struct UnlimitedDiskChecker;
+
+impl DiskSpaceChecker for UnlimitedDiskChecker {
+    fn available_bytes(&self, _dir: &Path) -> Result<u64, AppError> {
+        Ok(u64::MAX)
+    }
+}
+
+fn push_varint(buf: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let mut byte = (value & 0x7F) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        buf.push(byte);
+        if value == 0 {
+            break;
+        }
+    }
+}
+
+fn push_len_delimited(buf: &mut Vec<u8>, field_number: u32, payload: &[u8]) {
+    push_varint(buf, ((field_number as u64) << 3) | 2);
+    push_varint(buf, payload.len() as u64);
+    buf.extend_from_slice(payload);
+}
+
+fn push_varint_field(buf: &mut Vec<u8>, field_number: u32, value: u64) {
+    push_varint(buf, (field_number as u64) << 3);
+    push_varint(buf, value);
+}
+
+enum OnnxDim<'a> {
+    Value(u64),
+    Param(&'a str),
+}
+
+fn encode_value_info(name: &str, dims: &[OnnxDim<'_>]) -> Vec<u8> {
+    let mut shape = Vec::new();
+    for dim in dims {
+        let mut dim_proto = Vec::new();
+        match dim {
+            OnnxDim::Value(v) => push_varint_field(&mut dim_proto, 1, *v),
+            OnnxDim::Param(p) => push_len_delimited(&mut dim_proto, 2, p.as_bytes()),
+        }
+        push_len_delimited(&mut shape, 1, &dim_proto);
+    }
+
+    let mut tensor_type = Vec::new();
+    push_varint_field(&mut tensor_type, 1, 1); // FLOAT = 1
+    push_len_delimited(&mut tensor_type, 2, &shape);
+
+    let mut type_proto = Vec::new();
+    push_len_delimited(&mut type_proto, 1, &tensor_type);
+
+    let mut value_info = Vec::new();
+    push_len_delimited(&mut value_info, 1, name.as_bytes());
+    push_len_delimited(&mut value_info, 2, &type_proto);
+    value_info
+}
+
+fn encode_string_attr(name: &str, value: &str) -> Vec<u8> {
+    let mut attr = Vec::new();
+    push_len_delimited(&mut attr, 1, name.as_bytes());
+    push_len_delimited(&mut attr, 4, value.as_bytes()); // s = field 4
+    push_varint_field(&mut attr, 20, 3); // AttributeType::STRING = 3
+    attr
+}
+
+fn encode_float_initializer(name: &str, dims: &[u64], values: &[f32]) -> Vec<u8> {
+    let mut tensor = Vec::new();
+    for &d in dims {
+        push_varint_field(&mut tensor, 1, d); // dims = field 1
+    }
+    push_varint_field(&mut tensor, 2, 1); // data_type = FLOAT (1)
+    let mut raw = Vec::with_capacity(values.len() * 4);
+    for &v in values {
+        raw.extend_from_slice(&v.to_le_bytes());
+    }
+    push_len_delimited(&mut tensor, 8, name.as_bytes()); // name = field 8
+    push_len_delimited(&mut tensor, 9, &raw); // raw_data = field 9
+    tensor
+}
+
+/// Builds a valid ONNX IR v7 / Opset 11 dynamic 4x super-resolution graph using `Resize(nearest)`.
+fn build_upscale_4x_onnx_bytes() -> Vec<u8> {
+    let mut resize_node = Vec::new();
+    push_len_delimited(&mut resize_node, 1, b"input");
+    push_len_delimited(&mut resize_node, 1, b"roi");
+    push_len_delimited(&mut resize_node, 1, b"scales");
+    push_len_delimited(&mut resize_node, 2, b"output");
+    push_len_delimited(&mut resize_node, 4, b"Resize");
+    push_len_delimited(&mut resize_node, 5, &encode_string_attr("mode", "nearest"));
+
+    let roi_init = encode_float_initializer("roi", &[0], &[]);
+    let scales_init = encode_float_initializer("scales", &[4], &[1.0, 1.0, 4.0, 4.0]);
+    let input = encode_value_info(
+        "input",
+        &[
+            OnnxDim::Value(1),
+            OnnxDim::Value(3),
+            OnnxDim::Param("H"),
+            OnnxDim::Param("W"),
+        ],
+    );
+    let output = encode_value_info(
+        "output",
+        &[
+            OnnxDim::Value(1),
+            OnnxDim::Value(3),
+            OnnxDim::Param("OH"),
+            OnnxDim::Param("OW"),
+        ],
+    );
+
+    let mut graph = Vec::new();
+    push_len_delimited(&mut graph, 1, &resize_node);
+    push_len_delimited(&mut graph, 2, b"upscale_4x_test_graph");
+    push_len_delimited(&mut graph, 5, &roi_init);
+    push_len_delimited(&mut graph, 5, &scales_init); // initializer = field 5
+    push_len_delimited(&mut graph, 11, &input);
+    push_len_delimited(&mut graph, 12, &output);
+
+    let mut opset = Vec::new();
+    push_varint_field(&mut opset, 2, 11);
+
+    let mut model = Vec::new();
+    push_varint_field(&mut model, 1, 7);
+    push_len_delimited(&mut model, 7, &graph);
+    push_len_delimited(&mut model, 8, &opset);
+    model
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn upscale_manifest_entry(id: &str, name: &str, bytes: &[u8], default: bool) -> ModelManifestEntry {
+    ModelManifestEntry {
+        id: id.to_string(),
+        name: name.to_string(),
+        feature: ModelFeature::Upscale,
+        version: "1.0.0".to_string(),
+        format: ModelFormat::Onnx,
+        url: format!("https://example.invalid/{id}.onnx"),
+        sha256: sha256_hex(bytes),
+        size_bytes: bytes.len() as u64,
+        license: "BSD-3-Clause".to_string(),
+        default,
+        min_ram_mb: 2048,
+    }
+}
+
+fn setup_test_env(
+    root: &Path,
+    provider: ExecutionProvider,
+    model_id: &str,
+    onnx_bytes: &[u8],
+) -> (ConfigStore, ModelManager) {
+    let config_dir = root.join("config");
+    let data_dir = root.join("data");
+    let models_dir = data_dir.join("models");
+    fs::create_dir_all(&models_dir).expect("create models dir");
+
+    let config_store = ConfigStore::with_defaults(config_dir.join("settings.json"));
+    config_store
+        .update(PartialAppSettings {
+            execution_provider: Some(provider),
+            model_storage_dir: Some(Some(models_dir.to_string_lossy().to_string())),
+            ..Default::default()
+        })
+        .expect("update settings");
+
+    let manifest = ModelManifest {
+        manifest_version: 2,
+        updated_at: "2026-12-28T00:00:00Z".to_string(),
+        models: vec![upscale_manifest_entry(model_id, model_id, onnx_bytes, true)],
+    };
+
+    fs::write(models_dir.join(format!("{model_id}.onnx")), onnx_bytes).expect("write model");
+
+    let model_manager = ModelManager::with_dependencies(
+        config_store.clone(),
+        models_dir,
+        Some(manifest),
+        std::sync::Arc::new(UnlimitedDiskChecker),
+        std::sync::Arc::new(NoopModelEmitter),
+    );
+
+    (config_store, model_manager)
+}
+
+#[derive(Clone, Copy)]
+enum MockDirectMlMode {
+    OomAbove256,
+    AlwaysFail,
+}
+
+struct MockSrSession {
+    provider: ActiveExecutionProvider,
+    dml_mode: MockDirectMlMode,
+}
+
+impl SuperResolutionSession for MockSrSession {
+    fn run_tile(
+        &mut self,
+        tile: &RgbImage,
+        _spec: &UpscaleModelSpec,
+    ) -> Result<RgbImage, OrtInferenceError> {
+        if self.provider == ActiveExecutionProvider::DirectMl {
+            match self.dml_mode {
+                MockDirectMlMode::OomAbove256 => {
+                    // 256px tile + 2*16px pad = 288px max crop; reject larger (e.g. 300px/512px) tiles.
+                    if tile.width() > 288 || tile.height() > 288 {
+                        return Err(OrtInferenceError::Execution(
+                            "DirectML VRAM exhausted for tile".to_string(),
+                        ));
+                    }
+                }
+                MockDirectMlMode::AlwaysFail => {
+                    return Err(OrtInferenceError::Execution(
+                        "DirectML device removed".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(nearest_upscale_4x(tile))
+    }
+}
+
+struct MockSrFactory {
+    dml_mode: MockDirectMlMode,
+}
+
+impl OrtSessionFactory for MockSrFactory {
+    type Session = MockSrSession;
+
+    fn directml_supported(&self) -> bool {
+        true
+    }
+
+    fn create_session(
+        &self,
+        _model_path: &Path,
+        provider: ActiveExecutionProvider,
+        _config: &OrtRuntimeConfig,
+    ) -> Result<Self::Session, String> {
+        Ok(MockSrSession {
+            provider,
+            dml_mode: self.dml_mode,
+        })
+    }
+}
+
+#[test]
+fn real_ort_session_upscales_tiled_image_4x_offline() {
+    let temp = TempTestDir::new("upscale-real-ort");
+    let onnx_bytes = build_upscale_4x_onnx_bytes();
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::Cpu,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        &onnx_bytes,
+    );
+    let ort_runtime = OrtRuntime::new(config_store.clone(), model_manager.clone());
+
+    let input_path = temp.path().join("sample.png");
+    let output_dir = temp.path().join("out");
+    let mut src = RgbImage::new(100, 80);
+    for y in 0..80 {
+        for x in 0..100 {
+            src.put_pixel(x, y, Rgb([(x * 2) as u8, (y * 3) as u8, 180]));
+        }
+    }
+    DynamicImage::ImageRgb8(src)
+        .save_with_format(&input_path, ImageFormat::Png)
+        .expect("save input png");
+    let orig_bytes = fs::read(&input_path).expect("read original");
+
+    let opts = UpscaleOptions {
+        tile_size: Some(64),
+        tile_pad: 16,
+        ..Default::default()
+    };
+
+    let item = upscale_image(
+        &input_path,
+        Some(&output_dir),
+        &opts,
+        &OutputConfig::default(),
+        &config_store,
+        &model_manager,
+        &ort_runtime,
+    )
+    .expect("upscale image via real ort");
+
+    assert_eq!((item.source_width, item.source_height), (100, 80));
+    assert_eq!((item.output_width, item.output_height), (400, 320));
+    assert_eq!(item.tile_count, 4);
+    assert_eq!(item.active_provider, ExecutionProvider::Cpu);
+    assert!(!item.fallback_to_cpu);
+
+    let out_path = PathBuf::from(item.output_path.expect("output path"));
+    assert!(out_path.exists());
+    let decoded = image::open(&out_path).expect("decode output png");
+    assert_eq!((decoded.width(), decoded.height()), (400, 320));
+    assert_eq!(fs::read(&input_path).expect("re-read original"), orig_bytes);
+}
+
+#[test]
+fn upscale_halves_tile_size_on_vram_oom_before_cpu_fallback() {
+    let temp = TempTestDir::new("upscale-oom-halve");
+    let fake_onnx = b"mock-onnx-bytes";
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::Auto,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        fake_onnx,
+    );
+    let runtime = OrtRuntimeCore::with_factory(
+        config_store.clone(),
+        model_manager.clone(),
+        OrtRuntimeConfig::default(),
+        MockSrFactory {
+            dml_mode: MockDirectMlMode::OomAbove256,
+        },
+    );
+
+    let src = DynamicImage::ImageRgb8(RgbImage::from_pixel(300, 300, Rgb([40, 80, 120])));
+    let opts = UpscaleOptions {
+        tile_size: None, // defaults to 512 on DirectML
+        tile_pad: 16,
+        ..Default::default()
+    };
+
+    let outcome = upscale_dynamic_image(
+        &src,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        UpscaleModelProfile::GeneralX4v3,
+        &opts,
+        &config_store,
+        &runtime,
+    )
+    .expect("upscale should halve tile size and succeed on DirectML");
+
+    assert_eq!(outcome.active_provider, ExecutionProvider::DirectMl);
+    assert!(!outcome.fallback_to_cpu);
+    assert_eq!(outcome.tile_size_used, 256);
+    assert_eq!(outcome.image.dimensions(), (1200, 1200));
+    assert!(
+        outcome
+            .warnings
+            .contains(&UpscaleWarning::TileSizeHalvedOnVramOom)
+    );
+}
+
+#[test]
+fn upscale_falls_back_to_cpu_when_directml_fails_even_after_halving() {
+    let temp = TempTestDir::new("upscale-dml-fallback");
+    let fake_onnx = b"mock-onnx-bytes";
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::DirectMl,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        fake_onnx,
+    );
+    let runtime = OrtRuntimeCore::with_factory(
+        config_store.clone(),
+        model_manager.clone(),
+        OrtRuntimeConfig::default(),
+        MockSrFactory {
+            dml_mode: MockDirectMlMode::AlwaysFail,
+        },
+    );
+
+    let src = DynamicImage::ImageRgb8(RgbImage::from_pixel(300, 260, Rgb([90, 140, 200])));
+    let outcome = upscale_dynamic_image(
+        &src,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        UpscaleModelProfile::GeneralX4v3,
+        &UpscaleOptions::default(),
+        &config_store,
+        &runtime,
+    )
+    .expect("upscale should fall back to CPU");
+
+    assert_eq!(outcome.active_provider, ExecutionProvider::Cpu);
+    assert!(outcome.fallback_to_cpu);
+    assert_eq!(outcome.tile_size_used, 256);
+    assert_eq!(outcome.image.dimensions(), (1200, 1040));
+    assert!(
+        outcome
+            .warnings
+            .contains(&UpscaleWarning::DirectMlFallbackToCpu)
+    );
+}
+
+#[test]
+fn upscale_resolves_x4plus_and_anime_profiles_and_honors_conflict_policy() {
+    let temp = TempTestDir::new("upscale-profiles-conflict");
+    let onnx_bytes = build_upscale_4x_onnx_bytes();
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::Cpu,
+        REALESRGAN_X4PLUS_MODEL_ID,
+        &onnx_bytes,
+    );
+
+    let (id_x4, prof_x4) = resolve_upscale_model(
+        &UpscaleOptions {
+            model_profile: Some(UpscaleModelProfile::X4Plus),
+            ..Default::default()
+        },
+        &config_store,
+        &model_manager,
+    )
+    .expect("resolve x4plus");
+    assert_eq!(id_x4, REALESRGAN_X4PLUS_MODEL_ID);
+    assert_eq!(prof_x4, UpscaleModelProfile::X4Plus);
+
+    let (id_anime, prof_anime) = resolve_upscale_model(
+        &UpscaleOptions {
+            model_profile: Some(UpscaleModelProfile::X4PlusAnime6B),
+            ..Default::default()
+        },
+        &config_store,
+        &model_manager,
+    )
+    .expect("resolve anime");
+    assert_eq!(id_anime, REALESRGAN_X4PLUS_ANIME_6B_MODEL_ID);
+    assert_eq!(prof_anime, UpscaleModelProfile::X4PlusAnime6B);
+
+    let ort_runtime = OrtRuntime::new(config_store.clone(), model_manager.clone());
+    let input_path = temp.path().join("photo.png");
+    let output_dir = temp.path().join("out");
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(32, 32, Rgb([10, 20, 30])))
+        .save_with_format(&input_path, ImageFormat::Png)
+        .expect("save photo");
+
+    let opts = UpscaleOptions {
+        model_id: Some(REALESRGAN_X4PLUS_MODEL_ID.to_string()),
+        conflict_policy: Some(ConflictPolicy::AutoRename),
+        ..Default::default()
+    };
+
+    let first = upscale_image(
+        &input_path,
+        Some(&output_dir),
+        &opts,
+        &OutputConfig::default(),
+        &config_store,
+        &model_manager,
+        &ort_runtime,
+    )
+    .expect("first upscale");
+    let second = upscale_image(
+        &input_path,
+        Some(&output_dir),
+        &opts,
+        &OutputConfig::default(),
+        &config_store,
+        &model_manager,
+        &ort_runtime,
+    )
+    .expect("second upscale auto-rename");
+
+    assert_ne!(first.output_path, second.output_path);
+    assert!(
+        second
+            .output_path
+            .as_deref()
+            .is_some_and(|p| p.contains("(1)"))
+    );
+}
