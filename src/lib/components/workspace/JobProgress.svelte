@@ -71,7 +71,8 @@
     if (tileCurrent !== undefined) {
       return tileCurrent;
     }
-    const raw = job.message_params?.tile_current;
+    const raw =
+      job.message_params?.tile_current ?? job.message_params?.tile;
     return typeof raw === "number" ? raw : undefined;
   });
 
@@ -79,13 +80,15 @@
     if (tileTotal !== undefined) {
       return tileTotal;
     }
-    const raw = job.message_params?.tile_total;
+    const raw =
+      job.message_params?.tile_total ?? job.message_params?.total;
     return typeof raw === "number" ? raw : undefined;
   });
 
   const counterText = $derived.by(() => {
     const parts: string[] = [];
-    if (job.item_total > 0) {
+    const isUpscaleTileEvent = job.message_key === "job_upscale_tile";
+    if (job.item_total > 0 && !isUpscaleTileEvent) {
       const clampedCurrent = Math.min(
         Math.max(job.item_index, 0),
         job.item_total,

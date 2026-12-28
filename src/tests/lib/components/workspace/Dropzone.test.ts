@@ -117,6 +117,7 @@ describe("Dropzone", () => {
       expect(onFilesSelected).toHaveBeenCalledWith({
         paths: ["C:\\a.png"],
         skippedCount: 0,
+        truncatedCount: 1,
       });
     });
   });

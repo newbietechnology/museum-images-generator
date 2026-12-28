@@ -1,10 +1,19 @@
 import { describe, expect, it } from "vitest";
+import { DEFAULT_APP_SETTINGS } from "$lib/types/settings";
+import type { JobProgressEvent } from "$lib/types/ipc";
 import {
   UPSCALE_CONFIRM_DIM_PX,
   UPSCALE_SCALE_STEPS,
   UPSCALE_WARN_DIM_PX,
+  buildUpscaleJobOptions,
+  clampUpscaleQuality,
+  createDefaultUpscaleOptions,
   estimateUpscaleTiles,
   evaluateUpscaleSizeGuard,
+  exceedsUpscaleOutputCap,
+  extractUpscaleTileProgress,
+  maxOutputDimensionForFormat,
+  parseUpscaleItemResult,
 } from "$lib/utils/enhance";
 
 describe("enhance utils", () => {
@@ -91,5 +100,84 @@ describe("enhance utils", () => {
       estimatedTiles: 0,
       canDowngradeTo2x: true,
     });
+  });
+
+  it("enforces 16,384 px cap for PNG/JPEG and 16,383 px cap for WebP", () => {
+    expect(maxOutputDimensionForFormat("png")).toBe(16_384);
+    expect(maxOutputDimensionForFormat("jpeg")).toBe(16_384);
+    expect(maxOutputDimensionForFormat("webp")).toBe(16_383);
+
+    expect(exceedsUpscaleOutputCap(16_384, 8192, "png")).toBe(false);
+    expect(exceedsUpscaleOutputCap(16_385, 8192, "png")).toBe(true);
+    expect(exceedsUpscaleOutputCap(16_383, 8192, "webp")).toBe(false);
+    expect(exceedsUpscaleOutputCap(16_384, 8192, "webp")).toBe(true);
+  });
+
+  it("serializes UpscaleOptions payload and clamps quality for Rust JobKind::Upscale", () => {
+    expect(clampUpscaleQuality(150)).toBe(100);
+    expect(clampUpscaleQuality(0)).toBe(1);
+    expect(clampUpscaleQuality(Number.NaN)).toBe(90);
+
+    const defaults = createDefaultUpscaleOptions();
+    const payload = buildUpscaleJobOptions(
+      { ...defaults, scale: 6, output_format: "webp", quality: 88, lossless: true },
+      DEFAULT_APP_SETTINGS.output,
+      "realesrgan-x4plus",
+    );
+
+    expect(payload).toEqual({
+      scale: "6x",
+      output_format: "webp",
+      quality: 88,
+      lossless: true,
+      conflict_policy: DEFAULT_APP_SETTINGS.output.conflict_policy,
+      model_id: "realesrgan-x4plus",
+      suffix_pattern: DEFAULT_APP_SETTINGS.output.filename_suffix,
+    });
+  });
+
+  it("parses UpscaleItemResult and extracts tile progress from job_upscale_tile events", () => {
+    expect(parseUpscaleItemResult(null)).toBeNull();
+    expect(parseUpscaleItemResult({ input_path: "a.png" })).toBeNull();
+
+    const parsed = parseUpscaleItemResult({
+      input_path: "C:\\in.png",
+      output_path: "C:\\out.png",
+      scale: "4x",
+      has_alpha: true,
+      model_id: "realesr-general-x4v3",
+      model_profile: "general_x4v3",
+      active_provider: "direct_ml",
+      fallback_to_cpu: false,
+      source_format: "png",
+      output_format: "png",
+      source_width: 512,
+      source_height: 512,
+      output_width: 2048,
+      output_height: 2048,
+      tile_count: 4,
+      tile_size_used: 512,
+      tile_pad_used: 24,
+      original_size_bytes: 120_000,
+      output_size_bytes: 480_000,
+      skipped: false,
+      warnings: ["tile_size_halved_on_vram_oom", "ignored_unknown_warning"],
+    });
+
+    expect(parsed?.output_width).toBe(2048);
+    expect(parsed?.warnings).toEqual(["tile_size_halved_on_vram_oom"]);
+
+    const job: JobProgressEvent = {
+      job_id: "u1",
+      kind: "upscale",
+      status: "running",
+      progress: 0.5,
+      message_key: "job_upscale_tile",
+      message_params: { tile: 8, total: 16, label: "Tile 8/16" },
+      item_index: 8,
+      item_total: 16,
+    };
+    expect(extractUpscaleTileProgress(job)).toEqual({ current: 8, total: 16 });
+    expect(extractUpscaleTileProgress(undefined)).toBeNull();
   });
 });

@@ -27,6 +27,7 @@ export type WorkspaceStep = "upload" | "configure" | "loading" | "result";
 export interface WorkspaceSelectedFiles {
   paths: string[];
   skippedCount: number;
+  truncatedCount?: number;
 }
 
 export interface WorkspaceResultSummary {
