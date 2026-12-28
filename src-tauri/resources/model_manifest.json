@@ -1,6 +1,6 @@
 {
-  "manifest_version": 2,
-  "updated_at": "2026-12-26T05:21:15.488Z",
+  "manifest_version": 5,
+  "updated_at": "2026-12-28T19:01:10.354Z",
   "models": [
     {
       "id": "birefnet-lite",
@@ -42,6 +42,45 @@
       "min_ram_mb": 4096
     },
     {
+      "id": "realplksr-x4",
+      "name": "RealPLKSR x4 (Photo Faithful)",
+      "feature": "upscale",
+      "version": "0bb636eeeed5",
+      "format": "onnx",
+      "url": "https://huggingface.co/darktable-org/upscale-realplksr-onnx/resolve/main/onnx/model_x4.onnx",
+      "sha256": "8ce692652494e2e5c31e1f7c7ab61eb084e9a450cde727a374f5d6746cfe054b",
+      "size_bytes": 29711010,
+      "license": "MIT",
+      "default": false,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "realplksr-x2",
+      "name": "RealPLKSR x2 (Photo Faithful)",
+      "feature": "upscale",
+      "version": "0bb636eeeed5",
+      "format": "onnx",
+      "url": "https://huggingface.co/darktable-org/upscale-realplksr-onnx/resolve/main/onnx/model_x2.onnx",
+      "sha256": "d7abb65092f3808d3aa255ffdab42b1d672883915d90adbdd321204168b9f293",
+      "size_bytes": 29627920,
+      "license": "MIT",
+      "default": false,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "swinir-m-x4",
+      "name": "SwinIR-M x4 (Detail)",
+      "feature": "upscale",
+      "version": "63b544155ac1",
+      "format": "onnx",
+      "url": "https://huggingface.co/rocca/swin-ir-onnx/resolve/main/003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x4_GAN.onnx",
+      "sha256": "50a7b6fcaad6c4f342c5e1d059916a3e5d48e89d1d311270a476a7ce6a2ea09f",
+      "size_bytes": 61316800,
+      "license": "Apache-2.0",
+      "default": false,
+      "min_ram_mb": 4096
+    },
+    {
       "id": "yunet-face-detection",
       "name": "YuNet Face Detection",
       "feature": "yt_face_scoring",
@@ -65,6 +104,97 @@
       "size_bytes": 436806912,
       "license": "Apache-2.0",
       "default": true,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "realesrgan-onnx",
+      "name": "realesrgan onnx",
+      "feature": "upscale",
+      "version": "488e5dda0733",
+      "format": "onnx",
+      "url": "https://huggingface.co/Heliosoph/realesrgan-onnx/resolve/main/realesr-general-x4v3.onnx",
+      "sha256": "09b757accd747d7e423c1d352b3e8f23e77cc5742d04bae958d4eb8082b76fa4",
+      "size_bytes": 4871181,
+      "license": "BSD-3-Clause",
+      "default": false,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "birefnet-onnx",
+      "name": "BiRefNet ONNX",
+      "feature": "remove_bg",
+      "version": "534d3c82d3bb",
+      "format": "onnx",
+      "url": "https://huggingface.co/onnx-community/BiRefNet-ONNX/resolve/main/onnx/model_fp16.onnx",
+      "sha256": "3654c741eb80bd926ada8fed1713b506ccf8d30eb1f6487e87eb9f234f33df09",
+      "size_bytes": 489666272,
+      "license": "MIT",
+      "default": false,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "lama-onnx",
+      "name": "LaMa ONNX",
+      "feature": "erase_object",
+      "version": "c3c0c9e46893",
+      "format": "onnx",
+      "url": "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama.onnx",
+      "sha256": "351e481e287f345b7fbfd026068cfb9ec0c7f24b440e6501458ebe54a833d1a1",
+      "size_bytes": 207479252,
+      "license": "Apache-2.0",
+      "default": true,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "lama-manga-onnx",
+      "name": "lama manga onnx",
+      "feature": "erase_object",
+      "version": "b55497aadbfc",
+      "format": "onnx",
+      "url": "https://huggingface.co/mayocream/lama-manga-onnx/resolve/main/lama-manga.onnx",
+      "sha256": "4512adab295ee5a5e02ccd1bdf8d45dccbac88309d9cff1532ffd5de876f02a4",
+      "size_bytes": 207482644,
+      "license": "Apache-2.0",
+      "default": false,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "yunet-2023mar-onnx",
+      "name": "yunet 2023mar onnx",
+      "feature": "yt_face_scoring",
+      "version": "977f9c73eb49",
+      "format": "onnx",
+      "url": "https://huggingface.co/bakshinghampalace/yunet-2023mar-onnx/resolve/main/onnx/model.onnx",
+      "sha256": "57acd73224bfbe2a2d6d28431da2e7c5b1d643717407e7cf2cae3d4a07ce2c14",
+      "size_bytes": 229657,
+      "license": "MIT",
+      "default": false,
+      "min_ram_mb": 2048
+    },
+    {
+      "id": "smolvlm2-2-2b-instruct-gguf",
+      "name": "SmolVLM2 2.2B Instruct GGUF",
+      "feature": "yt_context_vlm",
+      "version": "1bc3c9f74cea",
+      "format": "gguf",
+      "url": "https://huggingface.co/ggml-org/SmolVLM2-2.2B-Instruct-GGUF/resolve/main/SmolVLM2-2.2B-Instruct-Q4_K_M.gguf",
+      "sha256": "0cf76814555b8665149075b74ab6b5c1d428ea1d3d01c1918c12012e8d7c9f58",
+      "size_bytes": 1112602656,
+      "license": "Apache-2.0",
+      "default": false,
+      "min_ram_mb": 4096
+    },
+    {
+      "id": "smolvlm-256m-instruct-gguf",
+      "name": "SmolVLM 256M Instruct GGUF",
+      "feature": "yt_context_vlm",
+      "version": "b9e4379657e1",
+      "format": "gguf",
+      "url": "https://huggingface.co/ggml-org/SmolVLM-256M-Instruct-GGUF/resolve/main/SmolVLM-256M-Instruct-Q8_0.gguf",
+      "sha256": "2a31195d3769c0b0fd0a4906201666108834848db768af11de1d2cef7cd35e65",
+      "size_bytes": 175054528,
+      "license": "Apache-2.0",
+      "default": false,
       "min_ram_mb": 4096
     }
   ]
