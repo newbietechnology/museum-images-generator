@@ -47,6 +47,9 @@ describe("ModelCard component", () => {
     expect(screen.getByText("BiRefNet-lite")).toBeInTheDocument();
     expect(screen.getByText("Not Installed")).toBeInTheDocument();
     expect(screen.getByText("License: MIT")).toBeInTheDocument();
+    expect(
+      screen.getByText("Recommended: GPU (4+ GB VRAM)"),
+    ).toBeInTheDocument();
 
     const downloadBtn = screen.getByRole("button", { name: "Download" });
     await fireEvent.click(downloadBtn);
@@ -186,10 +189,37 @@ describe("ModelCard component", () => {
     expect(screen.getByText("Terpasang")).toBeInTheDocument();
     expect(screen.getByText("Default Aktif")).toBeInTheDocument();
     expect(
+      screen.getByText("Disarankan: GPU (VRAM 4+ GB)"),
+    ).toBeInTheDocument();
+    expect(
       screen.getByRole("button", { name: "Tampilkan Lokasi" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Hapus Model" }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders CPU-only core recommendation for lightweight CPU models", () => {
+    render(ModelCard, {
+      props: {
+        model: makeModel({
+          id: "yunet-face-detection",
+          name: "YuNet Face Detection",
+          feature: "yt_face_scoring",
+          size_bytes: 232_589,
+          min_ram_mb: 2048,
+        }),
+        onDownload: vi.fn(),
+        onPause: vi.fn(),
+        onCancel: vi.fn(),
+        onDelete: vi.fn(),
+        onRevealLocation: vi.fn(),
+        onSetDefault: vi.fn(),
+      },
+    });
+
+    expect(
+      screen.getByText("Recommended: CPU only (2+ cores)"),
     ).toBeInTheDocument();
   });
 });

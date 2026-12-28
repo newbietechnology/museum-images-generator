@@ -37,18 +37,15 @@ describe("SettingsHardwareTab", () => {
     void setLocale("en", { reload: false });
   });
 
-  it("renders CPU SIMD badges, RAM/VRAM, GPU card, Execution Provider, and Model Performance", async () => {
+  it("renders CPU SIMD badges, RAM/VRAM, GPU card, and Execution Provider without Model Performance", async () => {
     const onExecutionProviderChange = vi.fn();
-    const onModelQualityTierChange = vi.fn();
     const onResetHardwareDefaults = vi.fn();
 
     render(SettingsHardwareTab, {
       props: {
         hardwareInfo: SAMPLE_HW,
         executionProvider: "auto",
-        modelQualityTier: "balanced",
         onExecutionProviderChange,
-        onModelQualityTierChange,
         onResetHardwareDefaults,
       },
     });
@@ -63,12 +60,12 @@ describe("SettingsHardwareTab", () => {
     expect(screen.getByText("15.92 GB")).toBeInTheDocument();
     expect(screen.getByText("AMD Radeon RX 9060 XT")).toBeInTheDocument();
     expect(screen.getByText("Accelerated")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("radiogroup", { name: "Quality Tier" }),
+    ).not.toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole("radio", { name: "CPU Only" }));
     expect(onExecutionProviderChange).toHaveBeenCalledWith("cpu");
-
-    await fireEvent.click(screen.getByRole("radio", { name: /Ultra High/i }));
-    expect(onModelQualityTierChange).toHaveBeenCalledWith("ultra");
 
     await fireEvent.click(
       screen.getByRole("button", { name: "Reset to default" }),
@@ -85,9 +82,7 @@ describe("SettingsHardwareTab", () => {
           gpus: [],
         },
         executionProvider: "cpu",
-        modelQualityTier: "eco",
         onExecutionProviderChange: vi.fn(),
-        onModelQualityTierChange: vi.fn(),
         onResetHardwareDefaults: vi.fn(),
       },
     });

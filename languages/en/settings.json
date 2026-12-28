@@ -173,5 +173,13 @@
   "settings_runtime_action_unavailable": "Unavailable",
   "settings_runtime_empty_catalog": "No runtime packs found for this channel.",
   "settings_runtime_no_matches": "No runtime packs match your current filter.",
-  "settings_runtime_progress_aria": "Download progress for {runtime}"
+  "settings_runtime_progress_aria": "Download progress for {runtime}",
+  "settings_model_pagination_summary": "Showing {start}–{end} of {total} models",
+  "settings_model_pagination_aria": "Model catalog pagination",
+  "settings_model_pagination_prev": "Previous",
+  "settings_model_pagination_next": "Next",
+  "settings_model_pagination_prev_aria": "Go to previous page",
+  "settings_model_pagination_next_aria": "Go to next page",
+  "settings_model_recommend_gpu": "Recommended: GPU ({vram}+ GB VRAM)",
+  "settings_model_recommend_cpu": "Recommended: CPU only ({cores}+ cores)"
 }

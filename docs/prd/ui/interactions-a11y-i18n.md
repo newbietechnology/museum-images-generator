@@ -289,6 +289,14 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | `settings_model_action_set_default` | Set as Default | Jadikan Default | Select active model for feature |
 | `settings_model_badge_default` | Active Default | Default Aktif | Active slot indicator |
 | `settings_model_in_use_warning` | This model is currently in use by an active job and cannot be deleted. | Model ini sedang dipakai oleh proses aktif dan tidak dapat dihapus. | Edge-case guard (`FR-SET-01`) |
+| `settings_model_pagination_summary` | Showing {start}–{end} of {total} models | Menampilkan {start}–{end} dari {total} model | `SettingsModelTab` pagination range summary |
+| `settings_model_pagination_aria` | Model catalog pagination | Paginasi katalog model | `SettingsModelTab` pagination `<nav>` aria-label |
+| `settings_model_pagination_prev` | Previous | Sebelumnya | `SettingsModelTab` previous page button |
+| `settings_model_pagination_next` | Next | Berikutnya | `SettingsModelTab` next page button |
+| `settings_model_pagination_prev_aria` | Go to previous page | Ke halaman sebelumnya | Previous page button aria-label |
+| `settings_model_pagination_next_aria` | Go to next page | Ke halaman berikutnya | Next page button aria-label |
+| `settings_model_recommend_gpu` | Recommended: GPU ({vram}+ GB VRAM) | Disarankan: GPU (VRAM {vram}+ GB) | `ModelCard` GPU VRAM recommendation |
+| `settings_model_recommend_cpu` | Recommended: CPU only ({cores}+ cores) | Disarankan: CPU saja ({cores}+ core) | `ModelCard` CPU-only core recommendation |
 | `settings_about_version_label` | App Version | Versi Aplikasi | About tab |
 | `settings_about_licenses_title` | Third-Party Licenses | Lisensi Pihak Ketiga | Open-source & model licenses viewer |
 

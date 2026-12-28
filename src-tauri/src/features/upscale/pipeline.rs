@@ -98,14 +98,14 @@ pub fn preprocess_rgb_tile_to_nchw_f32(tile: &RgbImage) -> Result<Vec<f32>, AppE
             .zip(plane_b.par_chunks_exact_mut(row_pixels))
             .zip(raw.par_chunks_exact(row_bytes))
             .for_each(|(((r_row, g_row), b_row), src_row)| {
-                for (x, px) in src_row.chunks_exact(3).enumerate() {
+                for (x, px) in src_row.as_chunks::<3>().0.iter().enumerate() {
                     r_row[x] = f32::from(px[0]) * inv_255;
                     g_row[x] = f32::from(px[1]) * inv_255;
                     b_row[x] = f32::from(px[2]) * inv_255;
                 }
             });
     } else {
-        for (idx, px) in raw.chunks_exact(3).enumerate() {
+        for (idx, px) in raw.as_chunks::<3>().0.iter().enumerate() {
             plane_r[idx] = f32::from(px[0]) * inv_255;
             plane_g[idx] = f32::from(px[1]) * inv_255;
             plane_b[idx] = f32::from(px[2]) * inv_255;

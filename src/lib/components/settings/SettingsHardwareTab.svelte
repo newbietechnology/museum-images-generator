@@ -11,9 +11,7 @@
   import type { HardwareInfo } from "$lib/types/ipc";
   import {
     EXECUTION_PROVIDERS,
-    MODEL_QUALITY_TIERS,
     type ExecutionProvider,
-    type ModelQualityTier,
   } from "$lib/types/settings";
   import { cn } from "$lib/utils.js";
   import { formatGpuVendor, formatMemoryMb } from "$lib/utils/runtimes";
@@ -23,9 +21,7 @@
     loading?: boolean;
     error?: string | null;
     executionProvider: ExecutionProvider;
-    modelQualityTier: ModelQualityTier;
     onExecutionProviderChange: (provider: ExecutionProvider) => void;
-    onModelQualityTierChange: (tier: ModelQualityTier) => void;
     onResetHardwareDefaults: () => void;
   }
 
@@ -34,9 +30,7 @@
     loading = false,
     error = null,
     executionProvider,
-    modelQualityTier,
     onExecutionProviderChange,
-    onModelQualityTierChange,
     onResetHardwareDefaults,
   }: Props = $props();
 
@@ -69,28 +63,6 @@
         return m.settings_model_ep_directml();
       case "cpu":
         return m.settings_model_ep_cpu();
-    }
-  }
-
-  function tierLabel(tier: ModelQualityTier): string {
-    switch (tier) {
-      case "eco":
-        return m.settings_model_tier_eco();
-      case "balanced":
-        return m.settings_model_tier_balanced();
-      case "ultra":
-        return m.settings_model_tier_ultra();
-    }
-  }
-
-  function tierDescription(tier: ModelQualityTier): string {
-    switch (tier) {
-      case "eco":
-        return m.settings_model_tier_eco_description();
-      case "balanced":
-        return m.settings_model_tier_balanced_description();
-      case "ultra":
-        return m.settings_model_tier_ultra_description();
     }
   }
 </script>
@@ -347,95 +319,6 @@
             </button>
           {/each}
         </div>
-      </div>
-    </div>
-  </div>
-
-  <div class="flex flex-col gap-2.5">
-    <h2 class="text-base font-semibold text-foreground">
-      {m.settings_hardware_performance_title()}
-    </h2>
-
-    <div
-      class="flex flex-col gap-3.5 rounded-xl border border-border bg-card px-5 py-4.5"
-    >
-      <div class="flex flex-col gap-0.5">
-        <span class="text-sm font-semibold text-foreground">
-          {m.settings_model_tier_label()}
-        </span>
-        <span class="text-xs text-muted-foreground">
-          {m.settings_model_tier_description()}
-        </span>
-      </div>
-
-      <div
-        role="radiogroup"
-        aria-label={m.settings_model_tier_label()}
-        class="flex flex-col gap-2.5"
-      >
-        {#each MODEL_QUALITY_TIERS as tier (tier)}
-          {@const selected = modelQualityTier === tier}
-          <button
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            onclick={() => {
-              if (!selected) {
-                onModelQualityTierChange(tier);
-              }
-            }}
-            class={cn(
-              "flex w-full cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
-              selected
-                ? "border-info bg-info-subtle"
-                : "border-border bg-background hover:border-foreground/30",
-            )}
-          >
-            <span
-              class={cn(
-                "mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded-full border-2",
-                selected
-                  ? "border-info bg-info"
-                  : "border-border bg-background",
-              )}
-              aria-hidden="true"
-            >
-              {#if selected}
-                <span class="size-1.5 rounded-full bg-background"></span>
-              {/if}
-            </span>
-
-            <span class="flex flex-1 flex-col gap-0.5">
-              <span class="flex flex-wrap items-center gap-2">
-                <span
-                  class={cn(
-                    "text-sm text-foreground",
-                    selected ? "font-semibold" : "font-medium",
-                  )}
-                >
-                  {tierLabel(tier)}
-                </span>
-                {#if tier === "balanced"}
-                  <span
-                    class="rounded-full bg-info px-2 py-px text-[11px] font-semibold text-primary-foreground"
-                  >
-                    {m.settings_hardware_ep_recommended_badge()}
-                  </span>
-                {/if}
-              </span>
-              <span
-                class={cn(
-                  "text-xs",
-                  selected
-                    ? "text-info-subtle-foreground"
-                    : "text-muted-foreground",
-                )}
-              >
-                {tierDescription(tier)}
-              </span>
-            </span>
-          </button>
-        {/each}
       </div>
     </div>
   </div>

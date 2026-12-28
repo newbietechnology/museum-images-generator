@@ -123,7 +123,6 @@
   function handleResetHardwareDefaults(): void {
     const recommended = hardwareInfo?.recommendedProvider ?? "auto";
     void settingsStore.setExecutionProvider(recommended);
-    settingsStore.setModelQualityTier("balanced");
   }
 
   function handleActiveRuntimeChange(runtimeId: string): void {
@@ -285,7 +284,7 @@
     >
       <Tabs.List
         variant="line"
-        class="h-auto w-full justify-start gap-1 overflow-x-auto rounded-none border-b border-border bg-transparent p-0"
+        class="h-auto w-full justify-start gap-1 rounded-none border-b border-border bg-transparent p-0"
       >
         <Tabs.Trigger
           value="general"
@@ -336,9 +335,7 @@
           loading={loadingHardware}
           error={hardwareError}
           executionProvider={settingsStore.executionProvider}
-          modelQualityTier={settingsStore.modelQualityTier}
           onExecutionProviderChange={handleExecutionProviderChange}
-          onModelQualityTierChange={handleModelQualityTierChange}
           onResetHardwareDefaults={handleResetHardwareDefaults}
         />
       </Tabs.Content>
@@ -374,6 +371,7 @@
         <SettingsModelTab
           storageDir={settingsStore.modelStorageDir}
           models={modelsStore.models}
+          modelQualityTier={settingsStore.modelQualityTier}
           {changingFolder}
           {importingModel}
           {storageStatusMessage}
@@ -383,6 +381,7 @@
           getModelError={modelsStore.getModelError}
           isPaused={modelsStore.isPaused}
           isBusy={modelsStore.isBusy}
+          onModelQualityTierChange={handleModelQualityTierChange}
           onChangeFolder={handleChangeFolder}
           onImportModel={handleImportModel}
           onDownload={handleModelDownload}

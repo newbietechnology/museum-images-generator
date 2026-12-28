@@ -12,6 +12,7 @@
   import {
     calculateDownloadPercent,
     formatTransferSpeed,
+    getModelHardwareRecommendation,
     isModelInstalled,
   } from "$lib/utils/models";
 
@@ -148,6 +149,14 @@
       ? formatBytes(model.bytes_on_disk)
       : formatBytes(model.size_bytes),
   );
+
+  const hardwareRecommendationText = $derived.by(() => {
+    const rec = getModelHardwareRecommendation(model);
+    if (rec.device === "gpu" && rec.minVramGb !== null) {
+      return m.settings_model_recommend_gpu({ vram: String(rec.minVramGb) });
+    }
+    return m.settings_model_recommend_cpu({ cores: String(rec.minCpuCores) });
+  });
 </script>
 
 <article
@@ -215,6 +224,8 @@
           <span>{displaySize}</span>
           <span aria-hidden="true">·</span>
           <span>{m.settings_model_license_label({ license: model.license })}</span>
+          <span aria-hidden="true">·</span>
+          <span>{hardwareRecommendationText}</span>
           {#if model.status === "installed"}
             <span aria-hidden="true">·</span>
             <span>{m.settings_model_sha_verified_label()}</span>

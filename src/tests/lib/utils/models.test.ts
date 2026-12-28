@@ -6,6 +6,7 @@ import {
   filterModels,
   formatTransferSpeed,
   getExpectedImportExtension,
+  getModelHardwareRecommendation,
   groupModelsByFeature,
   isExecutionProvider,
   isModelBusy,
@@ -168,5 +169,39 @@ describe("model utility helpers", () => {
     expect(getExpectedImportExtension("yt_face_scoring")).toBe("onnx");
     expect(getExpectedImportExtension("yt_context_vlm")).toBe("gguf");
     expect(getExpectedImportExtension("yt_transcript")).toBe("gguf");
+  });
+
+  it("recommends GPU VRAM or CPU-only cores based on model feature and size", () => {
+    expect(
+      getModelHardwareRecommendation({
+        feature: "yt_face_scoring",
+        size_bytes: 232_589,
+        min_ram_mb: 2048,
+      }),
+    ).toEqual({ device: "cpu", minVramGb: null, minCpuCores: 2 });
+
+    expect(
+      getModelHardwareRecommendation({
+        feature: "yt_context_vlm",
+        size_bytes: 175_054_528,
+        min_ram_mb: 4096,
+      }),
+    ).toEqual({ device: "cpu", minVramGb: null, minCpuCores: 4 });
+
+    expect(
+      getModelHardwareRecommendation({
+        feature: "upscale",
+        size_bytes: 4_866_417,
+        min_ram_mb: 4096,
+      }),
+    ).toEqual({ device: "gpu", minVramGb: 2, minCpuCores: 4 });
+
+    expect(
+      getModelHardwareRecommendation({
+        feature: "remove_bg",
+        size_bytes: 489_666_272,
+        min_ram_mb: 4096,
+      }),
+    ).toEqual({ device: "gpu", minVramGb: 6, minCpuCores: 6 });
   });
 });
