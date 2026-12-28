@@ -52,6 +52,60 @@ pub const MAX_PNG_OPTIMIZATION_LEVEL: u8 = 6;
 /// Default `oxipng` optimization preset for PNG outputs.
 pub const DEFAULT_PNG_OPTIMIZATION_LEVEL: u8 = 2;
 
+/// Target output spatial scale factor for `/enhance` (`2x` Lanczos3 downsample from native `4x`, or native `4x`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UpscaleScale {
+    #[serde(rename = "2x", alias = "2")]
+    X2,
+    #[default]
+    #[serde(rename = "4x", alias = "4")]
+    X4,
+}
+
+impl UpscaleScale {
+    /// Numeric spatial multiplier (`2` or `4`).
+    pub fn factor(self) -> u32 {
+        match self {
+            Self::X2 => 2,
+            Self::X4 => 4,
+        }
+    }
+
+    /// Canonical string label (`"2x"` or `"4x"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::X2 => "2x",
+            Self::X4 => "4x",
+        }
+    }
+}
+
+/// Per-tile progress snapshot emitted during tiled Real-ESRGAN inference (`FR-UP-04`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpscaleTileProgress {
+    /// 1-based index of the tile just completed (`1..=tile_total`).
+    pub tile_index: usize,
+    /// Total number of tiles in the active tile plan.
+    pub tile_total: usize,
+    /// Active input tile edge size in pixels (`512`, `256`, etc.).
+    pub tile_size: u32,
+}
+
+impl UpscaleTileProgress {
+    /// Human-readable tile progress label (`"Tile X/Y"`).
+    pub fn label(&self) -> String {
+        format!("Tile {}/{}", self.tile_index, self.tile_total)
+    }
+
+    /// Normalized completion fraction in `[0.0, 1.0]`.
+    pub fn fraction(&self) -> f32 {
+        if self.tile_total == 0 {
+            return 0.0;
+        }
+        (self.tile_index as f32 / self.tile_total as f32).clamp(0.0, 1.0)
+    }
+}
+
 /// Supported local Real-ESRGAN ONNX super-resolution model profiles (`FR-UP-01..02`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +201,8 @@ pub enum UpscaleWarning {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpscaleOptions {
+    /// Target output scale (`2x` or `4x`). Defaults to native `4x`.
+    pub scale: UpscaleScale,
     /// Optional explicit model ID (defaults to active `upscale` model in settings/manifest).
     pub model_id: Option<String>,
     /// Optional explicit model profile override (defaults to inference from resolved `model_id`).
@@ -172,6 +228,7 @@ pub struct UpscaleOptions {
 impl Default for UpscaleOptions {
     fn default() -> Self {
         Self {
+            scale: UpscaleScale::X4,
             model_id: None,
             model_profile: None,
             tile_size: None,
@@ -257,6 +314,8 @@ impl UpscaleOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpscaleMemoryResult {
     pub bytes: Vec<u8>,
+    pub scale: UpscaleScale,
+    pub has_alpha: bool,
     pub model_id: String,
     pub model_profile: UpscaleModelProfile,
     pub active_provider: ExecutionProvider,
@@ -281,6 +340,8 @@ pub struct UpscaleItemResult {
     pub input_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_path: Option<String>,
+    pub scale: UpscaleScale,
+    pub has_alpha: bool,
     pub model_id: String,
     pub model_profile: UpscaleModelProfile,
     pub active_provider: ExecutionProvider,

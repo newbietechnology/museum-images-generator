@@ -1,5 +1,7 @@
+use crate::features::upscale::dto::UpscaleTileProgress;
 use crate::model::error::AppError;
 use image::RgbImage;
+use tokio_util::sync::CancellationToken;
 
 /// Spatial coordinates of a single tile in input pixel space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,12 +340,44 @@ pub fn run_tiled_upscale<E, F>(
     tile_size: u32,
     tile_pad: u32,
     scale: u32,
-    mut infer_tile: F,
+    infer_tile: F,
 ) -> Result<(RgbImage, usize), E>
 where
     E: From<AppError>,
     F: FnMut(&TileSpec, &RgbImage) -> Result<RgbImage, E>,
 {
+    let token = CancellationToken::new();
+    run_tiled_upscale_controlled(
+        source,
+        tile_size,
+        tile_pad,
+        scale,
+        &token,
+        |_| {},
+        infer_tile,
+    )
+}
+
+/// Executes tiled super-resolution with cooperative per-tile cancellation (`CancellationToken`)
+/// and monotonic per-tile progress callbacks (`Tile 1/Y .. Tile Y/Y`).
+pub fn run_tiled_upscale_controlled<E, F, P>(
+    source: &RgbImage,
+    tile_size: u32,
+    tile_pad: u32,
+    scale: u32,
+    cancel_token: &CancellationToken,
+    mut on_progress: P,
+    mut infer_tile: F,
+) -> Result<(RgbImage, usize), E>
+where
+    E: From<AppError>,
+    F: FnMut(&TileSpec, &RgbImage) -> Result<RgbImage, E>,
+    P: FnMut(UpscaleTileProgress),
+{
+    if cancel_token.is_cancelled() {
+        return Err(AppError::ErrCancelled.into());
+    }
+
     let plan = compute_tile_plan(source.width(), source.height(), tile_size, tile_pad, scale)?;
     let tile_count = plan.tiles.len();
 
@@ -351,6 +385,9 @@ where
     if tile_count == 1 {
         let tile_spec = plan.tiles[0];
         let upscaled = infer_tile(&tile_spec, source)?;
+        if cancel_token.is_cancelled() {
+            return Err(AppError::ErrCancelled.into());
+        }
         if upscaled.dimensions() != (plan.output_width, plan.output_height) {
             return Err(AppError::ErrImageDecode(format!(
                 "Single-tile upscale dimensions {:?} do not match expected {}x{}",
@@ -360,19 +397,37 @@ where
             ))
             .into());
         }
+        on_progress(UpscaleTileProgress {
+            tile_index: 1,
+            tile_total: 1,
+            tile_size: plan.tile_size,
+        });
         return Ok((upscaled, 1));
     }
 
     let mut accumulator = TileBlendAccumulator::new(&plan)?;
     let cols = plan.cols as usize;
+    let mut completed_tiles: usize = 0;
 
     for row in 0..plan.rows as usize {
         let row_start = row * cols;
         let row_end = row_start + cols;
         for tile_spec in &plan.tiles[row_start..row_end] {
+            if cancel_token.is_cancelled() {
+                return Err(AppError::ErrCancelled.into());
+            }
             let crop = crop_rgb_tile(source, tile_spec);
             let upscaled_tile = infer_tile(tile_spec, &crop)?;
+            if cancel_token.is_cancelled() {
+                return Err(AppError::ErrCancelled.into());
+            }
             accumulator.accumulate_tile(tile_spec, &upscaled_tile)?;
+            completed_tiles += 1;
+            on_progress(UpscaleTileProgress {
+                tile_index: completed_tiles,
+                tile_total: tile_count,
+                tile_size: plan.tile_size,
+            });
         }
 
         if let Some(next_row_first) = plan.tiles.get(row_end) {

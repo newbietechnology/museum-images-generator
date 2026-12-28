@@ -1,6 +1,7 @@
 use crate::features::upscale::dto::UpscaleModelProfile;
 use crate::model::error::AppError;
-use image::RgbImage;
+use image::imageops::{FilterType, resize};
+use image::{DynamicImage, GrayImage, RgbImage, RgbaImage};
 
 /// Static inference specification for a Real-ESRGAN super-resolution model profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,4 +138,106 @@ fn clamp_unit_to_u8(raw: f32) -> u8 {
         raw.clamp(0.0, 1.0)
     };
     (clamped * 255.0_f32).round() as u8
+}
+
+/// Downsamples a 4x RGB image to `(target_width, target_height)` using `Lanczos3` (`FR-UP-01`).
+pub fn downsample_rgb_lanczos3(
+    image: &RgbImage,
+    target_width: u32,
+    target_height: u32,
+) -> Result<RgbImage, AppError> {
+    if target_width == 0 || target_height == 0 {
+        return Err(AppError::ErrValidation(
+            "Target downsample dimensions must be non-zero".to_string(),
+        ));
+    }
+    Ok(resize(
+        image,
+        target_width,
+        target_height,
+        FilterType::Lanczos3,
+    ))
+}
+
+/// Extracts an 8-bit alpha channel when `image` has an alpha channel with at least one non-opaque pixel.
+pub fn extract_non_opaque_alpha(image: &DynamicImage) -> Option<GrayImage> {
+    if !image.color().has_alpha() {
+        return None;
+    }
+
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let mut has_transparency = false;
+    let mut alpha_bytes = Vec::with_capacity((width as usize).saturating_mul(height as usize));
+
+    for pixel in rgba.pixels() {
+        let a = pixel.0[3];
+        if a < u8::MAX {
+            has_transparency = true;
+        }
+        alpha_bytes.push(a);
+    }
+
+    if !has_transparency {
+        return None;
+    }
+
+    GrayImage::from_raw(width, height, alpha_bytes)
+}
+
+/// Upscales an 8-bit alpha channel to `(target_width, target_height)` via `Lanczos3`.
+pub fn upscale_alpha_lanczos3(
+    alpha: &GrayImage,
+    target_width: u32,
+    target_height: u32,
+) -> Result<GrayImage, AppError> {
+    if target_width == 0 || target_height == 0 {
+        return Err(AppError::ErrValidation(
+            "Target alpha upscale dimensions must be non-zero".to_string(),
+        ));
+    }
+    Ok(resize(
+        alpha,
+        target_width,
+        target_height,
+        FilterType::Lanczos3,
+    ))
+}
+
+/// Recombines an upscaled `RgbImage` and matching-dimension `GrayImage` alpha channel into `RgbaImage`.
+pub fn recombine_rgb_and_alpha(rgb: &RgbImage, alpha: &GrayImage) -> Result<RgbaImage, AppError> {
+    if rgb.dimensions() != alpha.dimensions() {
+        return Err(AppError::ErrValidation(format!(
+            "RGB dimensions {:?} do not match alpha dimensions {:?}",
+            rgb.dimensions(),
+            alpha.dimensions()
+        )));
+    }
+
+    let (width, height) = rgb.dimensions();
+    let pixel_count = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| {
+            AppError::ErrValidation("Upscaled RGBA image size overflowed".to_string())
+        })?;
+    let total_bytes = pixel_count.checked_mul(4).ok_or_else(|| {
+        AppError::ErrValidation("Upscaled RGBA buffer size overflowed".to_string())
+    })?;
+
+    let mut rgba_bytes = vec![0_u8; total_bytes];
+    let rgb_raw = rgb.as_raw();
+    let alpha_raw = alpha.as_raw();
+
+    for (idx, &alpha_val) in alpha_raw.iter().enumerate().take(pixel_count) {
+        let rgb_base = idx * 3;
+        let rgba_base = idx * 4;
+        rgba_bytes[rgba_base] = rgb_raw[rgb_base];
+        rgba_bytes[rgba_base + 1] = rgb_raw[rgb_base + 1];
+        rgba_bytes[rgba_base + 2] = rgb_raw[rgb_base + 2];
+        rgba_bytes[rgba_base + 3] = alpha_val;
+    }
+
+    RgbaImage::from_raw(width, height, rgba_bytes).ok_or_else(|| {
+        AppError::ErrImageDecode("Failed to construct recombined RGBA image".to_string())
+    })
 }

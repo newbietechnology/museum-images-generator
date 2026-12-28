@@ -1,4 +1,4 @@
-use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
 use museum_image_generator_lib::features::upscale::dto::{
     DEFAULT_TILE_PAD, MAX_PNG_OPTIMIZATION_LEVEL, MAX_TILE_PAD, MAX_TILE_SIZE, MAX_UPSCALE_QUALITY,
     MIN_TILE_SIZE, MIN_UPSCALE_QUALITY, NATIVE_UPSCALE_FACTOR, REALESR_GENERAL_X4V3_MODEL_ID,
@@ -837,4 +837,548 @@ fn upscale_resolves_x4plus_and_anime_profiles_and_honors_conflict_policy() {
             .as_deref()
             .is_some_and(|p| p.contains("(1)"))
     );
+}
+
+#[test]
+fn upscale_scale_and_tile_progress_dto_contract() {
+    use museum_image_generator_lib::features::upscale::dto::{UpscaleScale, UpscaleTileProgress};
+
+    let defaults = UpscaleOptions::default();
+    assert_eq!(defaults.scale, UpscaleScale::X4);
+    assert_eq!(UpscaleScale::X2.factor(), 2);
+    assert_eq!(UpscaleScale::X4.factor(), 4);
+    assert_eq!(UpscaleScale::X2.as_str(), "2x");
+    assert_eq!(UpscaleScale::X4.as_str(), "4x");
+
+    let x2_from_str: UpscaleScale = serde_json::from_str("\"2x\"").expect("parse 2x");
+    let x2_from_alias: UpscaleScale = serde_json::from_str("\"2\"").expect("parse 2 alias");
+    let x4_from_str: UpscaleScale = serde_json::from_str("\"4x\"").expect("parse 4x");
+    let x4_from_alias: UpscaleScale = serde_json::from_str("\"4\"").expect("parse 4 alias");
+    assert_eq!(x2_from_str, UpscaleScale::X2);
+    assert_eq!(x2_from_alias, UpscaleScale::X2);
+    assert_eq!(x4_from_str, UpscaleScale::X4);
+    assert_eq!(x4_from_alias, UpscaleScale::X4);
+    assert_eq!(
+        serde_json::to_string(&UpscaleScale::X2).expect("serialize 2x"),
+        "\"2x\""
+    );
+
+    let progress = UpscaleTileProgress {
+        tile_index: 4,
+        tile_total: 16,
+        tile_size: 256,
+    };
+    assert_eq!(progress.label(), "Tile 4/16");
+    assert!((progress.fraction() - 0.25).abs() < f32::EPSILON);
+}
+
+#[test]
+fn downsample_rgb_lanczos3_handles_odd_dimensions_and_rejects_zero() {
+    use museum_image_generator_lib::features::upscale::pipeline::downsample_rgb_lanczos3;
+
+    let src = RgbImage::from_pixel(68, 52, Rgb([42, 128, 210]));
+    let down = downsample_rgb_lanczos3(&src, 34, 26).expect("2x Lanczos3 downsample");
+    assert_eq!(down.dimensions(), (34, 26));
+    assert_eq!(*down.get_pixel(17, 13), Rgb([42, 128, 210]));
+
+    let err = downsample_rgb_lanczos3(&src, 0, 26).expect_err("zero width rejected");
+    assert!(matches!(err, AppError::ErrValidation(_)));
+}
+
+#[test]
+fn alpha_channel_extract_upscale_and_recombine_preserves_transparency() {
+    use image::{Rgba, RgbaImage};
+    use museum_image_generator_lib::features::upscale::pipeline::{
+        extract_non_opaque_alpha, recombine_rgb_and_alpha, upscale_alpha_lanczos3,
+    };
+
+    let rgb_only = DynamicImage::ImageRgb8(RgbImage::from_pixel(8, 8, Rgb([10, 20, 30])));
+    assert!(extract_non_opaque_alpha(&rgb_only).is_none());
+
+    let opaque_rgba =
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(8, 8, Rgba([10, 20, 30, 255])));
+    assert!(extract_non_opaque_alpha(&opaque_rgba).is_none());
+
+    let mut semi = RgbaImage::from_pixel(8, 8, Rgba([100, 150, 200, 255]));
+    for y in 0..8 {
+        for x in 0..4 {
+            semi.put_pixel(x, y, Rgba([100, 150, 200, 0]));
+        }
+    }
+    let alpha = extract_non_opaque_alpha(&DynamicImage::ImageRgba8(semi))
+        .expect("semi-transparent image yields alpha");
+    assert_eq!(alpha.dimensions(), (8, 8));
+
+    let upscaled_alpha = upscale_alpha_lanczos3(&alpha, 16, 16).expect("upscale alpha 2x");
+    assert_eq!(upscaled_alpha.dimensions(), (16, 16));
+    assert_eq!(upscaled_alpha.get_pixel(1, 8).0[0], 0);
+    assert_eq!(upscaled_alpha.get_pixel(14, 8).0[0], 255);
+
+    let upscaled_rgb = RgbImage::from_pixel(16, 16, Rgb([100, 150, 200]));
+    let combined = recombine_rgb_and_alpha(&upscaled_rgb, &upscaled_alpha).expect("recombine");
+    assert_eq!(combined.dimensions(), (16, 16));
+    assert_eq!(*combined.get_pixel(1, 8), Rgba([100, 150, 200, 0]));
+    assert_eq!(*combined.get_pixel(14, 8), Rgba([100, 150, 200, 255]));
+
+    let mismatch_rgb = RgbImage::from_pixel(12, 16, Rgb([1, 2, 3]));
+    assert!(matches!(
+        recombine_rgb_and_alpha(&mismatch_rgb, &upscaled_alpha),
+        Err(AppError::ErrValidation(_))
+    ));
+}
+
+#[test]
+fn run_tiled_upscale_controlled_emits_monotonic_tile_progress_for_single_and_multi_tile() {
+    use museum_image_generator_lib::features::upscale::tiling::run_tiled_upscale_controlled;
+    use tokio_util::sync::CancellationToken;
+
+    let token = CancellationToken::new();
+
+    let small = RgbImage::from_pixel(32, 24, Rgb([10, 20, 30]));
+    let mut single_labels = Vec::new();
+    let (_, single_count) = run_tiled_upscale_controlled(
+        &small,
+        64,
+        8,
+        4,
+        &token,
+        |p| single_labels.push(p.label()),
+        |_spec, crop| {
+            Ok::<_, AppError>(RgbImage::from_pixel(
+                crop.width() * 4,
+                crop.height() * 4,
+                Rgb([10, 20, 30]),
+            ))
+        },
+    )
+    .expect("single-tile upscale");
+    assert_eq!(single_count, 1);
+    assert_eq!(single_labels, vec!["Tile 1/1"]);
+
+    let multi = RgbImage::from_pixel(100, 100, Rgb([50, 60, 70]));
+    let mut multi_labels = Vec::new();
+    let (_, multi_count) = run_tiled_upscale_controlled(
+        &multi,
+        64,
+        8,
+        4,
+        &token,
+        |p| multi_labels.push(p.label()),
+        |_spec, crop| {
+            Ok::<_, AppError>(RgbImage::from_pixel(
+                crop.width() * 4,
+                crop.height() * 4,
+                Rgb([50, 60, 70]),
+            ))
+        },
+    )
+    .expect("multi-tile upscale");
+    assert_eq!(multi_count, 4);
+    assert_eq!(
+        multi_labels,
+        vec!["Tile 1/4", "Tile 2/4", "Tile 3/4", "Tile 4/4"]
+    );
+}
+
+#[test]
+fn run_tiled_upscale_controlled_stops_before_next_tile_on_cancellation() {
+    use museum_image_generator_lib::features::upscale::tiling::run_tiled_upscale_controlled;
+    use tokio_util::sync::CancellationToken;
+
+    let src = RgbImage::from_pixel(100, 100, Rgb([80, 90, 100]));
+
+    // Pre-cancelled token runs 0 tiles.
+    let pre_cancelled = CancellationToken::new();
+    pre_cancelled.cancel();
+    let mut pre_calls = 0usize;
+    let err = run_tiled_upscale_controlled(
+        &src,
+        64,
+        8,
+        4,
+        &pre_cancelled,
+        |_| {},
+        |_spec, crop| {
+            pre_calls += 1;
+            Ok::<_, AppError>(RgbImage::from_pixel(
+                crop.width() * 4,
+                crop.height() * 4,
+                Rgb([80, 90, 100]),
+            ))
+        },
+    )
+    .expect_err("pre-cancelled should fail");
+    assert_eq!(err, AppError::ErrCancelled);
+    assert_eq!(pre_calls, 0);
+
+    // Mid-run cancel during tile 2 stops immediately before tile 3.
+    let token = CancellationToken::new();
+    let token_for_infer = token.clone();
+    let mut inferred = 0usize;
+    let mut emitted = Vec::new();
+    let err = run_tiled_upscale_controlled(
+        &src,
+        64,
+        8,
+        4,
+        &token,
+        |p| emitted.push(p.label()),
+        |_spec, crop| {
+            inferred += 1;
+            if inferred == 2 {
+                token_for_infer.cancel();
+            }
+            Ok::<_, AppError>(RgbImage::from_pixel(
+                crop.width() * 4,
+                crop.height() * 4,
+                Rgb([80, 90, 100]),
+            ))
+        },
+    )
+    .expect_err("mid-run cancel should fail");
+    assert_eq!(err, AppError::ErrCancelled);
+    assert_eq!(inferred, 2);
+    assert_eq!(emitted, vec!["Tile 1/4"]);
+}
+
+#[test]
+fn upscale_2x_downsamples_tiled_4x_output_via_lanczos3() {
+    use museum_image_generator_lib::features::upscale::dto::UpscaleScale;
+
+    let temp = TempTestDir::new("upscale-2x-lanczos3");
+    let onnx_bytes = build_upscale_4x_onnx_bytes();
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::Cpu,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        &onnx_bytes,
+    );
+    let ort_runtime = OrtRuntime::new(config_store.clone(), model_manager.clone());
+
+    // Odd dimensions (17x13) -> 4x is 68x52 -> 2x Lanczos3 is exact 34x26.
+    let src = DynamicImage::ImageRgb8(RgbImage::from_pixel(17, 13, Rgb([60, 140, 220])));
+    let opts = UpscaleOptions {
+        scale: UpscaleScale::X2,
+        tile_size: Some(64),
+        tile_pad: 8,
+        ..Default::default()
+    };
+
+    let outcome = upscale_dynamic_image(
+        &src,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        UpscaleModelProfile::GeneralX4v3,
+        &opts,
+        &config_store,
+        &ort_runtime,
+    )
+    .expect("2x upscale");
+
+    assert_eq!(outcome.scale, UpscaleScale::X2);
+    assert!(!outcome.has_alpha);
+    assert_eq!((outcome.image.width(), outcome.image.height()), (34, 26));
+    assert_eq!(
+        *outcome.image.to_rgb8().get_pixel(17, 13),
+        Rgb([60, 140, 220])
+    );
+}
+
+#[test]
+fn upscale_rgba_preserves_alpha_channel_for_png_and_webp_at_2x_and_4x() {
+    use image::{Rgba, RgbaImage};
+    use museum_image_generator_lib::features::upscale::dto::UpscaleScale;
+
+    let temp = TempTestDir::new("upscale-rgba-alpha");
+    let onnx_bytes = build_upscale_4x_onnx_bytes();
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::Cpu,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        &onnx_bytes,
+    );
+    let ort_runtime = OrtRuntime::new(config_store.clone(), model_manager.clone());
+
+    let input_path = temp.path().join("transparent.png");
+    let output_dir = temp.path().join("out");
+    let mut src = RgbaImage::from_pixel(20, 16, Rgba([50, 120, 200, 255]));
+    for y in 0..16 {
+        for x in 0..10 {
+            src.put_pixel(x, y, Rgba([50, 120, 200, 0]));
+        }
+    }
+    DynamicImage::ImageRgba8(src)
+        .save_with_format(&input_path, ImageFormat::Png)
+        .expect("save rgba input");
+
+    // 4x PNG preserves alpha.
+    let png_item = upscale_image(
+        &input_path,
+        Some(&output_dir),
+        &UpscaleOptions {
+            scale: UpscaleScale::X4,
+            output_format: UpscaleOutputFormat::Png,
+            suffix_pattern: Some("_4x".to_string()),
+            ..Default::default()
+        },
+        &OutputConfig::default(),
+        &config_store,
+        &model_manager,
+        &ort_runtime,
+    )
+    .expect("4x rgba png upscale");
+    assert!(png_item.has_alpha);
+    assert_eq!(png_item.scale, UpscaleScale::X4);
+    assert_eq!((png_item.output_width, png_item.output_height), (80, 64));
+    let png_decoded = image::open(png_item.output_path.expect("png path")).expect("open png");
+    assert!(png_decoded.color().has_alpha());
+    let png_rgba = png_decoded.to_rgba8();
+    assert_eq!(png_rgba.get_pixel(4, 32).0[3], 0);
+    assert_eq!(png_rgba.get_pixel(75, 32).0[3], 255);
+
+    // 2x WebP lossless preserves alpha.
+    let webp_item = upscale_image(
+        &input_path,
+        Some(&output_dir),
+        &UpscaleOptions {
+            scale: UpscaleScale::X2,
+            output_format: UpscaleOutputFormat::Webp,
+            lossless: true,
+            suffix_pattern: Some("_2x".to_string()),
+            ..Default::default()
+        },
+        &OutputConfig::default(),
+        &config_store,
+        &model_manager,
+        &ort_runtime,
+    )
+    .expect("2x rgba webp upscale");
+    assert!(webp_item.has_alpha);
+    assert_eq!(webp_item.scale, UpscaleScale::X2);
+    assert_eq!((webp_item.output_width, webp_item.output_height), (40, 32));
+    let webp_decoded = image::open(webp_item.output_path.expect("webp path")).expect("open webp");
+    assert!(webp_decoded.color().has_alpha());
+    let webp_rgba = webp_decoded.to_rgba8();
+    assert_eq!(webp_rgba.get_pixel(2, 16).0[3], 0);
+    assert_eq!(webp_rgba.get_pixel(37, 16).0[3], 255);
+
+    // JPEG flattens cleanly without error.
+    let jpeg_item = upscale_image(
+        &input_path,
+        Some(&output_dir),
+        &UpscaleOptions {
+            scale: UpscaleScale::X2,
+            output_format: UpscaleOutputFormat::Jpeg,
+            suffix_pattern: Some("_2x_jpg".to_string()),
+            ..Default::default()
+        },
+        &OutputConfig::default(),
+        &config_store,
+        &model_manager,
+        &ort_runtime,
+    )
+    .expect("2x rgba jpeg upscale");
+    assert_eq!((jpeg_item.output_width, jpeg_item.output_height), (40, 32));
+}
+
+#[test]
+fn upscale_service_emits_per_tile_progress_and_cancels_without_cpu_fallback() {
+    use museum_image_generator_lib::features::upscale::service::{
+        UpscaleContext, upscale_image_with_progress,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio_util::sync::CancellationToken;
+
+    struct CountingCancelSession {
+        provider: ActiveExecutionProvider,
+        dml_calls: Arc<AtomicUsize>,
+        cpu_calls: Arc<AtomicUsize>,
+        cancel_after: Option<usize>,
+        token: CancellationToken,
+    }
+
+    impl SuperResolutionSession for CountingCancelSession {
+        fn run_tile(
+            &mut self,
+            tile: &RgbImage,
+            spec: &UpscaleModelSpec,
+        ) -> Result<RgbImage, OrtInferenceError> {
+            let count = match self.provider {
+                ActiveExecutionProvider::DirectMl => {
+                    self.dml_calls.fetch_add(1, Ordering::SeqCst) + 1
+                }
+                ActiveExecutionProvider::Cpu => self.cpu_calls.fetch_add(1, Ordering::SeqCst) + 1,
+            };
+            if self.cancel_after == Some(count) {
+                self.token.cancel();
+            }
+            Ok(RgbImage::from_pixel(
+                tile.width() * spec.native_scale,
+                tile.height() * spec.native_scale,
+                Rgb([90, 120, 150]),
+            ))
+        }
+    }
+
+    struct CountingCancelFactory {
+        dml_calls: Arc<AtomicUsize>,
+        cpu_calls: Arc<AtomicUsize>,
+        cancel_after: Option<usize>,
+        token: CancellationToken,
+    }
+
+    impl OrtSessionFactory for CountingCancelFactory {
+        type Session = CountingCancelSession;
+
+        fn directml_supported(&self) -> bool {
+            true
+        }
+
+        fn create_session(
+            &self,
+            _model_path: &Path,
+            provider: ActiveExecutionProvider,
+            _config: &OrtRuntimeConfig,
+        ) -> Result<Self::Session, String> {
+            Ok(CountingCancelSession {
+                provider,
+                dml_calls: Arc::clone(&self.dml_calls),
+                cpu_calls: Arc::clone(&self.cpu_calls),
+                cancel_after: self.cancel_after,
+                token: self.token.clone(),
+            })
+        }
+    }
+
+    let temp = TempTestDir::new("upscale-progress-cancel");
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::DirectMl,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        b"mock-onnx-bytes",
+    );
+
+    let input_path = temp.path().join("grid.png");
+    let output_dir = temp.path().join("out");
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(100, 100, Rgb([90, 120, 150])))
+        .save_with_format(&input_path, ImageFormat::Png)
+        .expect("save grid input");
+
+    let opts = UpscaleOptions {
+        tile_size: Some(64),
+        tile_pad: 8,
+        ..Default::default()
+    };
+
+    // 1. Uncancelled run emits Tile 1/4 .. Tile 4/4.
+    let token_ok = CancellationToken::new();
+    let dml_ok = Arc::new(AtomicUsize::new(0));
+    let cpu_ok = Arc::new(AtomicUsize::new(0));
+    let runtime_ok = OrtRuntimeCore::with_factory(
+        config_store.clone(),
+        model_manager.clone(),
+        OrtRuntimeConfig::default(),
+        CountingCancelFactory {
+            dml_calls: Arc::clone(&dml_ok),
+            cpu_calls: Arc::clone(&cpu_ok),
+            cancel_after: None,
+            token: token_ok.clone(),
+        },
+    );
+    let mut labels = Vec::new();
+    let ctx_ok = UpscaleContext {
+        config_store: &config_store,
+        model_manager: &model_manager,
+        ort_runtime: &runtime_ok,
+    };
+    let ok_item = upscale_image_with_progress(
+        &input_path,
+        Some(&output_dir),
+        &opts,
+        &OutputConfig::default(),
+        &ctx_ok,
+        &token_ok,
+        |p| labels.push(p.label()),
+    )
+    .expect("uncancelled tiled upscale");
+    assert_eq!(ok_item.tile_count, 4);
+    assert_eq!(labels, vec!["Tile 1/4", "Tile 2/4", "Tile 3/4", "Tile 4/4"]);
+    assert_eq!(dml_ok.load(Ordering::SeqCst), 4);
+    assert_eq!(cpu_ok.load(Ordering::SeqCst), 0);
+
+    // 2. Mid-tile cancel on DirectML returns ErrCancelled immediately without CPU fallback or file write.
+    let cancel_out_dir = temp.path().join("out-cancelled");
+    let token_cancel = CancellationToken::new();
+    let dml_cancel = Arc::new(AtomicUsize::new(0));
+    let cpu_cancel = Arc::new(AtomicUsize::new(0));
+    let runtime_cancel = OrtRuntimeCore::with_factory(
+        config_store.clone(),
+        model_manager.clone(),
+        OrtRuntimeConfig::default(),
+        CountingCancelFactory {
+            dml_calls: Arc::clone(&dml_cancel),
+            cpu_calls: Arc::clone(&cpu_cancel),
+            cancel_after: Some(2),
+            token: token_cancel.clone(),
+        },
+    );
+    let mut cancel_labels = Vec::new();
+    let ctx_cancel = UpscaleContext {
+        config_store: &config_store,
+        model_manager: &model_manager,
+        ort_runtime: &runtime_cancel,
+    };
+    let err = upscale_image_with_progress(
+        &input_path,
+        Some(&cancel_out_dir),
+        &opts,
+        &OutputConfig::default(),
+        &ctx_cancel,
+        &token_cancel,
+        |p| cancel_labels.push(p.label()),
+    )
+    .expect_err("mid-tile cancel must return ErrCancelled");
+    assert_eq!(err, AppError::ErrCancelled);
+    assert_eq!(dml_cancel.load(Ordering::SeqCst), 2);
+    assert_eq!(cpu_cancel.load(Ordering::SeqCst), 0);
+    assert_eq!(cancel_labels, vec!["Tile 1/4"]);
+    let written_files: Vec<_> = fs::read_dir(&cancel_out_dir)
+        .expect("read cancel out dir")
+        .collect();
+    assert!(written_files.is_empty());
+
+    // 3. Pre-cancelled token runs 0 tiles and writes no file.
+    let pre_token = CancellationToken::new();
+    pre_token.cancel();
+    let dml_pre = Arc::new(AtomicUsize::new(0));
+    let cpu_pre = Arc::new(AtomicUsize::new(0));
+    let runtime_pre = OrtRuntimeCore::with_factory(
+        config_store.clone(),
+        model_manager.clone(),
+        OrtRuntimeConfig::default(),
+        CountingCancelFactory {
+            dml_calls: Arc::clone(&dml_pre),
+            cpu_calls: Arc::clone(&cpu_pre),
+            cancel_after: None,
+            token: pre_token.clone(),
+        },
+    );
+    let ctx_pre = UpscaleContext {
+        config_store: &config_store,
+        model_manager: &model_manager,
+        ort_runtime: &runtime_pre,
+    };
+    let pre_err = upscale_image_with_progress(
+        &input_path,
+        Some(&cancel_out_dir),
+        &opts,
+        &OutputConfig::default(),
+        &ctx_pre,
+        &pre_token,
+        |_| {},
+    )
+    .expect_err("pre-cancelled must return ErrCancelled");
+    assert_eq!(pre_err, AppError::ErrCancelled);
+    assert_eq!(dml_pre.load(Ordering::SeqCst), 0);
+    assert_eq!(cpu_pre.load(Ordering::SeqCst), 0);
 }
