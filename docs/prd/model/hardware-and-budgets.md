@@ -23,7 +23,12 @@ flowchart TD
     RUN -- "Runtime GPU Error" --> FALLBACK
 ```
 
-- **Session Caching & Unloading**: Keep at most 1–2 active `ort::Session` models resident in RAM; unload automatically after `120s` idle or before loading `llama.cpp` VLM so peak RAM stays manageable on 8 GB laptops.
+- **Hardware-Aware DirectML, Discrete Adapter Selection & Circuit-Breaker**: `RealOrtSessionFactory` checks `ep::directml::api()` and selects the highest-VRAM discrete DXGI GPU via `select_preferred_directml_adapter` (`DirectML::with_device_id`), excluding software renderers (`Microsoft Basic Render Driver`) and capping ORT CPU threads (`intra=1`, `inter=1`) during GPU sessions. Explicit `DirectML (GPU)` surfaces `ErrGpuExecution` with adapter name/`device_id` on GPU failure rather than silently falling back; `Auto` falls back to CPU with warning + circuit-breaker only on GPU/driver faults (never on model input shape errors) and resets health when `execution_provider` or `performance_profile` changes.
+- **Performance Profiles (`eco` / `balanced` / `ultra`)**: Controlled via `settings.performance_profile` (default `balanced`) and included in `OrtRuntime`'s `SessionCacheKey` so profile switches take effect immediately:
+  - `eco` (`Hemat`): `max_cached_sessions = 1`, `idle_timeout = 30s`, `Level1` graph opt, `(cores/2).clamp(1, 2)` CPU threads, `256px`/`128px` GPU/CPU upscale tiles, max concurrency cap `1`.
+  - `balanced` (`Seimbang`, default): `max_cached_sessions = 2`, `idle_timeout = 120s`, `Level3` graph opt, `(cores*3/4).clamp(1, 6)` CPU threads, `512px`/`256px` GPU/CPU upscale tiles, max concurrency cap `2`.
+  - `ultra` (`Ultra Tinggi`): `max_cached_sessions = 3`, `idle_timeout = 300s`, `Level3` graph opt, `cores.clamp(1, 16)` CPU threads, `768px`/`384px` GPU/CPU upscale tiles (with OOM tile-halving guard), max concurrency cap `4`.
+- **Hardware-Aligned Runtime Backends (`llama.cpp`)**: `recommend_runtime_backend` ranks `CUDA` (NVIDIA ≥ 4 GB VRAM) → `ROCm` (AMD ≥ 4 GB VRAM) → `Vulkan` (any HW GPU ≥ 2 GB VRAM) → `CPU`, while `ExecutionProvider::Cpu` forces the `CPU` runtime pack cleanly.
 
 ---
 

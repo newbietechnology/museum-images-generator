@@ -24,7 +24,7 @@
 | `delete_model` | `model_id: String` | `()` | — |
 | `set_default_model` | `feature: String, model_id: String` | `()` | — |
 | `import_model` | `feature: String, source_path: String` | `ModelInfo` | — |
-| `get_settings` | *(none)* | `AppSettings` | — |
+| `get_settings` | *(none)* | `AppSettings` *(includes `execution_provider`, `performance_profile`: `eco` \| `balanced` \| `ultra`, `model_storage_dir`, `active_runtimes`, `max_concurrent_jobs`)* | — |
 | `update_settings` | `patch: PartialAppSettings` | `AppSettings` | — |
 | `get_hardware_info` | *(none)* | `HardwareInfo { cpu: { name, arch, simd_features, compatible }, ram_mb, vram_mb, gpus: Vec<GpuInfo>, directml_available, active_ep }` | — |
 | `list_runtimes` | `channel: Option<RuntimeChannel>` | `Vec<RuntimePackInfo>` *(version, installed_version, description, release_notes, compatibility, size_bytes, backend_type)* | — |
