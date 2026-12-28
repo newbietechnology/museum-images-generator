@@ -44,7 +44,7 @@
 - **Untranslated Technical Terms (Keep Identical in `en` & `id`)**:
   - Formats & standards: `PNG`, `JPEG`, `WebP`, `AVIF`, `BMP`, `TIFF`, `ICO`, `GIF`, `EXIF`, `GPS`, `sRGB`, `CMYK`, `SHA-256`.
   - Hardware & runtime: `DirectML`, `ONNX`, `CPU`, `GPU`, `VRAM`, `RAM`, `x86_64`, `AVX`, `AVX2`, `GGUF`, `llama.cpp`, `ROCm`, `Vulkan`, `CUDA`, `Explorer`, `YouTube`, `yt-dlp`, `FFmpeg`.
-  - Model IDs & units: `BiRefNet-lite`, `IS-Net`, `realesr-general-x4v3`, `RealESRGAN_x4plus`, `MI-GAN`, `LaMa`, `YuNet`, `SmolVLM-500M`, `Moondream2`, `Qwen2.5-VL-3B`; units `KB`, `MB`, `GB`, `px`, `2x`, `4x`, `1280×720`; keyboard shortcuts (`Ctrl+O`, `Esc`, etc.).
+  - Model IDs & units: `BiRefNet-lite`, `IS-Net`, `realesr-general-x4v3`, `RealESRGAN_x4plus`, `MI-GAN`, `LaMa`, `YuNet`, `SmolVLM-500M`, `Moondream2`, `Qwen2.5-VL-3B`; units `KB`, `MB`, `GB`, `px`, `2x`, `4x`, `6x`, `8x`, `10x`, `1280×720`; keyboard shortcuts (`Ctrl+O`, `Esc`, etc.).
 - **Punctuation & Numeric Formatting**:
   - Use a single ellipsis character (`…`) on active/in-progress labels (*"Processing…"* / *"Memproses…"*).
   - Format live metrics with `tabular-nums` (`4.2 MB → 380 KB (-91%)`, `3 / 20`, `Tile 4 / 16`). Never split a sentence into concatenated fragments across word-order differences (`id` places modifiers after nouns).

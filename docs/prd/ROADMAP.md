@@ -189,21 +189,21 @@ flowchart LR
 ### Backend & AI
 > **Context**: [features/upscale.md](./features/upscale.md) · [features/erase-object.md](./features/erase-object.md) · [model/inference-pipelines.md](./model/inference-pipelines.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)
 - [x] **`M3-AI-01`** *(Rust/AI · 3.5d · dep: `M2-AI-01`)* — Implement tiled Real-ESRGAN (`realesr-general-x4v3`, `RealESRGAN_x4plus`, `x4plus_anime` `P1`) with overlap blending. `[FR-UP-01..03]`
-- [ ] **`M3-AI-02`** *(Rust/AI · 1.5d · dep: `M3-AI-01`)* — Add 2x Lanczos3 downsample, alpha-channel upscaling, per-tile progress (`Tile X/Y`), and tile cancellation. `[FR-UP-03, FR-UP-04]`
+- [x] **`M3-AI-02`** *(Rust/AI · 1.5d · dep: `M3-AI-01, M3-UX-01`)* — Add `2x`/`4x`/`6x`/`8x`/`10x` Lanczos3 scaling from native `4x`, `16,384 px` (`16,383 px` WebP) max output guard, alpha-channel upscaling, per-tile progress (`Tile X/Y`), and tile cancellation. `[FR-UP-03, FR-UP-04]`
 - [ ] **`M3-AI-03`** *(Rust/AI · 3.5d · dep: `M2-AI-01`)* — Implement `MI-GAN` (MIT) & `LaMa` (Apache-2.0) ONNX inpainting with crop-context and feathered mask compositing. `[FR-ER-02]`
 - [ ] **`M3-BE-01`** *(Rust/AI · 1.5d · dep: `M3-AI-02, M3-AI-03`)* — Wire `/enhance` & `/remove-object` commands and source-resolution binary mask ingestion. `[FR-UP-04, FR-ER-02]`
 
 ### Frontend (Svelte)
 > **Context**: [features/upscale.md](./features/upscale.md) · [features/erase-object.md](./features/erase-object.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
-- [ ] **`M3-FE-01`** *(Frontend · 2.0d · dep: `M3-BE-01`)* — Build `/enhance` page (`2x`/`4x` toggle, model picker, resolution badges, tile progress, size guard, zoom Before/After). `[FR-UP-01..04]`
+- [ ] **`M3-FE-01`** *(Frontend · 2.0d · dep: `M3-BE-01`)* — Build `/enhance` page (`2x`/`4x`/`6x`/`8x`/`10x` scale selector, model picker, resolution badges, tile progress, size guard, zoom Before/After). `[FR-UP-01..04]`
 - [ ] **`M3-FE-02`** *(Frontend · 4.5d · dep: `M3-UX-01, M3-BE-01`)* — Build `MaskEditor` (`konva`/`svelte-konva`: brush/eraser, `[`/`]`, zoom/pan, `Ctrl+Z/Y`, DPI-normalized 1:1 mask export, multi-pass) & `/remove-object`. `[FR-ER-01, FR-ER-03]`
 
 ### QA & Verification
 > **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [testing/qa-checklist.md](./testing/qa-checklist.md)
-- [ ] **`M3-QA-01`** *(QA · 2.0d · dep: `M3-FE-01, M3-FE-02`)* — Verify zero tile seams on 2x/4x upscales, 1:1 mask alignment at 125%/150% DPI, multi-pass undo/redo, and speed KPIs. `[FR-UP-03, FR-ER-01]`
+- [ ] **`M3-QA-01`** *(QA · 2.0d · dep: `M3-FE-01, M3-FE-02`)* — Verify zero tile seams on `2x`–`10x` upscales, `16,384 px` (`16,383 px` WebP) output guard, 1:1 mask alignment at 125%/150% DPI, multi-pass undo/redo, and speed KPIs. `[FR-UP-03, FR-ER-01]`
 
 ### M3 Exit Criteria
-- [ ] Zero visible tile seams on 2x/4x upscales; memory stays bounded on 8 GB laptops.
+- [ ] Zero visible tile seams on `2x`–`10x` upscales; memory stays bounded on 8 GB laptops.
 - [ ] Mask coordinates align 1:1 at high DPI and multi-pass erase + undo/redo runs 100% offline.
 
 ---

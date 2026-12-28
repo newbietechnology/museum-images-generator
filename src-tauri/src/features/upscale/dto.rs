@@ -2,7 +2,8 @@ use crate::model::error::AppError;
 use crate::model::provider::ExecutionProvider;
 use crate::model::settings::ConflictPolicy;
 use crate::utils::path::{MAX_FILENAME_SUFFIX_LEN, is_valid_filename_suffix};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use std::fmt;
 
 /// Curated catalog model ID for the default `realesr-general-x4v3` (BSD-3-Clause) model.
 pub const REALESR_GENERAL_X4V3_MODEL_ID: &str = "realesr-general-x4v3";
@@ -18,6 +19,9 @@ pub const DEFAULT_UPSCALE_MODEL_ID: &str = REALESR_GENERAL_X4V3_MODEL_ID;
 
 /// Native spatial scale factor of all Real-ESRGAN x4 models (`FR-UP-01..02`).
 pub const NATIVE_UPSCALE_FACTOR: u32 = 4;
+
+/// Hard maximum output edge length in pixels to prevent OOM on 8 GB systems (`FR-UP-04`).
+pub const MAX_UPSCALE_OUTPUT_DIMENSION: u32 = 16_384;
 
 /// Default tile edge length in input pixels when running on GPU (DirectML).
 pub const DEFAULT_GPU_TILE_SIZE: u32 = 512;
@@ -51,6 +55,135 @@ pub const MAX_PNG_OPTIMIZATION_LEVEL: u8 = 6;
 
 /// Default `oxipng` optimization preset for PNG outputs.
 pub const DEFAULT_PNG_OPTIMIZATION_LEVEL: u8 = 2;
+
+/// Target output spatial scale factor for `/enhance` (`2x`, `4x`, `6x`, `8x`, `10x` matching `M3-UX-01`).
+///
+/// Native `4x` Real-ESRGAN output is kept as-is for `4x` or resized via `Lanczos3` for `2x`, `6x`, `8x`, and `10x`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub enum UpscaleScale {
+    #[serde(rename = "2x")]
+    X2,
+    #[default]
+    #[serde(rename = "4x")]
+    X4,
+    #[serde(rename = "6x")]
+    X6,
+    #[serde(rename = "8x")]
+    X8,
+    #[serde(rename = "10x")]
+    X10,
+}
+
+impl UpscaleScale {
+    /// Numeric spatial multiplier (`2`, `4`, `6`, `8`, or `10`).
+    pub fn factor(self) -> u32 {
+        match self {
+            Self::X2 => 2,
+            Self::X4 => 4,
+            Self::X6 => 6,
+            Self::X8 => 8,
+            Self::X10 => 10,
+        }
+    }
+
+    /// Canonical string label (`"2x"`, `"4x"`, `"6x"`, `"8x"`, or `"10x"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::X2 => "2x",
+            Self::X4 => "4x",
+            Self::X6 => "6x",
+            Self::X8 => "8x",
+            Self::X10 => "10x",
+        }
+    }
+
+    fn from_factor(factor: u64) -> Option<Self> {
+        match factor {
+            2 => Some(Self::X2),
+            4 => Some(Self::X4),
+            6 => Some(Self::X6),
+            8 => Some(Self::X8),
+            10 => Some(Self::X10),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for UpscaleScale {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct UpscaleScaleVisitor;
+
+        impl de::Visitor<'_> for UpscaleScaleVisitor {
+            type Value = UpscaleScale;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("one of 2, 4, 6, 8, 10 (or \"2x\"..\"10x\")")
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                UpscaleScale::from_factor(value)
+                    .ok_or_else(|| E::custom(format!("unsupported upscale factor: {value}")))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                u64::try_from(value)
+                    .ok()
+                    .and_then(UpscaleScale::from_factor)
+                    .ok_or_else(|| E::custom(format!("unsupported upscale factor: {value}")))
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                let normalized = value.trim().to_ascii_lowercase();
+                let digits = normalized.strip_suffix('x').unwrap_or(&normalized);
+                digits
+                    .parse::<u64>()
+                    .ok()
+                    .and_then(UpscaleScale::from_factor)
+                    .ok_or_else(|| E::custom(format!("unsupported upscale factor: {value}")))
+            }
+        }
+
+        deserializer.deserialize_any(UpscaleScaleVisitor)
+    }
+}
+
+/// Per-tile progress snapshot emitted during tiled Real-ESRGAN inference (`FR-UP-04`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpscaleTileProgress {
+    /// 1-based index of the tile just completed (`1..=tile_total`).
+    pub tile_index: usize,
+    /// Total number of tiles in the active tile plan.
+    pub tile_total: usize,
+    /// Active input tile edge size in pixels (`512`, `256`, etc.).
+    pub tile_size: u32,
+}
+
+impl UpscaleTileProgress {
+    /// Human-readable tile progress label (`"Tile X/Y"`).
+    pub fn label(&self) -> String {
+        format!("Tile {}/{}", self.tile_index, self.tile_total)
+    }
+
+    /// Normalized completion fraction in `[0.0, 1.0]`.
+    pub fn fraction(&self) -> f32 {
+        if self.tile_total == 0 {
+            return 0.0;
+        }
+        (self.tile_index as f32 / self.tile_total as f32).clamp(0.0, 1.0)
+    }
+}
 
 /// Supported local Real-ESRGAN ONNX super-resolution model profiles (`FR-UP-01..02`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -147,6 +280,8 @@ pub enum UpscaleWarning {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UpscaleOptions {
+    /// Target output scale (`2x` or `4x`). Defaults to native `4x`.
+    pub scale: UpscaleScale,
     /// Optional explicit model ID (defaults to active `upscale` model in settings/manifest).
     pub model_id: Option<String>,
     /// Optional explicit model profile override (defaults to inference from resolved `model_id`).
@@ -172,6 +307,7 @@ pub struct UpscaleOptions {
 impl Default for UpscaleOptions {
     fn default() -> Self {
         Self {
+            scale: UpscaleScale::X4,
             model_id: None,
             model_profile: None,
             tile_size: None,
@@ -257,6 +393,8 @@ impl UpscaleOptions {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpscaleMemoryResult {
     pub bytes: Vec<u8>,
+    pub scale: UpscaleScale,
+    pub has_alpha: bool,
     pub model_id: String,
     pub model_profile: UpscaleModelProfile,
     pub active_provider: ExecutionProvider,
@@ -281,6 +419,8 @@ pub struct UpscaleItemResult {
     pub input_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_path: Option<String>,
+    pub scale: UpscaleScale,
+    pub has_alpha: bool,
     pub model_id: String,
     pub model_profile: UpscaleModelProfile,
     pub active_provider: ExecutionProvider,

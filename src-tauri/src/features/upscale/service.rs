@@ -1,11 +1,14 @@
 use crate::features::upscale::dto::{
-    DEFAULT_CPU_TILE_SIZE, DEFAULT_GPU_TILE_SIZE, DEFAULT_UPSCALE_MODEL_ID, UpscaleItemResult,
-    UpscaleMemoryResult, UpscaleModelProfile, UpscaleOptions, UpscaleOutputFormat, UpscaleWarning,
+    DEFAULT_CPU_TILE_SIZE, DEFAULT_GPU_TILE_SIZE, DEFAULT_UPSCALE_MODEL_ID,
+    MAX_UPSCALE_OUTPUT_DIMENSION, UpscaleItemResult, UpscaleMemoryResult, UpscaleModelProfile,
+    UpscaleOptions, UpscaleOutputFormat, UpscaleScale, UpscaleTileProgress, UpscaleWarning,
 };
 use crate::features::upscale::pipeline::{
-    UpscaleModelSpec, postprocess_rgb_tile_tensor, preprocess_rgb_tile_to_nchw_f32,
+    UpscaleModelSpec, extract_non_opaque_alpha, postprocess_rgb_tile_tensor,
+    preprocess_rgb_tile_to_nchw_f32, recombine_rgb_and_alpha, resize_rgb_lanczos3,
+    upscale_alpha_lanczos3,
 };
-use crate::features::upscale::tiling::run_tiled_upscale;
+use crate::features::upscale::tiling::run_tiled_upscale_controlled;
 use crate::model::catalog::ModelFeature;
 use crate::model::error::AppError;
 use crate::model::image::RgbColor;
@@ -16,9 +19,9 @@ use crate::services::file_ops::{
     OutputNamingOptions, OutputPathResolution, commit_output_atomically, ensure_writable_dir,
 };
 use crate::services::image_ops::{
-    ExtractedMetadata, encode_jpeg_mozjpeg, encode_png_oxipng, encode_webp_libwebp,
-    is_animated_gif, is_multipage_tiff, normalize_to_srgb8, open_validated_reader,
-    supported_format_name, validate_dimensions, validate_input_path,
+    ExtractedMetadata, MAX_WEBP_DIMENSION, encode_jpeg_mozjpeg, encode_png_oxipng,
+    encode_webp_libwebp, is_animated_gif, is_multipage_tiff, normalize_to_srgb8,
+    open_validated_reader, supported_format_name, validate_dimensions, validate_input_path,
 };
 use crate::services::model_manager::ModelManager;
 use crate::services::ort_runtime::{OrtInferenceError, OrtRuntimeCore, OrtSessionFactory};
@@ -28,6 +31,7 @@ use ort::session::Session;
 use ort::value::Tensor;
 use std::fs;
 use std::path::Path;
+use tokio_util::sync::CancellationToken;
 
 /// Decoded source image metadata and pixel data prepared for Upscale inference.
 struct DecodedSourceImage {
@@ -37,10 +41,19 @@ struct DecodedSourceImage {
     warnings: Vec<UpscaleWarning>,
 }
 
+/// Shared backend services required to execute an Upscale job.
+pub struct UpscaleContext<'a, F: OrtSessionFactory> {
+    pub config_store: &'a ConfigStore,
+    pub model_manager: &'a ModelManager,
+    pub ort_runtime: &'a OrtRuntimeCore<F>,
+}
+
 /// Output returned by [`upscale_dynamic_image`] before encoding/writing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UpscaleInferenceOutput {
-    pub image: RgbImage,
+    pub image: DynamicImage,
+    pub scale: UpscaleScale,
+    pub has_alpha: bool,
     pub active_provider: ExecutionProvider,
     pub fallback_to_cpu: bool,
     pub tile_count: usize,
@@ -157,7 +170,7 @@ pub fn resolve_upscale_model(
     Ok((model_id, profile))
 }
 
-/// Runs tiled 4x Real-ESRGAN super-resolution on a decoded [`DynamicImage`] via `ort_runtime`,
+/// Runs tiled Real-ESRGAN super-resolution on a decoded [`DynamicImage`] via `ort_runtime`,
 /// halving tile size (`512 -> 256`) on mid-tile GPU VRAM errors before falling back to CPU EP.
 pub fn upscale_dynamic_image<F>(
     image: &DynamicImage,
@@ -171,7 +184,61 @@ where
     F: OrtSessionFactory,
     F::Session: SuperResolutionSession,
 {
+    let token = CancellationToken::new();
+    upscale_dynamic_image_with_progress(
+        image,
+        (model_id, profile),
+        options,
+        config_store,
+        ort_runtime,
+        &token,
+        |_| {},
+    )
+}
+
+/// Runs tiled Real-ESRGAN super-resolution with cooperative tile cancellation, per-tile progress
+/// callbacks (`Tile X/Y`), optional `2x` Lanczos3 downsampling, and alpha-channel upscaling.
+pub fn upscale_dynamic_image_with_progress<F, P>(
+    image: &DynamicImage,
+    model: (&str, UpscaleModelProfile),
+    options: &UpscaleOptions,
+    config_store: &ConfigStore,
+    ort_runtime: &OrtRuntimeCore<F>,
+    cancel_token: &CancellationToken,
+    mut on_progress: P,
+) -> Result<UpscaleInferenceOutput, AppError>
+where
+    F: OrtSessionFactory,
+    F::Session: SuperResolutionSession,
+    P: FnMut(UpscaleTileProgress),
+{
+    let (model_id, profile) = model;
     options.validate()?;
+    if cancel_token.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    let (source_width, source_height) = (image.width(), image.height());
+    let target_scale = options.scale;
+    let target_width = source_width
+        .checked_mul(target_scale.factor())
+        .ok_or_else(|| AppError::ErrValidation("Upscaled output width overflowed".to_string()))?;
+    let target_height = source_height
+        .checked_mul(target_scale.factor())
+        .ok_or_else(|| AppError::ErrValidation("Upscaled output height overflowed".to_string()))?;
+
+    let max_output_dim = match options.output_format {
+        UpscaleOutputFormat::Webp => MAX_WEBP_DIMENSION.min(MAX_UPSCALE_OUTPUT_DIMENSION),
+        UpscaleOutputFormat::Png | UpscaleOutputFormat::Jpeg => MAX_UPSCALE_OUTPUT_DIMENSION,
+    };
+    if target_width > max_output_dim || target_height > max_output_dim {
+        return Err(AppError::ErrValidation(format!(
+            "Target upscaled dimensions {target_width}x{target_height} exceed the maximum supported {} output limit of {max_output_dim}px",
+            options.output_format.format_name()
+        )));
+    }
+
+    let alpha_channel = extract_non_opaque_alpha(image);
     let rgb = image.to_rgb8();
     let spec = UpscaleModelSpec::for_profile(profile);
     let requested_ep = config_store.get()?.execution_provider;
@@ -184,6 +251,10 @@ where
 
     let mut provider_attempt: usize = 0;
     let outcome = ort_runtime.run_session(model_id, |session| {
+        if cancel_token.is_cancelled() {
+            return Err(OrtInferenceError::App(AppError::ErrCancelled));
+        }
+
         let is_cpu_fallback_pass = provider_attempt > 0;
         provider_attempt = provider_attempt.saturating_add(1);
 
@@ -195,11 +266,13 @@ where
         let mut halved_on_oom = false;
 
         loop {
-            let result = run_tiled_upscale(
+            let result = run_tiled_upscale_controlled(
                 &rgb,
                 tile_size,
                 tile_pad,
                 spec.native_scale,
+                cancel_token,
+                &mut on_progress,
                 |_tile_spec, tile_crop| session.run_tile(tile_crop, &spec),
             );
 
@@ -224,7 +297,33 @@ where
         }
     })?;
 
-    let (upscaled, tile_count, tile_size_used, halved_on_oom) = outcome.output;
+    let (upscaled_4x, tile_count, tile_size_used, halved_on_oom) = outcome.output;
+    if cancel_token.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    let final_rgb = match target_scale {
+        UpscaleScale::X4 => upscaled_4x,
+        UpscaleScale::X2 | UpscaleScale::X6 | UpscaleScale::X8 | UpscaleScale::X10 => {
+            resize_rgb_lanczos3(&upscaled_4x, target_width, target_height)?
+        }
+    };
+
+    if cancel_token.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    let (final_image, has_alpha) = if let Some(alpha) = alpha_channel {
+        let upscaled_alpha = upscale_alpha_lanczos3(&alpha, target_width, target_height)?;
+        if cancel_token.is_cancelled() {
+            return Err(AppError::ErrCancelled);
+        }
+        let rgba = recombine_rgb_and_alpha(&final_rgb, &upscaled_alpha)?;
+        (DynamicImage::ImageRgba8(rgba), true)
+    } else {
+        (DynamicImage::ImageRgb8(final_rgb), false)
+    };
+
     let mut warnings = Vec::new();
     if halved_on_oom && !outcome.fallback_to_cpu {
         warnings.push(UpscaleWarning::TileSizeHalvedOnVramOom);
@@ -234,7 +333,9 @@ where
     }
 
     Ok(UpscaleInferenceOutput {
-        image: upscaled,
+        image: final_image,
+        scale: target_scale,
+        has_alpha,
         active_provider: outcome.active_provider.as_execution_provider(),
         fallback_to_cpu: outcome.fallback_to_cpu,
         tile_count,
@@ -256,26 +357,59 @@ where
     F: OrtSessionFactory,
     F::Session: SuperResolutionSession,
 {
+    let token = CancellationToken::new();
+    let ctx = UpscaleContext {
+        config_store,
+        model_manager,
+        ort_runtime,
+    };
+    upscale_to_memory_with_progress(input_path, options, &ctx, &token, |_| {})
+}
+
+/// Upscales a single image file in memory with cooperative tile cancellation and progress callbacks.
+pub fn upscale_to_memory_with_progress<F, P>(
+    input_path: &Path,
+    options: &UpscaleOptions,
+    ctx: &UpscaleContext<'_, F>,
+    cancel_token: &CancellationToken,
+    on_progress: P,
+) -> Result<UpscaleMemoryResult, AppError>
+where
+    F: OrtSessionFactory,
+    F::Session: SuperResolutionSession,
+    P: FnMut(UpscaleTileProgress),
+{
     options.validate()?;
-    let (model_id, model_profile) = resolve_upscale_model(options, config_store, model_manager)?;
+    if cancel_token.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+    let (model_id, model_profile) =
+        resolve_upscale_model(options, ctx.config_store, ctx.model_manager)?;
     let mut source = decode_source_image(input_path)?;
 
-    let inference = upscale_dynamic_image(
+    let inference = upscale_dynamic_image_with_progress(
         &source.image,
-        &model_id,
-        model_profile,
+        (&model_id, model_profile),
         options,
-        config_store,
-        ort_runtime,
+        ctx.config_store,
+        ctx.ort_runtime,
+        cancel_token,
+        on_progress,
     )?;
     source.warnings.extend(inference.warnings);
 
-    let (output_width, output_height) = inference.image.dimensions();
-    let encoded_bytes = encode_upscale_output(&DynamicImage::ImageRgb8(inference.image), options)?;
+    if cancel_token.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    let (output_width, output_height) = (inference.image.width(), inference.image.height());
+    let encoded_bytes = encode_upscale_output(&inference.image, options)?;
     let output_size_bytes = encoded_bytes.len() as u64;
 
     Ok(UpscaleMemoryResult {
         bytes: encoded_bytes,
+        scale: inference.scale,
+        has_alpha: inference.has_alpha,
         model_id,
         model_profile,
         active_provider: inference.active_provider,
@@ -309,7 +443,43 @@ where
     F: OrtSessionFactory,
     F::Session: SuperResolutionSession,
 {
+    let token = CancellationToken::new();
+    let ctx = UpscaleContext {
+        config_store,
+        model_manager,
+        ort_runtime,
+    };
+    upscale_image_with_progress(
+        input_path,
+        output_dir,
+        options,
+        default_output_config,
+        &ctx,
+        &token,
+        |_| {},
+    )
+}
+
+/// Upscales a single image file with cooperative tile cancellation and per-tile progress callbacks,
+/// atomically committing the output to disk only when uncancelled.
+pub fn upscale_image_with_progress<F, P>(
+    input_path: &Path,
+    output_dir: Option<&Path>,
+    options: &UpscaleOptions,
+    default_output_config: &OutputConfig,
+    ctx: &UpscaleContext<'_, F>,
+    cancel_token: &CancellationToken,
+    on_progress: P,
+) -> Result<UpscaleItemResult, AppError>
+where
+    F: OrtSessionFactory,
+    F::Session: SuperResolutionSession,
+    P: FnMut(UpscaleTileProgress),
+{
     options.validate()?;
+    if cancel_token.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
 
     let effective_output_dir = output_dir.or_else(|| {
         default_output_config
@@ -331,13 +501,12 @@ where
         .conflict_policy
         .unwrap_or(default_output_config.conflict_policy);
 
-    let processed = upscale_to_memory(
-        input_path,
-        options,
-        config_store,
-        model_manager,
-        ort_runtime,
-    )?;
+    let processed =
+        upscale_to_memory_with_progress(input_path, options, ctx, cancel_token, on_progress)?;
+
+    if cancel_token.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
 
     let naming = OutputNamingOptions {
         output_dir: effective_output_dir,
@@ -350,6 +519,8 @@ where
         OutputPathResolution::Skip(existing_path) => Ok(UpscaleItemResult {
             input_path: input_path.to_string_lossy().into_owned(),
             output_path: Some(existing_path.to_string_lossy().into_owned()),
+            scale: processed.scale,
+            has_alpha: processed.has_alpha,
             model_id: processed.model_id,
             model_profile: processed.model_profile,
             active_provider: processed.active_provider,
@@ -371,6 +542,8 @@ where
         OutputPathResolution::Write(target_path) => Ok(UpscaleItemResult {
             input_path: input_path.to_string_lossy().into_owned(),
             output_path: Some(target_path.to_string_lossy().into_owned()),
+            scale: processed.scale,
+            has_alpha: processed.has_alpha,
             model_id: processed.model_id,
             model_profile: processed.model_profile,
             active_provider: processed.active_provider,
