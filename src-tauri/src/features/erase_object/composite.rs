@@ -106,17 +106,18 @@ pub fn feather_inpaint_mask(mask: &GrayImage, radius_px: u8) -> GrayImage {
     GrayImage::from_raw(width, height, out).unwrap_or_else(|| mask.clone())
 }
 
-/// Composites `inpainted_patch` back into `source` within `crop_rect` using dilated & feathered
-/// `binary_mask_crop`, preserving all untouched pixels (`alpha == 0`) at 100% original fidelity.
-pub fn composite_inpainted_patch(
-    source: &RgbImage,
+/// Composites `inpainted_patch` directly into `target` in place within `crop_rect` using dilated
+/// and feathered `binary_mask_crop`, preserving all untouched pixels (`alpha == 0`) at 100%
+/// original fidelity without cloning the full-resolution image.
+pub fn composite_inpainted_patch_in_place(
+    target: &mut RgbImage,
     inpainted_patch: &RgbImage,
     crop_rect: MaskRect,
     binary_mask_crop: &GrayImage,
     dilate_px: u8,
     feather_px: u8,
-) -> Result<RgbImage, AppError> {
-    let (src_w, src_h) = source.dimensions();
+) -> Result<(), AppError> {
+    let (src_w, src_h) = target.dimensions();
     if crop_rect.width == 0
         || crop_rect.height == 0
         || crop_rect.x.saturating_add(crop_rect.width) > src_w
@@ -156,7 +157,6 @@ pub fn composite_inpainted_patch(
     let dilated = dilate_binary_mask(binary_mask_crop, dilate_px);
     let blend_mask = feather_inpaint_mask(&dilated, feather_px);
 
-    let mut out = source.clone();
     for cy in 0..crop_rect.height {
         let sy = crop_rect.y + cy;
         for cx in 0..crop_rect.width {
@@ -167,9 +167,9 @@ pub fn composite_inpainted_patch(
             let sx = crop_rect.x + cx;
             let patch_px = resized_patch.get_pixel(cx, cy).0;
             if alpha_u8 == 255 {
-                out.put_pixel(sx, sy, Rgb(patch_px));
+                target.put_pixel(sx, sy, Rgb(patch_px));
             } else {
-                let src_px = source.get_pixel(sx, sy).0;
+                let src_px = target.get_pixel(sx, sy).0;
                 let a = f32::from(alpha_u8) / 255.0_f32;
                 let inv_a = 1.0_f32 - a;
                 let blended = [
@@ -183,11 +183,33 @@ pub fn composite_inpainted_patch(
                         .round()
                         .clamp(0.0, 255.0) as u8,
                 ];
-                out.put_pixel(sx, sy, Rgb(blended));
+                target.put_pixel(sx, sy, Rgb(blended));
             }
         }
     }
 
+    Ok(())
+}
+
+/// Composites `inpainted_patch` back into `source` within `crop_rect` using dilated & feathered
+/// `binary_mask_crop`, preserving all untouched pixels (`alpha == 0`) at 100% original fidelity.
+pub fn composite_inpainted_patch(
+    source: &RgbImage,
+    inpainted_patch: &RgbImage,
+    crop_rect: MaskRect,
+    binary_mask_crop: &GrayImage,
+    dilate_px: u8,
+    feather_px: u8,
+) -> Result<RgbImage, AppError> {
+    let mut out = source.clone();
+    composite_inpainted_patch_in_place(
+        &mut out,
+        inpainted_patch,
+        crop_rect,
+        binary_mask_crop,
+        dilate_px,
+        feather_px,
+    )?;
     Ok(out)
 }
 
@@ -196,7 +218,13 @@ pub fn extract_non_opaque_alpha(image: &DynamicImage) -> Option<GrayImage> {
     if !image.color().has_alpha() {
         return None;
     }
-    let rgba = image.to_rgba8();
+    let rgba_owned;
+    let rgba = if let Some(borrowed) = image.as_rgba8() {
+        borrowed
+    } else {
+        rgba_owned = image.to_rgba8();
+        &rgba_owned
+    };
     if rgba.pixels().all(|p| p.0[3] == 255) {
         return None;
     }

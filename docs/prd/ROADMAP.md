@@ -191,7 +191,7 @@ flowchart LR
 - [x] **`M3-AI-01`** *(Rust/AI · 3.5d · dep: `M2-AI-01`)* — Implement tiled Real-ESRGAN (`realesr-general-x4v3`, `RealESRGAN_x4plus`, `x4plus_anime` `P1`) with overlap blending. `[FR-UP-01..03]`
 - [x] **`M3-AI-02`** *(Rust/AI · 1.5d · dep: `M3-AI-01, M3-UX-01`)* — Add `2x`/`4x`/`6x`/`8x`/`10x` Lanczos3 scaling from native `4x`, `16,384 px` (`16,383 px` WebP) max output guard, alpha-channel upscaling, per-tile progress (`Tile X/Y`), and tile cancellation. `[FR-UP-03, FR-UP-04]`
 - [x] **`M3-AI-03`** *(Rust/AI · 3.5d · dep: `M2-AI-01`)* — Implement `MI-GAN` (MIT) & `LaMa` (Apache-2.0) ONNX inpainting with crop-context and feathered mask compositing. `[FR-ER-02]`
-- [ ] **`M3-BE-01`** *(Rust/AI · 1.5d · dep: `M3-AI-02, M3-AI-03`)* — Wire `/enhance` & `/remove-object` commands and source-resolution binary mask ingestion. `[FR-UP-04, FR-ER-02]`
+- [x] **`M3-BE-01`** *(Rust/AI · 1.5d · dep: `M3-AI-02, M3-AI-03`)* — Wire `/enhance` & `/remove-object` commands and source-resolution binary mask ingestion. `[FR-UP-04, FR-ER-02]`
 
 ### Frontend (Svelte)
 > **Context**: [features/upscale.md](./features/upscale.md) · [features/erase-object.md](./features/erase-object.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)

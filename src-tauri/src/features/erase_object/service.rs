@@ -1,10 +1,10 @@
 use crate::features::erase_object::composite::{
-    composite_inpainted_patch, extract_non_opaque_alpha, recombine_source_alpha,
+    composite_inpainted_patch_in_place, extract_non_opaque_alpha, recombine_source_alpha,
 };
 use crate::features::erase_object::dto::{
-    DEFAULT_ERASE_MODEL_ID, DEFAULT_MIGAN_PATCH_SIZE, EraseItemResult, EraseMask,
-    EraseMemoryResult, EraseOptions, EraseOutputFormat, EraseWarning, InpaintModelProfile,
-    LARGE_MASK_WARNING_RATIO, MaskRect,
+    DEFAULT_ERASE_MODEL_ID, DEFAULT_MIGAN_PATCH_SIZE, EraseItemResult, EraseJobOptions, EraseMask,
+    EraseMaskSource, EraseMemoryResult, EraseOptions, EraseOutputFormat, EraseWarning,
+    InpaintModelProfile, LARGE_MASK_WARNING_RATIO, MAX_MASK_PNG_BYTES, MaskRect,
 };
 use crate::features::erase_object::pipeline::{
     InpaintModelSpec, LamaWorkingSize, compute_crop_context, compute_lama_working_size,
@@ -15,6 +15,7 @@ use crate::features::erase_object::pipeline::{
 use crate::model::catalog::ModelFeature;
 use crate::model::error::AppError;
 use crate::model::image::RgbColor;
+use crate::model::job::{JobPayload, MessageParam};
 use crate::model::provider::ExecutionProvider;
 use crate::model::settings::OutputConfig;
 use crate::services::config_store::ConfigStore;
@@ -26,15 +27,20 @@ use crate::services::image_ops::{
     is_animated_gif, is_multipage_tiff, normalize_to_srgb8, open_validated_reader,
     supported_format_name, validate_dimensions, validate_input_path,
 };
+use crate::services::job_queue::{JobContext, JobResultMap};
 use crate::services::model_manager::ModelManager;
 use crate::services::ort_runtime::{OrtInferenceError, OrtRuntimeCore, OrtSessionFactory};
 use image::imageops::{FilterType, crop_imm, resize};
 use image::metadata::Orientation;
-use image::{DynamicImage, GrayImage, ImageDecoder, ImageFormat, RgbImage};
+use image::{DynamicImage, GrayImage, ImageDecoder, ImageFormat, ImageReader, RgbImage};
 use ort::session::Session;
 use ort::value::{Tensor, TensorElementType, ValueType};
+use serde_json::{Map, Value};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
 struct DecodedSourceImage {
@@ -138,42 +144,56 @@ impl InpaintSession for Session {
         let primary_static_hw = inputs_meta.iter().find_map(|m| m.static_hw);
 
         // Prepare working RGB + mask according to profile and model's static vs dynamic shape.
-        let (work_rgb, work_mask, padded_from): (RgbImage, GrayImage, Option<(u32, u32)>) =
-            match spec.profile {
-                InpaintModelProfile::LaMa => {
-                    match compute_lama_working_size(crop_w, crop_h, primary_static_hw)? {
-                        LamaWorkingSize::PadToMultiple { width, height } => (
-                            edge_pad_rgb(crop_rgb, width, height)?,
-                            zero_pad_mask(crop_mask, width, height)?,
-                            Some((crop_w, crop_h)),
-                        ),
-                        LamaWorkingSize::Resize { width, height } => (
-                            resize(crop_rgb, width, height, FilterType::Lanczos3),
-                            resize(crop_mask, width, height, FilterType::Nearest),
-                            None,
-                        ),
+        let (work_rgb, work_mask, padded_from): (
+            Cow<'_, RgbImage>,
+            Cow<'_, GrayImage>,
+            Option<(u32, u32)>,
+        ) = match spec.profile {
+            InpaintModelProfile::LaMa => {
+                match compute_lama_working_size(crop_w, crop_h, primary_static_hw)? {
+                    LamaWorkingSize::PadToMultiple { width, height } => {
+                        if (width, height) == (crop_w, crop_h) {
+                            (Cow::Borrowed(crop_rgb), Cow::Borrowed(crop_mask), None)
+                        } else {
+                            (
+                                Cow::Owned(edge_pad_rgb(crop_rgb, width, height)?),
+                                Cow::Owned(zero_pad_mask(crop_mask, width, height)?),
+                                Some((crop_w, crop_h)),
+                            )
+                        }
+                    }
+                    LamaWorkingSize::Resize { width, height } => {
+                        if (width, height) == (crop_w, crop_h) {
+                            (Cow::Borrowed(crop_rgb), Cow::Borrowed(crop_mask), None)
+                        } else {
+                            (
+                                Cow::Owned(resize(crop_rgb, width, height, FilterType::Lanczos3)),
+                                Cow::Owned(resize(crop_mask, width, height, FilterType::Nearest)),
+                                None,
+                            )
+                        }
                     }
                 }
-                InpaintModelProfile::MiGan => {
-                    let (target_w, target_h) = if let Some((sw, sh)) = primary_static_hw {
-                        (sw, sh)
-                    } else if crop_w > DEFAULT_MIGAN_PATCH_SIZE || crop_h > DEFAULT_MIGAN_PATCH_SIZE
-                    {
-                        (spec.default_size, spec.default_size)
-                    } else {
-                        (crop_w, crop_h)
-                    };
-                    if (target_w, target_h) == (crop_w, crop_h) {
-                        (crop_rgb.clone(), crop_mask.clone(), None)
-                    } else {
-                        (
-                            resize(crop_rgb, target_w, target_h, FilterType::Lanczos3),
-                            resize(crop_mask, target_w, target_h, FilterType::Nearest),
-                            None,
-                        )
-                    }
+            }
+            InpaintModelProfile::MiGan => {
+                let (target_w, target_h) = if let Some((sw, sh)) = primary_static_hw {
+                    (sw, sh)
+                } else if crop_w > DEFAULT_MIGAN_PATCH_SIZE || crop_h > DEFAULT_MIGAN_PATCH_SIZE {
+                    (spec.default_size, spec.default_size)
+                } else {
+                    (crop_w, crop_h)
+                };
+                if (target_w, target_h) == (crop_w, crop_h) {
+                    (Cow::Borrowed(crop_rgb), Cow::Borrowed(crop_mask), None)
+                } else {
+                    (
+                        Cow::Owned(resize(crop_rgb, target_w, target_h, FilterType::Lanczos3)),
+                        Cow::Owned(resize(crop_mask, target_w, target_h, FilterType::Nearest)),
+                        None,
+                    )
                 }
-            };
+            }
+        };
 
         let (work_w, work_h) = work_rgb.dimensions();
         let outputs = if inputs_meta.len() == 1 {
@@ -213,7 +233,7 @@ impl InpaintSession for Session {
                 ])?
             } else {
                 let zero_mask = if spec.zero_masked_rgb {
-                    Some(&work_mask)
+                    Some(work_mask.as_ref())
                 } else {
                     None
                 };
@@ -414,8 +434,7 @@ where
     )?;
 
     let source_alpha = extract_non_opaque_alpha(image);
-    let source_rgb = image.to_rgb8();
-    let full_mask_gray = mask.to_gray_image()?;
+    let mut source_rgb = image.to_rgb8();
 
     let crop_rgb = crop_imm(
         &source_rgb,
@@ -425,14 +444,7 @@ where
         crop_rect.height,
     )
     .to_image();
-    let crop_mask = crop_imm(
-        &full_mask_gray,
-        crop_rect.x,
-        crop_rect.y,
-        crop_rect.width,
-        crop_rect.height,
-    )
-    .to_image();
+    let crop_mask = mask.crop_gray_image(crop_rect)?;
 
     let spec = InpaintModelSpec::for_profile(profile);
 
@@ -455,8 +467,8 @@ where
         });
     }
 
-    let composited_rgb = composite_inpainted_patch(
-        &source_rgb,
+    composite_inpainted_patch_in_place(
+        &mut source_rgb,
         &outcome.output,
         crop_rect,
         &crop_mask,
@@ -464,7 +476,7 @@ where
         options.mask_feather_px,
     )?;
     let has_alpha = source_alpha.is_some();
-    let final_image = recombine_source_alpha(composited_rgb, source_alpha.as_ref())?;
+    let final_image = recombine_source_alpha(source_rgb, source_alpha.as_ref())?;
 
     Ok(EraseInferenceOutput {
         image: final_image,
@@ -655,6 +667,229 @@ where
     }
 }
 
+/// Decodes a source-resolution binary [`EraseMask`] from either a file path or a Base64 PNG
+/// string (supporting Konva `data:image/png;base64,...` data URLs and alpha-channel overlays).
+pub fn load_erase_mask(source: &EraseMaskSource) -> Result<EraseMask, AppError> {
+    let decoded = match source {
+        EraseMaskSource::Path(path) => {
+            validate_input_path(path)?;
+            let (w, h) = open_validated_reader(path)?
+                .into_dimensions()
+                .map_err(|err| {
+                    AppError::ErrImageDecode(format!("Failed to read erase mask dimensions: {err}"))
+                })?;
+            validate_dimensions(w, h)?;
+            open_validated_reader(path)?.decode().map_err(|err| {
+                AppError::ErrImageDecode(format!("Failed to decode erase mask file: {err}"))
+            })?
+        }
+        EraseMaskSource::PngBase64(raw) => {
+            let png_bytes = decode_base64_png_bytes(raw)?;
+            let reader = ImageReader::with_format(Cursor::new(&png_bytes), ImageFormat::Png);
+            let (w, h) = reader.into_dimensions().map_err(|err| {
+                AppError::ErrImageDecode(format!("Invalid PNG erase mask payload: {err}"))
+            })?;
+            validate_dimensions(w, h)?;
+            image::load_from_memory_with_format(&png_bytes, ImageFormat::Png).map_err(|err| {
+                AppError::ErrImageDecode(format!("Failed to decode PNG erase mask payload: {err}"))
+            })?
+        }
+    };
+
+    let mask = EraseMask::from_dynamic_image(&decoded)?;
+    if mask.is_empty() {
+        return Err(AppError::ErrValidation(
+            "Erase mask contains no painted pixels".to_string(),
+        ));
+    }
+    Ok(mask)
+}
+
+/// Executes a single-image `JobKind::Inpaint` (`/remove-object`) job through the shared job queue
+/// with source-resolution binary mask ingestion and cooperative cancellation (`FR-ER-02`).
+pub fn run_inpaint_job<F>(
+    ctx: JobContext,
+    payload: JobPayload,
+    default_output_config: OutputConfig,
+    config_store: ConfigStore,
+    model_manager: ModelManager,
+    ort_runtime: OrtRuntimeCore<F>,
+) -> Result<JobResultMap, AppError>
+where
+    F: OrtSessionFactory,
+    F::Session: InpaintSession,
+{
+    if payload.inputs.len() != 1 {
+        return Err(AppError::ErrValidation(
+            "Erase Object job requires exactly one input image file".to_string(),
+        ));
+    }
+    let input_raw = payload.inputs[0].trim();
+    if input_raw.is_empty() {
+        return Err(AppError::ErrValidation(
+            "Erase Object job input path must not be empty".to_string(),
+        ));
+    }
+
+    let job_options: EraseJobOptions = serde_json::from_value(Value::Object(payload.options))
+        .map_err(|err| AppError::ErrValidation(format!("Invalid erase_object options: {err}")))?;
+    let mask_source = job_options.resolve_mask_source()?;
+    let options = job_options.erase;
+
+    let (resolved_model_id, _) = resolve_erase_model(&options, &config_store, &model_manager)?;
+    let _ = model_manager.resolve_installed_model_path(&resolved_model_id)?;
+
+    let explicit_output_dir = payload
+        .output_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
+
+    if let Some(dir) = explicit_output_dir.as_deref() {
+        ensure_writable_dir(dir)?;
+    }
+
+    if ctx.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    let mask = load_erase_mask(&mask_source)?;
+
+    let erase_ctx = EraseContext {
+        config_store: &config_store,
+        model_manager: &model_manager,
+        ort_runtime: &ort_runtime,
+    };
+    let cancel_token = ctx.token();
+
+    let item = erase_image_with_cancel(
+        Path::new(input_raw),
+        &mask,
+        explicit_output_dir.as_deref(),
+        &options,
+        &default_output_config,
+        &erase_ctx,
+        &cancel_token,
+    )?;
+
+    let mut params = BTreeMap::new();
+    params.insert("current".to_string(), MessageParam::Uint(1));
+    params.insert("total".to_string(), MessageParam::Uint(1));
+    ctx.report_progress(1.0, "job_processing_item", Some(params), 1, 1);
+
+    let value = serde_json::to_value(item).map_err(|err| {
+        AppError::ErrValidation(format!("Failed to serialize erase_object result: {err}"))
+    })?;
+    let map: Map<String, Value> = match value {
+        Value::Object(obj) => obj,
+        _ => Map::new(),
+    };
+    Ok(Some(map))
+}
+
+fn decode_base64_png_bytes(raw: &str) -> Result<Vec<u8>, AppError> {
+    let trimmed = raw.trim();
+    let payload = if let Some((prefix, rest)) = trimmed.split_once(',') {
+        if !prefix.eq_ignore_ascii_case("data:image/png;base64") {
+            return Err(AppError::ErrValidation(
+                "mask_png_base64 data URL must use data:image/png;base64, prefix".to_string(),
+            ));
+        }
+        rest
+    } else {
+        trimmed
+    };
+
+    let estimated_bytes = ((payload.len() / 4) * 3).min(MAX_MASK_PNG_BYTES);
+    let mut out = Vec::with_capacity(estimated_bytes);
+    let mut quartet = [0_u8; 4];
+    let mut q_len = 0_usize;
+    let mut saw_padding = false;
+
+    for byte in payload.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if saw_padding {
+            return Err(AppError::ErrValidation(
+                "Invalid Base64 padding in mask_png_base64".to_string(),
+            ));
+        }
+        quartet[q_len] = byte;
+        q_len += 1;
+
+        if q_len == 4 {
+            q_len = 0;
+            let pad_count = quartet.iter().rev().take_while(|&&b| b == b'=').count();
+            if pad_count > 2 {
+                return Err(AppError::ErrValidation(
+                    "Invalid Base64 padding in mask_png_base64".to_string(),
+                ));
+            }
+            if pad_count > 0 {
+                saw_padding = true;
+            }
+
+            let v0 = decode_b64_char(quartet[0])?;
+            let v1 = decode_b64_char(quartet[1])?;
+            let v2 = if quartet[2] == b'=' {
+                if pad_count != 2 {
+                    return Err(AppError::ErrValidation(
+                        "Invalid Base64 padding in mask_png_base64".to_string(),
+                    ));
+                }
+                0
+            } else {
+                decode_b64_char(quartet[2])?
+            };
+            let v3 = if quartet[3] == b'=' {
+                0
+            } else {
+                decode_b64_char(quartet[3])?
+            };
+
+            let decoded_chunk_len = 3 - pad_count;
+            if out.len() + decoded_chunk_len > MAX_MASK_PNG_BYTES {
+                return Err(AppError::ErrValidation(format!(
+                    "Decoded mask_png_base64 exceeds maximum allowed size of {MAX_MASK_PNG_BYTES} bytes"
+                )));
+            }
+
+            let triple =
+                ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
+            out.push(((triple >> 16) & 0xFF) as u8);
+            if pad_count < 2 {
+                out.push(((triple >> 8) & 0xFF) as u8);
+            }
+            if pad_count == 0 {
+                out.push((triple & 0xFF) as u8);
+            }
+        }
+    }
+
+    if q_len != 0 || out.is_empty() {
+        return Err(AppError::ErrValidation(
+            "Invalid Base64 length in mask_png_base64".to_string(),
+        ));
+    }
+
+    Ok(out)
+}
+
+fn decode_b64_char(byte: u8) -> Result<u8, AppError> {
+    match byte {
+        b'A'..=b'Z' => Ok(byte - b'A'),
+        b'a'..=b'z' => Ok(byte - b'a' + 26),
+        b'0'..=b'9' => Ok(byte - b'0' + 52),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err(AppError::ErrValidation(
+            "Invalid Base64 character in mask_png_base64".to_string(),
+        )),
+    }
+}
+
 fn decode_source_image(input_path: &Path) -> Result<DecodedSourceImage, AppError> {
     validate_input_path(input_path)?;
 
@@ -700,19 +935,18 @@ fn decode_source_image(input_path: &Path) -> Result<DecodedSourceImage, AppError
     let mut decoder = reader.into_decoder().map_err(|err| {
         AppError::ErrImageDecode(format!("Failed to initialize image decoder: {err}"))
     })?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-
-    let mut decoded = DynamicImage::from_decoder(decoder)
-        .map_err(|err| AppError::ErrImageDecode(format!("Failed to decode image: {err}")))?;
-
-    let decoded_w = decoded.width();
-    let decoded_h = decoded.height();
+    let (decoded_w, decoded_h) = decoder.dimensions();
     if decoded_w == 0 || decoded_h == 0 {
         return Err(AppError::ErrImageDecode(
             "Decoded image has zero width or height".to_string(),
         ));
     }
     validate_dimensions(decoded_w, decoded_h)?;
+
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+
+    let mut decoded = DynamicImage::from_decoder(decoder)
+        .map_err(|err| AppError::ErrImageDecode(format!("Failed to decode image: {err}")))?;
 
     if orientation != Orientation::NoTransforms {
         decoded.apply_orientation(orientation);

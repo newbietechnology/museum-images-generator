@@ -4,6 +4,7 @@ use crate::model::settings::ConflictPolicy;
 use crate::utils::path::{MAX_FILENAME_SUFFIX_LEN, is_valid_filename_suffix};
 use image::{DynamicImage, GrayImage};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// Curated catalog model ID for the default `MI-GAN` (MIT) inpainting model.
 pub const MIGAN_MODEL_ID: &str = "migan";
@@ -58,6 +59,57 @@ pub const DEFAULT_PNG_OPTIMIZATION_LEVEL: u8 = 2;
 
 /// Binary mask threshold (`>= 128` means erase, `< 128` means keep).
 pub const MASK_BINARY_THRESHOLD: u8 = 128;
+
+/// Maximum allowed decoded PNG mask payload size (`16 MiB`) for inline Base64 IPC transport.
+pub const MAX_MASK_PNG_BYTES: usize = 16 * 1024 * 1024;
+
+/// Source of a 1:1 source-resolution binary mask passed via `JobPayload.options`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EraseMaskSource {
+    /// Path to a grayscale or transparent-alpha PNG/image mask file on disk.
+    Path(PathBuf),
+    /// Standard RFC 4648 Base64-encoded PNG (with optional `data:image/png;base64,` prefix).
+    PngBase64(String),
+}
+
+/// Job-level payload options deserialized from `JobPayload.options` for `JobKind::Inpaint`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EraseJobOptions {
+    #[serde(flatten)]
+    pub erase: EraseOptions,
+    pub mask_path: Option<String>,
+    pub mask_png_base64: Option<String>,
+}
+
+impl EraseJobOptions {
+    /// Validates `EraseOptions` and extracts the single mutually-exclusive [`EraseMaskSource`].
+    pub fn resolve_mask_source(&self) -> Result<EraseMaskSource, AppError> {
+        self.erase.validate()?;
+
+        let path = self
+            .mask_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let base64 = self
+            .mask_png_base64
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        match (path, base64) {
+            (Some(_), Some(_)) => Err(AppError::ErrValidation(
+                "Specify either mask_path or mask_png_base64, not both".to_string(),
+            )),
+            (Some(p), None) => Ok(EraseMaskSource::Path(PathBuf::from(p))),
+            (None, Some(b64)) => Ok(EraseMaskSource::PngBase64(b64.to_string())),
+            (None, None) => Err(AppError::ErrValidation(
+                "Erase Object job requires either mask_path or mask_png_base64".to_string(),
+            )),
+        }
+    }
+}
 
 /// Supported local ONNX inpainting model families (`FR-ER-02`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -200,12 +252,20 @@ impl EraseMask {
     /// transparent PNG overlay), and falls back to grayscale luma otherwise.
     pub fn from_dynamic_image(image: &DynamicImage) -> Result<Self, AppError> {
         if image.color().has_alpha() {
-            let rgba = image.to_rgba8();
-            let has_transparent = rgba.pixels().any(|p| p.0[3] < 255);
-            if has_transparent {
+            let rgba_owned;
+            let rgba = if let Some(borrowed) = image.as_rgba8() {
+                borrowed
+            } else {
+                rgba_owned = image.to_rgba8();
+                &rgba_owned
+            };
+            if rgba.pixels().any(|p| p.0[3] < 255) {
                 let alpha_bytes: Vec<u8> = rgba.pixels().map(|p| p.0[3]).collect();
                 return Self::from_luma_bytes(rgba.width(), rgba.height(), alpha_bytes);
             }
+        }
+        if let Some(gray) = image.as_luma8() {
+            return Self::from_gray_image(gray);
         }
         let gray = image.to_luma8();
         Self::from_gray_image(&gray)
@@ -227,6 +287,33 @@ impl EraseMask {
     pub fn to_gray_image(&self) -> Result<GrayImage, AppError> {
         GrayImage::from_raw(self.width, self.height, self.pixels.clone()).ok_or_else(|| {
             AppError::ErrImageDecode("Failed to construct grayscale erase mask".to_string())
+        })
+    }
+
+    /// Extracts only `rect` from the binary mask into a cropped [`GrayImage`] without cloning
+    /// the full-resolution mask buffer.
+    pub fn crop_gray_image(&self, rect: MaskRect) -> Result<GrayImage, AppError> {
+        if rect.width == 0
+            || rect.height == 0
+            || rect.x.saturating_add(rect.width) > self.width
+            || rect.y.saturating_add(rect.height) > self.height
+        {
+            return Err(AppError::ErrValidation(
+                "Mask crop rectangle exceeds mask dimensions".to_string(),
+            ));
+        }
+
+        let src_w = self.width as usize;
+        let dst_w = rect.width as usize;
+        let dst_h = rect.height as usize;
+        let mut out = Vec::with_capacity(dst_w.saturating_mul(dst_h));
+        for row in 0..dst_h {
+            let start = (rect.y as usize + row) * src_w + rect.x as usize;
+            out.extend_from_slice(&self.pixels[start..start + dst_w]);
+        }
+
+        GrayImage::from_raw(rect.width, rect.height, out).ok_or_else(|| {
+            AppError::ErrImageDecode("Failed to construct cropped grayscale erase mask".to_string())
         })
     }
 

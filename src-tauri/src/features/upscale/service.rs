@@ -12,6 +12,7 @@ use crate::features::upscale::tiling::run_tiled_upscale_controlled;
 use crate::model::catalog::ModelFeature;
 use crate::model::error::AppError;
 use crate::model::image::RgbColor;
+use crate::model::job::{JobPayload, MessageParam};
 use crate::model::provider::ExecutionProvider;
 use crate::model::settings::OutputConfig;
 use crate::services::config_store::ConfigStore;
@@ -23,14 +24,17 @@ use crate::services::image_ops::{
     encode_webp_libwebp, is_animated_gif, is_multipage_tiff, normalize_to_srgb8,
     open_validated_reader, supported_format_name, validate_dimensions, validate_input_path,
 };
+use crate::services::job_queue::{JobContext, JobResultMap};
 use crate::services::model_manager::ModelManager;
 use crate::services::ort_runtime::{OrtInferenceError, OrtRuntimeCore, OrtSessionFactory};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, RgbImage};
 use ort::session::Session;
 use ort::value::Tensor;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
 /// Decoded source image metadata and pixel data prepared for Upscale inference.
@@ -563,6 +567,96 @@ where
             warnings: processed.warnings,
         }),
     }
+}
+
+/// Executes a single-image `JobKind::Upscale` job through the shared job queue with per-tile
+/// `job://progress` updates (`Tile X/Y`) and cooperative tile cancellation (`FR-UP-04`).
+pub fn run_upscale_job<F>(
+    ctx: JobContext,
+    payload: JobPayload,
+    default_output_config: OutputConfig,
+    config_store: ConfigStore,
+    model_manager: ModelManager,
+    ort_runtime: OrtRuntimeCore<F>,
+) -> Result<JobResultMap, AppError>
+where
+    F: OrtSessionFactory,
+    F::Session: SuperResolutionSession,
+{
+    if payload.inputs.len() != 1 {
+        return Err(AppError::ErrValidation(
+            "Upscale job requires exactly one input image file".to_string(),
+        ));
+    }
+    let input_raw = payload.inputs[0].trim();
+    if input_raw.is_empty() {
+        return Err(AppError::ErrValidation(
+            "Upscale job input path must not be empty".to_string(),
+        ));
+    }
+
+    let options: UpscaleOptions = serde_json::from_value(Value::Object(payload.options))
+        .map_err(|err| AppError::ErrValidation(format!("Invalid upscale options: {err}")))?;
+    options.validate()?;
+
+    let (resolved_model_id, _) = resolve_upscale_model(&options, &config_store, &model_manager)?;
+    let _ = model_manager.resolve_installed_model_path(&resolved_model_id)?;
+
+    let explicit_output_dir = payload
+        .output_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
+
+    if let Some(dir) = explicit_output_dir.as_deref() {
+        ensure_writable_dir(dir)?;
+    }
+
+    let upscale_ctx = UpscaleContext {
+        config_store: &config_store,
+        model_manager: &model_manager,
+        ort_runtime: &ort_runtime,
+    };
+    let cancel_token = ctx.token();
+    let progress_ctx = ctx.clone();
+
+    let item = upscale_image_with_progress(
+        Path::new(input_raw),
+        explicit_output_dir.as_deref(),
+        &options,
+        &default_output_config,
+        &upscale_ctx,
+        &cancel_token,
+        move |tile: UpscaleTileProgress| {
+            let mut params = BTreeMap::new();
+            params.insert(
+                "tile".to_string(),
+                MessageParam::Uint(tile.tile_index as u64),
+            );
+            params.insert(
+                "total".to_string(),
+                MessageParam::Uint(tile.tile_total as u64),
+            );
+            params.insert("label".to_string(), MessageParam::Text(tile.label()));
+            progress_ctx.report_progress(
+                tile.fraction(),
+                "job_upscale_tile",
+                Some(params),
+                tile.tile_index,
+                tile.tile_total,
+            );
+        },
+    )?;
+
+    let value = serde_json::to_value(item).map_err(|err| {
+        AppError::ErrValidation(format!("Failed to serialize upscale result: {err}"))
+    })?;
+    let map: Map<String, Value> = match value {
+        Value::Object(obj) => obj,
+        _ => Map::new(),
+    };
+    Ok(Some(map))
 }
 
 fn decode_source_image(input_path: &Path) -> Result<DecodedSourceImage, AppError> {

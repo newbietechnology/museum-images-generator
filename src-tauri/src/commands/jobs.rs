@@ -1,4 +1,4 @@
-use crate::commands::ai_ops::enqueue_remove_bg_job;
+use crate::commands::ai_ops::{enqueue_inpaint_job, enqueue_remove_bg_job, enqueue_upscale_job};
 use crate::features::compress::service::run_compress_job;
 use crate::features::convert::service::run_convert_job;
 use crate::model::error::AppError;
@@ -44,6 +44,22 @@ pub async fn enqueue_job(
             })
         }
         (JobKind::RemoveBg, false) => enqueue_remove_bg_job(
+            queue.inner(),
+            config.inner(),
+            model_manager.inner(),
+            ort_runtime.inner(),
+            payload,
+            emitter,
+        ),
+        (JobKind::Upscale, false) => enqueue_upscale_job(
+            queue.inner(),
+            config.inner(),
+            model_manager.inner(),
+            ort_runtime.inner(),
+            payload,
+            emitter,
+        ),
+        (JobKind::Inpaint, false) => enqueue_inpaint_job(
             queue.inner(),
             config.inner(),
             model_manager.inner(),

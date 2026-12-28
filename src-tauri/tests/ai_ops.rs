@@ -1,13 +1,26 @@
-use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+use image::{DynamicImage, GrayImage, ImageFormat, Luma, Rgb, RgbImage, Rgba, RgbaImage};
 use museum_image_generator_lib::commands::ai_ops::{
-    enqueue_remove_bg_job_with_runtime, validate_remove_bg_payload,
+    enqueue_inpaint_job_with_runtime, enqueue_remove_bg_job_with_runtime,
+    enqueue_upscale_job_with_runtime, validate_inpaint_payload, validate_remove_bg_payload,
+    validate_upscale_payload,
 };
+use museum_image_generator_lib::features::erase_object::dto::{
+    EraseItemResult, EraseMaskSource, MIGAN_MODEL_ID,
+};
+use museum_image_generator_lib::features::erase_object::pipeline::InpaintModelSpec;
+use museum_image_generator_lib::features::erase_object::service::InpaintSession;
 use museum_image_generator_lib::features::remove_bg::dto::{
     BIREFNET_LITE_MODEL_ID, RemoveBgBackgroundMode, RemoveBgBatchResult, RemoveBgMask,
     RemoveBgOptions, RemoveBgOutputFormat, RemoveBgWarning,
 };
 use museum_image_generator_lib::features::remove_bg::pipeline::RemoveBgModelSpec;
 use museum_image_generator_lib::features::remove_bg::service::SegmentationSession;
+use museum_image_generator_lib::features::upscale::dto::{
+    REALESR_GENERAL_X4V3_MODEL_ID, UpscaleItemResult, UpscaleOptions, UpscaleOutputFormat,
+    UpscaleScale,
+};
+use museum_image_generator_lib::features::upscale::pipeline::UpscaleModelSpec;
+use museum_image_generator_lib::features::upscale::service::SuperResolutionSession;
 use museum_image_generator_lib::model::catalog::{
     ModelDownloadProgressEvent, ModelFeature, ModelFormat, ModelManifest, ModelManifestEntry,
     ModelManifestUpdatedEvent,
@@ -604,4 +617,903 @@ async fn enqueue_remove_bg_job_cancels_cleanly_mid_batch() {
     let status = wait_for_terminal_job(&queue, &handle.job_id, Duration::from_secs(5)).await;
     assert_eq!(status, JobStatus::Cancelled);
     assert!(factory.calls.load(Ordering::SeqCst) < 8);
+}
+
+fn setup_model_env(
+    feature: ModelFeature,
+    model_id: &str,
+    install_model: bool,
+) -> (TempTestDir, ConfigStore, ModelManager) {
+    let temp = TempTestDir::new("ai-ops-model");
+    let settings_path = temp.path().join("settings.json");
+    let models_dir = temp.path().join("models");
+    fs::create_dir_all(&models_dir).expect("create models dir");
+
+    let weights = format!("synthetic-{model_id}-onnx-payload").into_bytes();
+    let entry = ModelManifestEntry {
+        id: model_id.to_string(),
+        name: model_id.to_string(),
+        feature,
+        format: ModelFormat::Onnx,
+        version: "1.0.0".to_string(),
+        url: format!("https://example.invalid/{model_id}.onnx"),
+        sha256: sha256_hex(&weights),
+        size_bytes: weights.len() as u64,
+        license: "MIT".to_string(),
+        default: true,
+        min_ram_mb: 1024,
+    };
+
+    if install_model {
+        fs::write(models_dir.join(entry.filename()), &weights).expect("write test model");
+    }
+
+    let manifest = ModelManifest {
+        manifest_version: 1,
+        updated_at: "2026-12-28T00:00:00Z".to_string(),
+        models: vec![entry],
+    };
+
+    let store = ConfigStore::with_defaults(settings_path);
+    let manager = ModelManager::with_dependencies(
+        store.clone(),
+        models_dir,
+        Some(manifest),
+        Arc::new(UnlimitedDiskChecker),
+        Arc::new(NoopModelEmitter),
+    );
+    (temp, store, manager)
+}
+
+struct MockSuperResolutionSession {
+    delay: Duration,
+    calls: Arc<AtomicUsize>,
+}
+
+impl SuperResolutionSession for MockSuperResolutionSession {
+    fn run_tile(
+        &mut self,
+        tile: &RgbImage,
+        spec: &UpscaleModelSpec,
+    ) -> Result<RgbImage, OrtInferenceError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+        let scale = spec.native_scale;
+        let out_w = tile.width() * scale;
+        let out_h = tile.height() * scale;
+        let mut out = RgbImage::new(out_w, out_h);
+        for y in 0..out_h {
+            for x in 0..out_w {
+                out.put_pixel(x, y, *tile.get_pixel(x / scale, y / scale));
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone)]
+struct MockUpscaleOrtFactory {
+    delay: Duration,
+    calls: Arc<AtomicUsize>,
+}
+
+impl MockUpscaleOrtFactory {
+    fn new(delay: Duration) -> Self {
+        Self {
+            delay,
+            calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl OrtSessionFactory for MockUpscaleOrtFactory {
+    type Session = MockSuperResolutionSession;
+
+    fn directml_supported(&self) -> bool {
+        false
+    }
+
+    fn create_session(
+        &self,
+        _model_path: &Path,
+        _provider: ActiveExecutionProvider,
+        _config: &OrtRuntimeConfig,
+    ) -> Result<Self::Session, String> {
+        Ok(MockSuperResolutionSession {
+            delay: self.delay,
+            calls: self.calls.clone(),
+        })
+    }
+}
+
+#[test]
+fn validate_upscale_payload_enforces_single_input_and_options() {
+    let empty = JobPayload::default();
+    assert!(matches!(
+        validate_upscale_payload(&empty),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let multi = JobPayload {
+        inputs: vec!["a.png".to_string(), "b.png".to_string()],
+        output_dir: None,
+        options: Map::new(),
+    };
+    assert!(matches!(
+        validate_upscale_payload(&multi),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let blank = JobPayload {
+        inputs: vec!["   ".to_string()],
+        output_dir: None,
+        options: Map::new(),
+    };
+    assert!(matches!(
+        validate_upscale_payload(&blank),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let mut bad_opts = Map::new();
+    bad_opts.insert("scale".to_string(), Value::String("3x".to_string()));
+    let bad_scale = JobPayload {
+        inputs: vec!["a.png".to_string()],
+        output_dir: None,
+        options: bad_opts,
+    };
+    assert!(matches!(
+        validate_upscale_payload(&bad_scale),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let mut valid_opts = Map::new();
+    valid_opts.insert("scale".to_string(), Value::String("6x".to_string()));
+    let valid = JobPayload {
+        inputs: vec!["a.png".to_string()],
+        output_dir: None,
+        options: valid_opts,
+    };
+    let parsed = validate_upscale_payload(&valid).expect("valid upscale payload");
+    assert_eq!(parsed.scale, UpscaleScale::X6);
+}
+
+#[tokio::test]
+async fn enqueue_upscale_job_emits_tile_progress_and_writes_output() {
+    let (temp, store, manager) =
+        setup_model_env(ModelFeature::Upscale, REALESR_GENERAL_X4V3_MODEL_ID, true);
+    let factory = MockUpscaleOrtFactory::new(Duration::ZERO);
+    let runtime = OrtRuntimeCore::with_factory(
+        store.clone(),
+        manager.clone(),
+        OrtRuntimeConfig::default(),
+        factory.clone(),
+    );
+    let queue = JobQueue::new(1);
+    let emitter = Arc::new(RecordingJobEmitter::default());
+
+    let input_path = temp.path().join("photo.png");
+    write_subject_png(&input_path, 128, 128);
+    let out_dir = temp.path().join("out");
+
+    let opts = UpscaleOptions {
+        scale: UpscaleScale::X4,
+        tile_size: Some(64),
+        tile_pad: 8,
+        output_format: UpscaleOutputFormat::Png,
+        ..UpscaleOptions::default()
+    };
+    let opts_map = match serde_json::to_value(&opts).expect("serialize upscale opts") {
+        Value::Object(map) => map,
+        _ => unreachable!(),
+    };
+
+    let handle = enqueue_upscale_job_with_runtime(
+        &queue,
+        &store,
+        &manager,
+        &runtime,
+        JobPayload {
+            inputs: vec![input_path.to_string_lossy().into_owned()],
+            output_dir: Some(out_dir.to_string_lossy().into_owned()),
+            options: opts_map,
+        },
+        emitter.clone(),
+    )
+    .expect("enqueue upscale job");
+
+    let status = wait_for_terminal_job(&queue, &handle.job_id, Duration::from_secs(5)).await;
+    assert_eq!(status, JobStatus::Completed);
+
+    let events = emitter.snapshot();
+    let tile_events: Vec<&JobProgressEvent> = events
+        .iter()
+        .filter(|e| e.message_key == "job_upscale_tile")
+        .collect();
+    assert_eq!(tile_events.len(), 4);
+    for (idx, event) in tile_events.iter().enumerate() {
+        let expected_tile = idx + 1;
+        assert_eq!(event.kind, JobKind::Upscale);
+        assert_eq!(event.item_index, expected_tile);
+        assert_eq!(event.item_total, 4);
+        let params = event.message_params.as_ref().expect("tile message params");
+        assert_eq!(
+            params.get("label"),
+            Some(&MessageParam::Text(format!("Tile {expected_tile}/4")))
+        );
+    }
+
+    let completed = events
+        .iter()
+        .find(|e| e.status == JobStatus::Completed)
+        .expect("completed event");
+    let item: UpscaleItemResult =
+        serde_json::from_value(Value::Object(completed.result.clone().expect("result")))
+            .expect("deserialize UpscaleItemResult");
+    assert_eq!(item.source_width, 128);
+    assert_eq!(item.source_height, 128);
+    assert_eq!(item.output_width, 512);
+    assert_eq!(item.output_height, 512);
+    assert_eq!(item.tile_count, 4);
+    let output_path = PathBuf::from(item.output_path.expect("output path"));
+    assert!(output_path.is_file());
+}
+
+#[tokio::test]
+async fn enqueue_upscale_job_rejects_oversized_webp_and_missing_model() {
+    // 1) WebP output > 16,383 px fails fast with ErrValidation before tile inference.
+    let (temp, store, manager) =
+        setup_model_env(ModelFeature::Upscale, REALESR_GENERAL_X4V3_MODEL_ID, true);
+    let factory = MockUpscaleOrtFactory::new(Duration::ZERO);
+    let runtime = OrtRuntimeCore::with_factory(
+        store.clone(),
+        manager.clone(),
+        OrtRuntimeConfig::default(),
+        factory.clone(),
+    );
+    let queue = JobQueue::new(1);
+    let emitter = Arc::new(RecordingJobEmitter::default());
+
+    let wide_path = temp.path().join("wide.png");
+    write_subject_png(&wide_path, 2048, 8);
+    let opts = UpscaleOptions {
+        scale: UpscaleScale::X8,
+        output_format: UpscaleOutputFormat::Webp,
+        ..UpscaleOptions::default()
+    };
+    let opts_map = match serde_json::to_value(&opts).expect("serialize opts") {
+        Value::Object(map) => map,
+        _ => unreachable!(),
+    };
+
+    let handle = enqueue_upscale_job_with_runtime(
+        &queue,
+        &store,
+        &manager,
+        &runtime,
+        JobPayload {
+            inputs: vec![wide_path.to_string_lossy().into_owned()],
+            output_dir: Some(temp.path().join("out").to_string_lossy().into_owned()),
+            options: opts_map,
+        },
+        emitter.clone(),
+    )
+    .expect("enqueue oversized webp upscale");
+
+    let status = wait_for_terminal_job(&queue, &handle.job_id, Duration::from_secs(5)).await;
+    assert_eq!(status, JobStatus::Failed);
+    let failed = emitter
+        .snapshot()
+        .into_iter()
+        .find(|e| e.status == JobStatus::Failed)
+        .expect("failed event");
+    assert_eq!(failed.error_code.as_deref(), Some("ErrValidation"));
+    assert_eq!(factory.calls.load(Ordering::SeqCst), 0);
+
+    // 2) Missing model fails fast with ErrModelMissing.
+    let (temp_missing, store_missing, manager_missing) =
+        setup_model_env(ModelFeature::Upscale, REALESR_GENERAL_X4V3_MODEL_ID, false);
+    let runtime_missing = OrtRuntimeCore::with_factory(
+        store_missing.clone(),
+        manager_missing.clone(),
+        OrtRuntimeConfig::default(),
+        MockUpscaleOrtFactory::new(Duration::ZERO),
+    );
+    let queue_missing = JobQueue::new(1);
+    let emitter_missing = Arc::new(RecordingJobEmitter::default());
+    let small_path = temp_missing.path().join("small.png");
+    write_subject_png(&small_path, 32, 32);
+
+    let handle_missing = enqueue_upscale_job_with_runtime(
+        &queue_missing,
+        &store_missing,
+        &manager_missing,
+        &runtime_missing,
+        JobPayload {
+            inputs: vec![small_path.to_string_lossy().into_owned()],
+            output_dir: None,
+            options: Map::new(),
+        },
+        emitter_missing.clone(),
+    )
+    .expect("enqueue missing model upscale");
+
+    let status_missing = wait_for_terminal_job(
+        &queue_missing,
+        &handle_missing.job_id,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(status_missing, JobStatus::Failed);
+    let failed_missing = emitter_missing
+        .snapshot()
+        .into_iter()
+        .find(|e| e.status == JobStatus::Failed)
+        .expect("failed event");
+    assert_eq!(
+        failed_missing.error_code.as_deref(),
+        Some("ErrModelMissing")
+    );
+}
+
+#[tokio::test]
+async fn enqueue_upscale_job_cancels_mid_tile_without_writing_output() {
+    let (temp, store, manager) =
+        setup_model_env(ModelFeature::Upscale, REALESR_GENERAL_X4V3_MODEL_ID, true);
+    let factory = MockUpscaleOrtFactory::new(Duration::from_millis(60));
+    let runtime = OrtRuntimeCore::with_factory(
+        store.clone(),
+        manager.clone(),
+        OrtRuntimeConfig::default(),
+        factory.clone(),
+    );
+    let queue = JobQueue::new(1);
+    let emitter = Arc::new(RecordingJobEmitter::default());
+
+    let input_path = temp.path().join("tiled.png");
+    write_subject_png(&input_path, 192, 192);
+    let out_dir = temp.path().join("out");
+
+    let opts = UpscaleOptions {
+        scale: UpscaleScale::X4,
+        tile_size: Some(64),
+        tile_pad: 8,
+        output_format: UpscaleOutputFormat::Png,
+        ..UpscaleOptions::default()
+    };
+    let opts_map = match serde_json::to_value(&opts).expect("serialize opts") {
+        Value::Object(map) => map,
+        _ => unreachable!(),
+    };
+
+    let handle = enqueue_upscale_job_with_runtime(
+        &queue,
+        &store,
+        &manager,
+        &runtime,
+        JobPayload {
+            inputs: vec![input_path.to_string_lossy().into_owned()],
+            output_dir: Some(out_dir.to_string_lossy().into_owned()),
+            options: opts_map,
+        },
+        emitter.clone(),
+    )
+    .expect("enqueue cancellable upscale");
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let emitter_trait: Arc<dyn ProgressEmitter> = emitter.clone();
+    assert!(queue.cancel_job(&handle.job_id, &emitter_trait));
+
+    let status = wait_for_terminal_job(&queue, &handle.job_id, Duration::from_secs(5)).await;
+    assert_eq!(status, JobStatus::Cancelled);
+    assert!(factory.calls.load(Ordering::SeqCst) < 9);
+    let written_files = fs::read_dir(&out_dir)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(written_files, 0);
+}
+
+fn encode_test_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn write_gray_mask_png(path: &Path, width: u32, height: u32, fill_center: bool) {
+    let mut mask = GrayImage::from_pixel(width, height, Luma([0]));
+    if fill_center {
+        for y in (height / 4)..((height * 3) / 4) {
+            for x in (width / 4)..((width * 3) / 4) {
+                mask.put_pixel(x, y, Luma([255]));
+            }
+        }
+    }
+    DynamicImage::ImageLuma8(mask)
+        .save_with_format(path, ImageFormat::Png)
+        .expect("save gray mask png");
+}
+
+fn encode_alpha_mask_png_data_url(width: u32, height: u32, fill_center: bool) -> String {
+    let mut rgba = RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 0]));
+    if fill_center {
+        for y in (height / 4)..((height * 3) / 4) {
+            for x in (width / 4)..((width * 3) / 4) {
+                rgba.put_pixel(x, y, Rgba([236, 72, 153, 255]));
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut bytes);
+    DynamicImage::ImageRgba8(rgba)
+        .write_to(&mut cursor, ImageFormat::Png)
+        .expect("encode alpha mask png");
+    format!("data:image/png;base64,{}", encode_test_base64(&bytes))
+}
+
+struct MockInpaintSession {
+    delay: Duration,
+    calls: Arc<AtomicUsize>,
+}
+
+impl InpaintSession for MockInpaintSession {
+    fn run_inpaint(
+        &mut self,
+        crop_rgb: &RgbImage,
+        crop_mask: &GrayImage,
+        _spec: &InpaintModelSpec,
+    ) -> Result<RgbImage, OrtInferenceError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if !self.delay.is_zero() {
+            std::thread::sleep(self.delay);
+        }
+        let mut out = crop_rgb.clone();
+        for (x, y, px) in out.enumerate_pixels_mut() {
+            if crop_mask.get_pixel(x, y).0[0] >= 128 {
+                *px = Rgb([15, 15, 15]);
+            }
+        }
+        Ok(out)
+    }
+}
+
+#[derive(Clone)]
+struct MockInpaintOrtFactory {
+    delay: Duration,
+    calls: Arc<AtomicUsize>,
+}
+
+impl MockInpaintOrtFactory {
+    fn new(delay: Duration) -> Self {
+        Self {
+            delay,
+            calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl OrtSessionFactory for MockInpaintOrtFactory {
+    type Session = MockInpaintSession;
+
+    fn directml_supported(&self) -> bool {
+        false
+    }
+
+    fn create_session(
+        &self,
+        _model_path: &Path,
+        _provider: ActiveExecutionProvider,
+        _config: &OrtRuntimeConfig,
+    ) -> Result<Self::Session, String> {
+        Ok(MockInpaintSession {
+            delay: self.delay,
+            calls: self.calls.clone(),
+        })
+    }
+}
+
+#[test]
+fn validate_inpaint_payload_enforces_single_input_and_exclusive_mask_source() {
+    let empty = JobPayload::default();
+    assert!(matches!(
+        validate_inpaint_payload(&empty),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let multi = JobPayload {
+        inputs: vec!["a.png".to_string(), "b.png".to_string()],
+        output_dir: None,
+        options: Map::new(),
+    };
+    assert!(matches!(
+        validate_inpaint_payload(&multi),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let missing_mask = JobPayload {
+        inputs: vec!["a.png".to_string()],
+        output_dir: None,
+        options: Map::new(),
+    };
+    assert!(matches!(
+        validate_inpaint_payload(&missing_mask),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let mut both_masks = Map::new();
+    both_masks.insert(
+        "mask_path".to_string(),
+        Value::String("mask.png".to_string()),
+    );
+    both_masks.insert(
+        "mask_png_base64".to_string(),
+        Value::String("AAAA".to_string()),
+    );
+    let conflict = JobPayload {
+        inputs: vec!["a.png".to_string()],
+        output_dir: None,
+        options: both_masks,
+    };
+    assert!(matches!(
+        validate_inpaint_payload(&conflict),
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let mut valid_opts = Map::new();
+    valid_opts.insert(
+        "mask_path".to_string(),
+        Value::String("mask.png".to_string()),
+    );
+    let valid = JobPayload {
+        inputs: vec!["a.png".to_string()],
+        output_dir: None,
+        options: valid_opts,
+    };
+    let (_, source) = validate_inpaint_payload(&valid).expect("valid inpaint payload");
+    assert_eq!(source, EraseMaskSource::Path(PathBuf::from("mask.png")));
+}
+
+#[tokio::test]
+async fn enqueue_inpaint_job_ingests_mask_path_and_writes_output() {
+    let (temp, store, manager) = setup_model_env(ModelFeature::EraseObject, MIGAN_MODEL_ID, true);
+    let factory = MockInpaintOrtFactory::new(Duration::ZERO);
+    let runtime = OrtRuntimeCore::with_factory(
+        store.clone(),
+        manager.clone(),
+        OrtRuntimeConfig::default(),
+        factory.clone(),
+    );
+    let queue = JobQueue::new(1);
+    let emitter = Arc::new(RecordingJobEmitter::default());
+
+    let input_path = temp.path().join("scene.png");
+    let mask_path = temp.path().join("mask.png");
+    let out_dir = temp.path().join("out");
+    write_subject_png(&input_path, 32, 32);
+    write_gray_mask_png(&mask_path, 32, 32, true);
+
+    let mut options = Map::new();
+    options.insert(
+        "mask_path".to_string(),
+        Value::String(mask_path.to_string_lossy().into_owned()),
+    );
+
+    let handle = enqueue_inpaint_job_with_runtime(
+        &queue,
+        &store,
+        &manager,
+        &runtime,
+        JobPayload {
+            inputs: vec![input_path.to_string_lossy().into_owned()],
+            output_dir: Some(out_dir.to_string_lossy().into_owned()),
+            options,
+        },
+        emitter.clone(),
+    )
+    .expect("enqueue inpaint job via mask_path");
+
+    let status = wait_for_terminal_job(&queue, &handle.job_id, Duration::from_secs(5)).await;
+    assert_eq!(status, JobStatus::Completed);
+
+    let completed = emitter
+        .snapshot()
+        .into_iter()
+        .find(|e| e.status == JobStatus::Completed)
+        .expect("completed event");
+    let item: EraseItemResult =
+        serde_json::from_value(Value::Object(completed.result.expect("result")))
+            .expect("deserialize EraseItemResult");
+    assert_eq!(item.width, 32);
+    assert_eq!(item.height, 32);
+    assert!(item.mask_coverage > 0.0);
+    let output_path = PathBuf::from(item.output_path.expect("output path"));
+    assert!(output_path.is_file());
+    assert_eq!(factory.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn enqueue_inpaint_job_ingests_data_url_alpha_png_base64_mask() {
+    let (temp, store, manager) = setup_model_env(ModelFeature::EraseObject, MIGAN_MODEL_ID, true);
+    let factory = MockInpaintOrtFactory::new(Duration::ZERO);
+    let runtime = OrtRuntimeCore::with_factory(
+        store.clone(),
+        manager.clone(),
+        OrtRuntimeConfig::default(),
+        factory.clone(),
+    );
+    let queue = JobQueue::new(1);
+    let emitter = Arc::new(RecordingJobEmitter::default());
+
+    let input_path = temp.path().join("scene_b64.png");
+    let out_dir = temp.path().join("out");
+    write_subject_png(&input_path, 32, 32);
+
+    let mut options = Map::new();
+    options.insert(
+        "mask_png_base64".to_string(),
+        Value::String(encode_alpha_mask_png_data_url(32, 32, true)),
+    );
+
+    let handle = enqueue_inpaint_job_with_runtime(
+        &queue,
+        &store,
+        &manager,
+        &runtime,
+        JobPayload {
+            inputs: vec![input_path.to_string_lossy().into_owned()],
+            output_dir: Some(out_dir.to_string_lossy().into_owned()),
+            options,
+        },
+        emitter.clone(),
+    )
+    .expect("enqueue inpaint job via mask_png_base64");
+
+    let status = wait_for_terminal_job(&queue, &handle.job_id, Duration::from_secs(5)).await;
+    assert_eq!(status, JobStatus::Completed);
+
+    let completed = emitter
+        .snapshot()
+        .into_iter()
+        .find(|e| e.status == JobStatus::Completed)
+        .expect("completed event");
+    let item: EraseItemResult =
+        serde_json::from_value(Value::Object(completed.result.expect("result")))
+            .expect("deserialize EraseItemResult");
+    assert_eq!(item.width, 32);
+    assert_eq!(item.height, 32);
+    assert!((item.mask_coverage - 0.25).abs() < 0.01);
+    assert!(PathBuf::from(item.output_path.expect("output path")).is_file());
+}
+
+#[tokio::test]
+async fn enqueue_inpaint_job_rejects_mismatched_empty_malformed_mask_and_missing_model() {
+    let (temp, store, manager) = setup_model_env(ModelFeature::EraseObject, MIGAN_MODEL_ID, true);
+    let factory = MockInpaintOrtFactory::new(Duration::ZERO);
+    let runtime = OrtRuntimeCore::with_factory(
+        store.clone(),
+        manager.clone(),
+        OrtRuntimeConfig::default(),
+        factory.clone(),
+    );
+    let queue = JobQueue::new(1);
+
+    let input_path = temp.path().join("scene_err.png");
+    write_subject_png(&input_path, 32, 32);
+
+    // 1) Mismatched dimensions -> ErrValidation
+    let wrong_mask = temp.path().join("wrong_dim.png");
+    write_gray_mask_png(&wrong_mask, 16, 16, true);
+    let emitter_dim = Arc::new(RecordingJobEmitter::default());
+    let mut opts_dim = Map::new();
+    opts_dim.insert(
+        "mask_path".to_string(),
+        Value::String(wrong_mask.to_string_lossy().into_owned()),
+    );
+    let h_dim = enqueue_inpaint_job_with_runtime(
+        &queue,
+        &store,
+        &manager,
+        &runtime,
+        JobPayload {
+            inputs: vec![input_path.to_string_lossy().into_owned()],
+            output_dir: None,
+            options: opts_dim,
+        },
+        emitter_dim.clone(),
+    )
+    .expect("enqueue wrong dim");
+    assert_eq!(
+        wait_for_terminal_job(&queue, &h_dim.job_id, Duration::from_secs(5)).await,
+        JobStatus::Failed
+    );
+    assert_eq!(
+        emitter_dim
+            .snapshot()
+            .into_iter()
+            .find(|e| e.status == JobStatus::Failed)
+            .and_then(|e| e.error_code)
+            .as_deref(),
+        Some("ErrValidation")
+    );
+
+    // 2) Empty all-zero mask -> ErrValidation
+    let emitter_empty = Arc::new(RecordingJobEmitter::default());
+    let mut opts_empty = Map::new();
+    opts_empty.insert(
+        "mask_png_base64".to_string(),
+        Value::String(encode_alpha_mask_png_data_url(32, 32, false)),
+    );
+    let h_empty = enqueue_inpaint_job_with_runtime(
+        &queue,
+        &store,
+        &manager,
+        &runtime,
+        JobPayload {
+            inputs: vec![input_path.to_string_lossy().into_owned()],
+            output_dir: None,
+            options: opts_empty,
+        },
+        emitter_empty.clone(),
+    )
+    .expect("enqueue empty mask");
+    assert_eq!(
+        wait_for_terminal_job(&queue, &h_empty.job_id, Duration::from_secs(5)).await,
+        JobStatus::Failed
+    );
+    assert_eq!(
+        emitter_empty
+            .snapshot()
+            .into_iter()
+            .find(|e| e.status == JobStatus::Failed)
+            .and_then(|e| e.error_code)
+            .as_deref(),
+        Some("ErrValidation")
+    );
+
+    // 3) Malformed base64 -> ErrValidation
+    let emitter_bad = Arc::new(RecordingJobEmitter::default());
+    let mut opts_bad = Map::new();
+    opts_bad.insert(
+        "mask_png_base64".to_string(),
+        Value::String("not-valid-base64!!!".to_string()),
+    );
+    let h_bad = enqueue_inpaint_job_with_runtime(
+        &queue,
+        &store,
+        &manager,
+        &runtime,
+        JobPayload {
+            inputs: vec![input_path.to_string_lossy().into_owned()],
+            output_dir: None,
+            options: opts_bad,
+        },
+        emitter_bad.clone(),
+    )
+    .expect("enqueue bad base64");
+    assert_eq!(
+        wait_for_terminal_job(&queue, &h_bad.job_id, Duration::from_secs(5)).await,
+        JobStatus::Failed
+    );
+    assert_eq!(
+        emitter_bad
+            .snapshot()
+            .into_iter()
+            .find(|e| e.status == JobStatus::Failed)
+            .and_then(|e| e.error_code)
+            .as_deref(),
+        Some("ErrValidation")
+    );
+    assert_eq!(factory.calls.load(Ordering::SeqCst), 0);
+
+    // 4) Missing model -> ErrModelMissing
+    let (temp_missing, store_missing, manager_missing) =
+        setup_model_env(ModelFeature::EraseObject, MIGAN_MODEL_ID, false);
+    let runtime_missing = OrtRuntimeCore::with_factory(
+        store_missing.clone(),
+        manager_missing.clone(),
+        OrtRuntimeConfig::default(),
+        MockInpaintOrtFactory::new(Duration::ZERO),
+    );
+    let queue_missing = JobQueue::new(1);
+    let emitter_missing = Arc::new(RecordingJobEmitter::default());
+    let missing_input = temp_missing.path().join("missing.png");
+    write_subject_png(&missing_input, 32, 32);
+    let mut opts_missing = Map::new();
+    opts_missing.insert(
+        "mask_png_base64".to_string(),
+        Value::String(encode_alpha_mask_png_data_url(32, 32, true)),
+    );
+    let h_missing = enqueue_inpaint_job_with_runtime(
+        &queue_missing,
+        &store_missing,
+        &manager_missing,
+        &runtime_missing,
+        JobPayload {
+            inputs: vec![missing_input.to_string_lossy().into_owned()],
+            output_dir: None,
+            options: opts_missing,
+        },
+        emitter_missing.clone(),
+    )
+    .expect("enqueue missing model inpaint");
+    assert_eq!(
+        wait_for_terminal_job(&queue_missing, &h_missing.job_id, Duration::from_secs(5)).await,
+        JobStatus::Failed
+    );
+    assert_eq!(
+        emitter_missing
+            .snapshot()
+            .into_iter()
+            .find(|e| e.status == JobStatus::Failed)
+            .and_then(|e| e.error_code)
+            .as_deref(),
+        Some("ErrModelMissing")
+    );
+}
+
+#[tokio::test]
+async fn enqueue_inpaint_job_cancels_without_writing_output() {
+    let (temp, store, manager) = setup_model_env(ModelFeature::EraseObject, MIGAN_MODEL_ID, true);
+    let factory = MockInpaintOrtFactory::new(Duration::from_millis(120));
+    let runtime = OrtRuntimeCore::with_factory(
+        store.clone(),
+        manager.clone(),
+        OrtRuntimeConfig::default(),
+        factory,
+    );
+    let queue = JobQueue::new(1);
+    let emitter = Arc::new(RecordingJobEmitter::default());
+
+    let input_path = temp.path().join("cancel_inpaint.png");
+    let out_dir = temp.path().join("out");
+    write_subject_png(&input_path, 32, 32);
+
+    let mut options = Map::new();
+    options.insert(
+        "mask_png_base64".to_string(),
+        Value::String(encode_alpha_mask_png_data_url(32, 32, true)),
+    );
+
+    let handle = enqueue_inpaint_job_with_runtime(
+        &queue,
+        &store,
+        &manager,
+        &runtime,
+        JobPayload {
+            inputs: vec![input_path.to_string_lossy().into_owned()],
+            output_dir: Some(out_dir.to_string_lossy().into_owned()),
+            options,
+        },
+        emitter.clone(),
+    )
+    .expect("enqueue cancellable inpaint");
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let emitter_trait: Arc<dyn ProgressEmitter> = emitter.clone();
+    assert!(queue.cancel_job(&handle.job_id, &emitter_trait));
+
+    let status = wait_for_terminal_job(&queue, &handle.job_id, Duration::from_secs(5)).await;
+    assert_eq!(status, JobStatus::Cancelled);
+    let written_files = fs::read_dir(&out_dir)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(written_files, 0);
 }
