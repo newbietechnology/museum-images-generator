@@ -11,7 +11,7 @@ use museum_image_generator_lib::services::model_manager::download::DiskSpaceChec
 use museum_image_generator_lib::services::runtime_manager::{
     DefaultRuntimeArchiveExtractor, RuntimeArchiveExtractor, RuntimeDownloadEmitter,
     RuntimeManager, RuntimeManagerDependencies, evaluate_runtime_compatibility,
-    load_embedded_runtime_manifest, parse_and_validate_runtime_manifest,
+    load_embedded_runtime_manifest, parse_and_validate_runtime_manifest, recommend_runtime_backend,
 };
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -271,6 +271,7 @@ fn hardware_compatibility_matrix_matches_gpu_vendor_vram_and_simd() {
             vendor: GpuVendor::Nvidia,
             vram_mb: Some(12288),
             hardware_accelerated: true,
+            adapter_index: Some(0),
         }],
         vec!["x86_64", "AVX", "AVX2"],
         true,
@@ -292,6 +293,7 @@ fn hardware_compatibility_matrix_matches_gpu_vendor_vram_and_simd() {
             vendor: GpuVendor::Amd,
             vram_mb: Some(2048),
             hardware_accelerated: true,
+            adapter_index: Some(0),
         }],
         vec!["x86_64", "AVX"],
         true,
@@ -751,6 +753,187 @@ async fn http_404_download_returns_actionable_validation_error() {
         }
         other => panic!("expected ErrValidation for HTTP 404, got {other:?}"),
     }
+
+    server.abort();
+}
+
+#[test]
+fn recommend_runtime_backend_aligns_with_gpu_vendor_vram_and_compute_mode() {
+    let nvidia_survey = mock_survey(
+        vec![GpuInfo {
+            name: "NVIDIA GeForce RTX 4060".into(),
+            vendor: GpuVendor::Nvidia,
+            vram_mb: Some(8192),
+            hardware_accelerated: true,
+            adapter_index: Some(0),
+        }],
+        vec!["x86_64", "AVX2"],
+        true,
+    );
+    assert_eq!(
+        recommend_runtime_backend(&nvidia_survey, ExecutionProvider::Auto),
+        RuntimeBackendType::Cuda
+    );
+    assert_eq!(
+        recommend_runtime_backend(&nvidia_survey, ExecutionProvider::Cpu),
+        RuntimeBackendType::Cpu
+    );
+
+    let amd_survey = mock_survey(
+        vec![GpuInfo {
+            name: "AMD Radeon RX 7700 XT".into(),
+            vendor: GpuVendor::Amd,
+            vram_mb: Some(12288),
+            hardware_accelerated: true,
+            adapter_index: Some(0),
+        }],
+        vec!["x86_64", "AVX2"],
+        true,
+    );
+    assert_eq!(
+        recommend_runtime_backend(&amd_survey, ExecutionProvider::Auto),
+        RuntimeBackendType::Rocm
+    );
+
+    let intel_survey = mock_survey(
+        vec![GpuInfo {
+            name: "Intel Iris Xe Graphics".into(),
+            vendor: GpuVendor::Intel,
+            vram_mb: Some(2048),
+            hardware_accelerated: true,
+            adapter_index: Some(0),
+        }],
+        vec!["x86_64", "AVX2"],
+        true,
+    );
+    assert_eq!(
+        recommend_runtime_backend(&intel_survey, ExecutionProvider::Auto),
+        RuntimeBackendType::Vulkan
+    );
+
+    let cpu_only_survey = mock_survey(vec![], vec!["x86_64"], false);
+    assert_eq!(
+        recommend_runtime_backend(&cpu_only_survey, ExecutionProvider::Auto),
+        RuntimeBackendType::Cpu
+    );
+}
+
+#[tokio::test]
+async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
+    use museum_image_generator_lib::model::settings::AppSettings;
+
+    let archive = build_stored_zip(&[("llama-server.exe", b"stub-bin")]);
+    let sha = sha256_hex(&archive);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let archive_clone = archive.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let payload = archive_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(&payload).await;
+            });
+        }
+    });
+
+    let temp = TempDirGuard::new("resolve-active");
+    let cpu_entry = RuntimeManifestEntry {
+        id: "llama-cpp-cpu-win-x64".into(),
+        name: "CPU llama.cpp".into(),
+        format: RuntimeFormat::Gguf,
+        backend_type: RuntimeBackendType::Cpu,
+        channel: RuntimeChannel::Stable,
+        version: "b13718".into(),
+        description: "CPU".into(),
+        release_notes: "Notes".into(),
+        url: format!("http://{addr}/cpu.zip"),
+        sha256: sha.clone(),
+        size_bytes: archive.len() as u64,
+        license: "MIT".into(),
+        archive_filename: "cpu.zip".into(),
+        entrypoint_binary: "llama-server.exe".into(),
+        required_simd: vec!["x86_64".into()],
+        min_vram_mb: 0,
+    };
+    let cuda_entry = RuntimeManifestEntry {
+        id: "llama-cpp-cuda-win-x64".into(),
+        name: "CUDA llama.cpp".into(),
+        backend_type: RuntimeBackendType::Cuda,
+        url: format!("http://{addr}/cuda.zip"),
+        archive_filename: "cuda.zip".into(),
+        min_vram_mb: 4096,
+        ..cpu_entry.clone()
+    };
+
+    let nvidia_survey = mock_survey(
+        vec![GpuInfo {
+            name: "NVIDIA GeForce RTX 4070".into(),
+            vendor: GpuVendor::Nvidia,
+            vram_mb: Some(12288),
+            hardware_accelerated: true,
+            adapter_index: Some(0),
+        }],
+        vec!["x86_64", "AVX2"],
+        true,
+    );
+
+    let manager = RuntimeManager::with_dependencies(
+        temp.path.join("runtimes"),
+        RuntimeManagerDependencies {
+            manifest_override: Some(RuntimeManifest {
+                manifest_version: 2,
+                updated_at: "2026-12-26T10:00:00Z".into(),
+                runtimes: vec![cpu_entry.clone(), cuda_entry.clone()],
+            }),
+            hardware_override: Some(nvidia_survey),
+            disk_checker: Arc::new(FixedDiskChecker(10 * 1024 * 1024)),
+            emitter: Arc::new(RecordingEmitter::default()),
+            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
+            http_client: reqwest::Client::new(),
+        },
+    );
+
+    manager
+        .install_runtime(&cpu_entry.id, Some(RuntimeChannel::Stable))
+        .await
+        .expect("install cpu");
+
+    // Only CPU installed on NVIDIA host: Auto falls back cleanly to CPU with fallback_to_cpu = true.
+    let mut settings = AppSettings::default();
+    let fallback = manager
+        .resolve_active_runtime(RuntimeFormat::Gguf, &settings)
+        .expect("resolve fallback");
+    assert_eq!(fallback.pack.id, cpu_entry.id);
+    assert_eq!(fallback.recommended_backend, RuntimeBackendType::Cuda);
+    assert!(fallback.fallback_to_cpu);
+
+    // Install CUDA: Auto now selects recommended CUDA pack; Cpu mode still forces CPU pack.
+    manager
+        .install_runtime(&cuda_entry.id, Some(RuntimeChannel::Stable))
+        .await
+        .expect("install cuda");
+    let auto_sel = manager
+        .resolve_active_runtime(RuntimeFormat::Gguf, &settings)
+        .expect("resolve auto cuda");
+    assert_eq!(auto_sel.pack.id, cuda_entry.id);
+    assert!(!auto_sel.fallback_to_cpu);
+
+    settings.execution_provider = ExecutionProvider::Cpu;
+    let cpu_sel = manager
+        .resolve_active_runtime(RuntimeFormat::Gguf, &settings)
+        .expect("resolve forced cpu");
+    assert_eq!(cpu_sel.pack.id, cpu_entry.id);
+    assert!(!cpu_sel.fallback_to_cpu);
 
     server.abort();
 }

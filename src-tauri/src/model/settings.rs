@@ -55,6 +55,69 @@ pub enum ConflictPolicy {
     Skip,
 }
 
+/// Resource-tuning profile controlling local AI threading, session caching, idle unload, and tile budgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformanceProfile {
+    /// Minimize RAM/VRAM and CPU usage (`Hemat`).
+    Eco,
+    /// Balanced throughput and multitasking (`Seimbang`, default).
+    #[default]
+    Balanced,
+    /// Maximize throughput and quality within safe OOM guards (`Ultra Tinggi`).
+    Ultra,
+}
+
+/// Effective runtime resource budgets derived from a [`PerformanceProfile`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PerformanceBudget {
+    pub max_cached_sessions: usize,
+    pub idle_timeout_secs: u64,
+    pub max_cpu_threads: usize,
+    pub upscale_gpu_tile_size: u32,
+    pub upscale_cpu_tile_size: u32,
+    pub max_concurrent_jobs_cap: u8,
+}
+
+impl PerformanceProfile {
+    /// Computes concrete session cache, idle timeout, CPU thread, tile, and concurrency budgets.
+    pub fn budget(self, logical_cores: usize) -> PerformanceBudget {
+        let cores = logical_cores.max(1);
+        match self {
+            Self::Eco => PerformanceBudget {
+                max_cached_sessions: 1,
+                idle_timeout_secs: 30,
+                max_cpu_threads: (cores / 2).clamp(1, 2),
+                upscale_gpu_tile_size: 256,
+                upscale_cpu_tile_size: 128,
+                max_concurrent_jobs_cap: 1,
+            },
+            Self::Balanced => PerformanceBudget {
+                max_cached_sessions: 2,
+                idle_timeout_secs: 120,
+                max_cpu_threads: ((cores * 3) / 4).max(1).min(cores).min(6),
+                upscale_gpu_tile_size: 512,
+                upscale_cpu_tile_size: 256,
+                max_concurrent_jobs_cap: 2,
+            },
+            Self::Ultra => PerformanceBudget {
+                max_cached_sessions: 3,
+                idle_timeout_secs: 300,
+                max_cpu_threads: cores.clamp(1, 16),
+                upscale_gpu_tile_size: 768,
+                upscale_cpu_tile_size: 384,
+                max_concurrent_jobs_cap: MAX_CONCURRENT_JOBS,
+            },
+        }
+    }
+
+    /// Computes effective concurrent worker count bounded by both user setting and profile cap.
+    pub fn effective_concurrent_jobs(self, configured: u8) -> usize {
+        let cap = self.budget(1).max_concurrent_jobs_cap;
+        usize::from(configured.min(cap).max(MIN_CONCURRENT_JOBS))
+    }
+}
+
 /// Output directory, naming, and collision preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -85,6 +148,7 @@ pub struct AppSettings {
     pub locale: Locale,
     pub font_size: FontSize,
     pub execution_provider: ExecutionProvider,
+    pub performance_profile: PerformanceProfile,
     /// Canonical base directory used for storing and loading downloaded AI models.
     pub model_storage_dir: Option<String>,
     /// Active default model ID overrides keyed by feature slot (`remove_bg`, `upscale`, etc.).
@@ -106,6 +170,7 @@ impl Default for AppSettings {
             locale: Locale::default(),
             font_size: FontSize::default(),
             execution_provider: ExecutionProvider::default(),
+            performance_profile: PerformanceProfile::default(),
             model_storage_dir: None,
             default_models: BTreeMap::new(),
             active_runtimes: BTreeMap::new(),
@@ -135,6 +200,7 @@ pub struct PartialAppSettings {
     pub locale: Option<Locale>,
     pub font_size: Option<FontSize>,
     pub execution_provider: Option<ExecutionProvider>,
+    pub performance_profile: Option<PerformanceProfile>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub model_storage_dir: Option<Option<String>>,
     pub default_models: Option<BTreeMap<String, String>>,
@@ -161,6 +227,9 @@ impl AppSettings {
         }
         if let Some(execution_provider) = patch.execution_provider {
             next.execution_provider = execution_provider;
+        }
+        if let Some(performance_profile) = patch.performance_profile {
+            next.performance_profile = performance_profile;
         }
         if let Some(model_storage_dir) = patch.model_storage_dir {
             next.model_storage_dir = model_storage_dir.map(|p| p.trim().to_string());

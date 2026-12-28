@@ -3,7 +3,7 @@ use crate::model::image::{ImageInfo, RgbColor};
 use crate::services::file_ops::write_bytes_atomically;
 use image::codecs::gif::GifDecoder;
 use image::codecs::jpeg::JpegEncoder;
-use image::codecs::png::PngEncoder;
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::FilterType;
 use image::{
     AnimationDecoder, ColorType, DynamicImage, ImageEncoder, ImageFormat, ImageReader, Limits, Rgb,
@@ -568,6 +568,40 @@ pub fn encode_jpeg_mozjpeg(
             "MozJPEG encoder aborted with an internal codec error".to_string(),
         )),
     }
+}
+
+/// Encodes a valid lossless PNG quickly using fast DEFLATE compression without heavy `oxipng`
+/// re-optimization (used by `/enhance` when no explicit `png_optimization_level` is requested).
+pub fn encode_png_fast(image: &DynamicImage) -> Result<Vec<u8>, AppError> {
+    let mut bytes = Vec::new();
+    let encoder =
+        PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, PngFilterType::Sub);
+    if image.color().has_alpha() {
+        let rgba = image.to_rgba8();
+        encoder
+            .write_image(
+                rgba.as_raw(),
+                rgba.width(),
+                rgba.height(),
+                ColorType::Rgba8.into(),
+            )
+            .map_err(|err| {
+                AppError::ErrImageDecode(format!("Failed to encode fast PNG buffer: {err}"))
+            })?;
+    } else {
+        let rgb = image.to_rgb8();
+        encoder
+            .write_image(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                ColorType::Rgb8.into(),
+            )
+            .map_err(|err| {
+                AppError::ErrImageDecode(format!("Failed to encode fast PNG buffer: {err}"))
+            })?;
+    }
+    Ok(bytes)
 }
 
 /// Encodes and optimizes a lossless PNG buffer via `oxipng`.

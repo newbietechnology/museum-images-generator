@@ -1,10 +1,12 @@
 use crate::model::error::AppError;
-use crate::model::provider::{GpuVendor, HardwareSurvey};
+use crate::model::provider::{ExecutionProvider, GpuVendor, HardwareSurvey};
 use crate::model::runtime::{
     RUNTIME_DOWNLOAD_PROGRESS_EVENT, RuntimeBackendType, RuntimeChannel, RuntimeCompatibility,
-    RuntimeDownloadProgressEvent, RuntimeDownloadStatus, RuntimeInstallStatus, RuntimeManifest,
-    RuntimeManifestEntry, RuntimeManifestSource, RuntimePackInfo, RuntimeUpdateInfo,
+    RuntimeDownloadProgressEvent, RuntimeDownloadStatus, RuntimeFormat, RuntimeInstallStatus,
+    RuntimeManifest, RuntimeManifestEntry, RuntimeManifestSource, RuntimePackInfo,
+    RuntimeUpdateInfo,
 };
+use crate::model::settings::AppSettings;
 use crate::services::file_ops::write_bytes_atomically;
 use crate::services::hardware::survey_hardware;
 use crate::services::logger::{LogLevel, log_backend};
@@ -350,6 +352,80 @@ impl RuntimeManager {
         }
 
         Ok(results)
+    }
+
+    /// Resolves the best installed, compatible runtime pack for `format`, honoring
+    /// `settings.execution_provider` (`Cpu` forces CPU-only; `Auto`/`DirectMl` prefers active
+    /// compatible GPU pack -> hardware-recommended GPU pack -> Vulkan -> CPU fallback).
+    pub fn resolve_active_runtime(
+        &self,
+        format: RuntimeFormat,
+        settings: &AppSettings,
+    ) -> Result<ResolvedRuntimeSelection, AppError> {
+        let survey = self.hardware_survey();
+        let recommended_backend = recommend_runtime_backend(&survey, settings.execution_provider);
+        let active_id = settings
+            .active_runtimes
+            .get(format.as_str())
+            .map(String::as_str);
+        let packs = self.list_runtimes(Some(settings.runtime_update_channel), active_id)?;
+
+        let installed_compatible: Vec<RuntimePackInfo> = packs
+            .into_iter()
+            .filter(|pack| {
+                pack.format == format
+                    && pack.compatibility == RuntimeCompatibility::Compatible
+                    && matches!(
+                        pack.status,
+                        RuntimeInstallStatus::Installed | RuntimeInstallStatus::UpdateAvailable
+                    )
+                    && pack.entrypoint_path.is_some()
+            })
+            .collect();
+
+        if settings.execution_provider == ExecutionProvider::Cpu {
+            let cpu_pack = installed_compatible
+                .into_iter()
+                .find(|pack| pack.backend_type == RuntimeBackendType::Cpu)
+                .ok_or_else(|| {
+                    AppError::ErrModelMissing(format!("{}-cpu-runtime", format.as_str()))
+                })?;
+            return Ok(ResolvedRuntimeSelection {
+                pack: cpu_pack,
+                recommended_backend,
+                fallback_to_cpu: false,
+            });
+        }
+
+        let selected = installed_compatible
+            .iter()
+            .find(|pack| pack.is_active)
+            .or_else(|| {
+                installed_compatible
+                    .iter()
+                    .find(|pack| pack.backend_type == recommended_backend)
+            })
+            .or_else(|| {
+                installed_compatible
+                    .iter()
+                    .find(|pack| pack.backend_type == RuntimeBackendType::Vulkan)
+            })
+            .or_else(|| {
+                installed_compatible
+                    .iter()
+                    .find(|pack| pack.backend_type == RuntimeBackendType::Cpu)
+            })
+            .cloned()
+            .ok_or_else(|| AppError::ErrModelMissing(format!("{}-runtime", format.as_str())))?;
+
+        let fallback_to_cpu = selected.backend_type == RuntimeBackendType::Cpu
+            && recommended_backend != RuntimeBackendType::Cpu;
+
+        Ok(ResolvedRuntimeSelection {
+            pack: selected,
+            recommended_backend,
+            fallback_to_cpu,
+        })
     }
 
     /// Returns the active installed record for `runtime_id`, if present and verified on disk.
@@ -835,6 +911,52 @@ impl RuntimeManager {
         bytes.push(b'\n');
         write_bytes_atomically(&target, &bytes)
     }
+}
+
+/// Outcome of resolving the optimal installed runtime pack for a model format and compute mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRuntimeSelection {
+    pub pack: RuntimePackInfo,
+    pub recommended_backend: RuntimeBackendType,
+    pub fallback_to_cpu: bool,
+}
+
+/// Recommends the optimal `llama.cpp` backend (`CUDA` / `ROCm` / `Vulkan` / `CPU`) for the
+/// detected host hardware while respecting the user's configured `execution_provider`.
+pub fn recommend_runtime_backend(
+    survey: &HardwareSurvey,
+    execution_provider: ExecutionProvider,
+) -> RuntimeBackendType {
+    if execution_provider == ExecutionProvider::Cpu {
+        return RuntimeBackendType::Cpu;
+    }
+
+    let hw_gpus: Vec<_> = survey
+        .gpus
+        .iter()
+        .filter(|gpu| gpu.hardware_accelerated)
+        .collect();
+
+    if hw_gpus
+        .iter()
+        .any(|gpu| gpu.vendor == GpuVendor::Nvidia && gpu.vram_mb.unwrap_or(u64::MAX) >= 4096)
+    {
+        return RuntimeBackendType::Cuda;
+    }
+    if hw_gpus
+        .iter()
+        .any(|gpu| gpu.vendor == GpuVendor::Amd && gpu.vram_mb.unwrap_or(u64::MAX) >= 4096)
+    {
+        return RuntimeBackendType::Rocm;
+    }
+    if hw_gpus
+        .iter()
+        .any(|gpu| gpu.vram_mb.unwrap_or(u64::MAX) >= 2048)
+    {
+        return RuntimeBackendType::Vulkan;
+    }
+
+    RuntimeBackendType::Cpu
 }
 
 /// Evaluates whether `entry` is compatible with the surveyed host CPU and GPUs (`FR-SET-08`, `FR-SET-09`).

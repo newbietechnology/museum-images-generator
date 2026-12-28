@@ -1,12 +1,12 @@
 use crate::features::upscale::dto::{
-    DEFAULT_CPU_TILE_SIZE, DEFAULT_GPU_TILE_SIZE, DEFAULT_UPSCALE_MODEL_ID,
-    MAX_UPSCALE_OUTPUT_DIMENSION, UpscaleItemResult, UpscaleMemoryResult, UpscaleModelProfile,
-    UpscaleOptions, UpscaleOutputFormat, UpscaleScale, UpscaleTileProgress, UpscaleWarning,
+    DEFAULT_CPU_TILE_SIZE, DEFAULT_UPSCALE_MODEL_ID, MAX_UPSCALE_OUTPUT_DIMENSION,
+    UpscaleItemResult, UpscaleMemoryResult, UpscaleModelProfile, UpscaleOptions,
+    UpscaleOutputFormat, UpscaleScale, UpscaleTileProgress, UpscaleWarning,
 };
 use crate::features::upscale::pipeline::{
-    UpscaleModelSpec, extract_non_opaque_alpha, postprocess_rgb_tile_tensor,
-    preprocess_rgb_tile_to_nchw_f32, recombine_rgb_and_alpha, resize_rgb_lanczos3,
-    upscale_alpha_lanczos3,
+    UpscaleModelSpec, compute_padded_window_dims, compute_static_sub_tile,
+    extract_non_opaque_alpha, postprocess_rgb_tile_tensor, preprocess_rgb_tile_to_nchw_f32,
+    recombine_rgb_and_alpha, resize_rgb_lanczos3, upscale_alpha_lanczos3,
 };
 use crate::features::upscale::tiling::run_tiled_upscale_controlled;
 use crate::model::catalog::ModelFeature;
@@ -20,21 +20,23 @@ use crate::services::file_ops::{
     OutputNamingOptions, OutputPathResolution, commit_output_atomically, ensure_writable_dir,
 };
 use crate::services::image_ops::{
-    ExtractedMetadata, MAX_WEBP_DIMENSION, encode_jpeg_mozjpeg, encode_png_oxipng,
+    ExtractedMetadata, MAX_WEBP_DIMENSION, encode_jpeg_mozjpeg, encode_png_fast, encode_png_oxipng,
     encode_webp_libwebp, is_animated_gif, is_multipage_tiff, normalize_to_srgb8,
     open_validated_reader, supported_format_name, validate_dimensions, validate_input_path,
 };
 use crate::services::job_queue::{JobContext, JobResultMap};
+use crate::services::logger::{LogLevel, log_backend};
 use crate::services::model_manager::ModelManager;
 use crate::services::ort_runtime::{OrtInferenceError, OrtRuntimeCore, OrtSessionFactory};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, RgbImage};
 use ort::session::Session;
-use ort::value::Tensor;
+use ort::value::{Tensor, ValueType};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 /// Decoded source image metadata and pixel data prepared for Upscale inference.
@@ -52,6 +54,14 @@ pub struct UpscaleContext<'a, F: OrtSessionFactory> {
     pub ort_runtime: &'a OrtRuntimeCore<F>,
 }
 
+/// Per-stage wall-clock timing breakdown for upscale diagnostics and benchmarking.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpscaleStageTimings {
+    pub inference_ms: u64,
+    pub blend_ms: u64,
+    pub resize_ms: u64,
+}
+
 /// Output returned by [`upscale_dynamic_image`] before encoding/writing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpscaleInferenceOutput {
@@ -59,17 +69,21 @@ pub struct UpscaleInferenceOutput {
     pub scale: UpscaleScale,
     pub has_alpha: bool,
     pub active_provider: ExecutionProvider,
+    pub adapter_name: Option<String>,
+    pub device_id: Option<i32>,
     pub fallback_to_cpu: bool,
     pub tile_count: usize,
     pub tile_size_used: u32,
     pub tile_pad_used: u32,
+    pub timings: UpscaleStageTimings,
     pub warnings: Vec<UpscaleWarning>,
 }
 
-/// Execution seam implemented by `ort::session::Session` (and test doubles) so tiled Real-ESRGAN
-/// inference can run against real ONNX Runtime sessions and deterministic fallback harnesses.
+/// Execution seam implemented by `ort::session::Session` (and test doubles) so tiled
+/// super-resolution (`Real-ESRGAN`, `RealPLKSR`, `SwinIR`) can run against real ONNX Runtime
+/// sessions and deterministic fallback harnesses.
 pub trait SuperResolutionSession {
-    /// Runs 4x Real-ESRGAN super-resolution on a single RGB tile.
+    /// Runs native (`2x` or `4x`) super-resolution on a single RGB tile.
     fn run_tile(
         &mut self,
         tile: &RgbImage,
@@ -83,42 +97,199 @@ impl SuperResolutionSession for Session {
         tile: &RgbImage,
         spec: &UpscaleModelSpec,
     ) -> Result<RgbImage, OrtInferenceError> {
-        let input_name = self
-            .inputs()
-            .first()
-            .map(|input| input.name().to_string())
-            .unwrap_or_else(|| "input".to_string());
-
-        let (tile_w, tile_h) = tile.dimensions();
-        let expected_w = tile_w.checked_mul(spec.native_scale).ok_or_else(|| {
-            OrtInferenceError::App(AppError::ErrValidation(
-                "Upscaled tile width overflowed".to_string(),
-            ))
-        })?;
-        let expected_h = tile_h.checked_mul(spec.native_scale).ok_or_else(|| {
-            OrtInferenceError::App(AppError::ErrValidation(
-                "Upscaled tile height overflowed".to_string(),
-            ))
-        })?;
-
-        let tensor_data = preprocess_rgb_tile_to_nchw_f32(tile)?;
-        let input_tensor = Tensor::from_array((
-            [1usize, 3usize, tile_h as usize, tile_w as usize],
-            tensor_data.into_boxed_slice(),
-        ))?;
-
-        let outputs = self.run(ort::inputs![input_name.as_str() => input_tensor])?;
-        if outputs.len() == 0 {
-            return Err(OrtInferenceError::Execution(
-                "ONNX super-resolution model returned zero output tensors".to_string(),
-            ));
+        let io = inspect_upscale_io(self);
+        if let Some(channels) = io.expected_channels
+            && channels > 0
+            && channels != 3
+        {
+            return Err(OrtInferenceError::App(AppError::ErrValidation(format!(
+                "Incompatible upscale model: expected 3-channel RGB input, model requires {channels} channel(s)"
+            ))));
         }
 
-        let (shape, data) = outputs[0].try_extract_tensor::<f32>()?;
-        let dims: Vec<i64> = shape.iter().copied().collect();
-        let upscaled = postprocess_rgb_tile_tensor(&dims, data, expected_w, expected_h)?;
+        let effective_scale = io.inferred_scale.unwrap_or(spec.native_scale);
+        let mut effective_spec = *spec;
+        effective_spec.native_scale = effective_scale;
+
+        let (tile_w, tile_h) = tile.dimensions();
+        if let Some((sw, sh)) = io.static_hw {
+            if tile_w <= sw && tile_h <= sh {
+                return run_single_upscale_pass(
+                    self,
+                    &io.input_name,
+                    tile,
+                    Some((sw, sh)),
+                    &effective_spec,
+                );
+            }
+            // Sub-tile inputs larger than a model's fixed static HxW, reserving 2 * sub_pad
+            // so every padded sub-crop fits strictly within (sw, sh).
+            let (sub_tile, sub_pad) = compute_static_sub_tile(sw, sh);
+            let (upscaled, _) = run_tiled_upscale_controlled(
+                tile,
+                sub_tile,
+                sub_pad,
+                effective_scale,
+                &CancellationToken::new(),
+                |_| {},
+                |_sub_spec, sub_crop| {
+                    run_single_upscale_pass(
+                        self,
+                        &io.input_name,
+                        sub_crop,
+                        Some((sw, sh)),
+                        &effective_spec,
+                    )
+                },
+            )?;
+            return Ok(upscaled);
+        }
+
+        let target_hw = if effective_spec.window_multiple > 1 {
+            let (pw, ph) =
+                compute_padded_window_dims(tile_w, tile_h, effective_spec.window_multiple);
+            if (pw, ph) != (tile_w, tile_h) {
+                Some((pw, ph))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        run_single_upscale_pass(self, &io.input_name, tile, target_hw, &effective_spec)
+    }
+}
+
+struct UpscaleSessionIo {
+    input_name: String,
+    expected_channels: Option<i64>,
+    static_hw: Option<(u32, u32)>,
+    inferred_scale: Option<u32>,
+}
+
+fn extract_tensor_static_hw(dtype: &ValueType) -> (Option<i64>, Option<(u32, u32)>) {
+    match dtype {
+        ValueType::Tensor { shape, .. } => {
+            let dims: Vec<i64> = shape.iter().copied().collect();
+            match dims.as_slice() {
+                [_, c, h, w] => {
+                    let static_hw = if *h > 0 && *w > 0 {
+                        u32::try_from(*w).ok().zip(u32::try_from(*h).ok())
+                    } else {
+                        None
+                    };
+                    (Some(*c), static_hw)
+                }
+                _ => (None, None),
+            }
+        }
+        _ => (None, None),
+    }
+}
+
+fn inspect_upscale_io(session: &Session) -> UpscaleSessionIo {
+    let Some(first) = session.inputs().first() else {
+        return UpscaleSessionIo {
+            input_name: "input".to_string(),
+            expected_channels: None,
+            static_hw: None,
+            inferred_scale: None,
+        };
+    };
+    let input_name = first.name().to_string();
+    let (expected_channels, static_hw) = extract_tensor_static_hw(first.dtype());
+    let out_static_hw = session
+        .outputs()
+        .first()
+        .and_then(|out| extract_tensor_static_hw(out.dtype()).1);
+    let inferred_scale = match (static_hw, out_static_hw) {
+        (Some((in_w, in_h)), Some((out_w, out_h)))
+            if in_w > 0
+                && in_h > 0
+                && out_w % in_w == 0
+                && out_h % in_h == 0
+                && out_w / in_w == out_h / in_h =>
+        {
+            Some(out_w / in_w)
+        }
+        _ => None,
+    };
+    UpscaleSessionIo {
+        input_name,
+        expected_channels,
+        static_hw,
+        inferred_scale,
+    }
+}
+
+fn run_single_upscale_pass(
+    session: &mut Session,
+    input_name: &str,
+    tile: &RgbImage,
+    static_hw: Option<(u32, u32)>,
+    spec: &UpscaleModelSpec,
+) -> Result<RgbImage, OrtInferenceError> {
+    let (tile_w, tile_h) = tile.dimensions();
+    let (work_tile, padded_to) = match static_hw {
+        Some((sw, sh)) if (tile_w, tile_h) != (sw, sh) => (
+            std::borrow::Cow::Owned(edge_pad_rgb_tile(tile, sw, sh)),
+            Some((sw, sh)),
+        ),
+        _ => (std::borrow::Cow::Borrowed(tile), None),
+    };
+
+    let (run_w, run_h) = work_tile.dimensions();
+    let expected_run_w = run_w.checked_mul(spec.native_scale).ok_or_else(|| {
+        OrtInferenceError::App(AppError::ErrValidation(
+            "Upscaled tile width overflowed".to_string(),
+        ))
+    })?;
+    let expected_run_h = run_h.checked_mul(spec.native_scale).ok_or_else(|| {
+        OrtInferenceError::App(AppError::ErrValidation(
+            "Upscaled tile height overflowed".to_string(),
+        ))
+    })?;
+
+    let tensor_data = preprocess_rgb_tile_to_nchw_f32(&work_tile)?;
+    let input_tensor = Tensor::from_array((
+        [1usize, 3usize, run_h as usize, run_w as usize],
+        tensor_data.into_boxed_slice(),
+    ))?;
+
+    let outputs = session.run(ort::inputs![input_name => input_tensor])?;
+    if outputs.len() == 0 {
+        return Err(OrtInferenceError::Execution(
+            "ONNX super-resolution model returned zero output tensors".to_string(),
+        ));
+    }
+
+    let (shape, data) = outputs[0].try_extract_tensor::<f32>()?;
+    let dims: Vec<i64> = shape.iter().copied().collect();
+    let upscaled = postprocess_rgb_tile_tensor(&dims, data, expected_run_w, expected_run_h)?;
+
+    if padded_to.is_some() {
+        let crop_w = tile_w.saturating_mul(spec.native_scale);
+        let crop_h = tile_h.saturating_mul(spec.native_scale);
+        Ok(image::imageops::crop_imm(&upscaled, 0, 0, crop_w, crop_h).to_image())
+    } else {
         Ok(upscaled)
     }
+}
+
+fn edge_pad_rgb_tile(tile: &RgbImage, target_w: u32, target_h: u32) -> RgbImage {
+    let (src_w, src_h) = tile.dimensions();
+    let mut padded = RgbImage::new(target_w, target_h);
+    let max_x = src_w.saturating_sub(1);
+    let max_y = src_h.saturating_sub(1);
+    for y in 0..target_h {
+        let sy = y.min(max_y);
+        for x in 0..target_w {
+            let sx = x.min(max_x);
+            padded.put_pixel(x, y, *tile.get_pixel(sx, sy));
+        }
+    }
+    padded
 }
 
 /// Resolves the active Upscale model ID and matching [`UpscaleModelProfile`].
@@ -244,12 +415,16 @@ where
 
     let alpha_channel = extract_non_opaque_alpha(image);
     let rgb = image.to_rgb8();
-    let spec = UpscaleModelSpec::for_profile(profile);
-    let requested_ep = config_store.get()?.execution_provider;
+    let spec = UpscaleModelSpec::for_model(model_id, profile);
+    let settings = config_store.get()?;
+    let requested_ep = settings.execution_provider;
+    let profile_budget = settings.performance_profile.budget(1);
+    let cpu_tile_budget = profile_budget.upscale_cpu_tile_size;
+    let gpu_tile_budget = profile_budget.upscale_gpu_tile_size;
 
     let initial_tile_size = options.tile_size.unwrap_or(match requested_ep {
-        ExecutionProvider::Cpu => DEFAULT_CPU_TILE_SIZE,
-        ExecutionProvider::Auto | ExecutionProvider::DirectMl => DEFAULT_GPU_TILE_SIZE,
+        ExecutionProvider::Cpu => cpu_tile_budget,
+        ExecutionProvider::Auto | ExecutionProvider::DirectMl => gpu_tile_budget,
     });
     let tile_pad = options.tile_pad;
 
@@ -263,13 +438,16 @@ where
         provider_attempt = provider_attempt.saturating_add(1);
 
         let mut tile_size = if is_cpu_fallback_pass {
-            initial_tile_size.min(DEFAULT_CPU_TILE_SIZE)
+            initial_tile_size.min(cpu_tile_budget)
         } else {
             initial_tile_size
         };
+        let min_oom_tile_size = cpu_tile_budget.min(DEFAULT_CPU_TILE_SIZE);
         let mut halved_on_oom = false;
 
         loop {
+            let tiled_start = Instant::now();
+            let mut tile_inference_elapsed = Duration::ZERO;
             let result = run_tiled_upscale_controlled(
                 &rgb,
                 tile_size,
@@ -277,19 +455,32 @@ where
                 spec.native_scale,
                 cancel_token,
                 &mut on_progress,
-                |_tile_spec, tile_crop| session.run_tile(tile_crop, &spec),
+                |_tile_spec, tile_crop| {
+                    let tile_start = Instant::now();
+                    let out = session.run_tile(tile_crop, &spec);
+                    tile_inference_elapsed =
+                        tile_inference_elapsed.saturating_add(tile_start.elapsed());
+                    out
+                },
             );
 
             match result {
                 Ok((upscaled, tile_count)) => {
-                    return Ok((upscaled, tile_count, tile_size, halved_on_oom));
+                    let tiled_total = tiled_start.elapsed();
+                    let blend_elapsed = tiled_total.saturating_sub(tile_inference_elapsed);
+                    return Ok((
+                        upscaled,
+                        tile_count,
+                        tile_size,
+                        halved_on_oom,
+                        tile_inference_elapsed,
+                        blend_elapsed,
+                    ));
                 }
                 Err(OrtInferenceError::Execution(err))
-                    if !is_cpu_fallback_pass
-                        && !halved_on_oom
-                        && tile_size > DEFAULT_CPU_TILE_SIZE =>
+                    if !is_cpu_fallback_pass && !halved_on_oom && tile_size > min_oom_tile_size =>
                 {
-                    let next_tile_size = (tile_size / 2).max(DEFAULT_CPU_TILE_SIZE);
+                    let next_tile_size = (tile_size / 2).max(min_oom_tile_size);
                     if next_tile_size == tile_size || tile_pad >= next_tile_size / 2 {
                         return Err(OrtInferenceError::Execution(err));
                     }
@@ -301,16 +492,23 @@ where
         }
     })?;
 
-    let (upscaled_4x, tile_count, tile_size_used, halved_on_oom) = outcome.output;
+    let (
+        upscaled_native,
+        tile_count,
+        tile_size_used,
+        halved_on_oom,
+        tile_inference_elapsed,
+        blend_elapsed,
+    ) = outcome.output;
     if cancel_token.is_cancelled() {
         return Err(AppError::ErrCancelled);
     }
 
-    let final_rgb = match target_scale {
-        UpscaleScale::X4 => upscaled_4x,
-        UpscaleScale::X2 | UpscaleScale::X6 | UpscaleScale::X8 | UpscaleScale::X10 => {
-            resize_rgb_lanczos3(&upscaled_4x, target_width, target_height)?
-        }
+    let resize_start = Instant::now();
+    let final_rgb = if upscaled_native.dimensions() == (target_width, target_height) {
+        upscaled_native
+    } else {
+        resize_rgb_lanczos3(&upscaled_native, target_width, target_height)?
     };
 
     if cancel_token.is_cancelled() {
@@ -327,6 +525,7 @@ where
     } else {
         (DynamicImage::ImageRgb8(final_rgb), false)
     };
+    let resize_elapsed = resize_start.elapsed();
 
     let mut warnings = Vec::new();
     if halved_on_oom && !outcome.fallback_to_cpu {
@@ -341,10 +540,17 @@ where
         scale: target_scale,
         has_alpha,
         active_provider: outcome.active_provider.as_execution_provider(),
+        adapter_name: outcome.adapter_name,
+        device_id: outcome.device_id,
         fallback_to_cpu: outcome.fallback_to_cpu,
         tile_count,
         tile_size_used,
         tile_pad_used: tile_pad,
+        timings: UpscaleStageTimings {
+            inference_ms: duration_to_ms(tile_inference_elapsed),
+            blend_ms: duration_to_ms(blend_elapsed),
+            resize_ms: duration_to_ms(resize_elapsed),
+        },
         warnings,
     })
 }
@@ -383,6 +589,7 @@ where
     F::Session: SuperResolutionSession,
     P: FnMut(UpscaleTileProgress),
 {
+    let total_start = Instant::now();
     options.validate()?;
     if cancel_token.is_cancelled() {
         return Err(AppError::ErrCancelled);
@@ -407,8 +614,25 @@ where
     }
 
     let (output_width, output_height) = (inference.image.width(), inference.image.height());
+    let encode_start = Instant::now();
     let encoded_bytes = encode_upscale_output(&inference.image, options)?;
+    let encode_ms = duration_to_ms(encode_start.elapsed());
+    let total_ms = duration_to_ms(total_start.elapsed());
     let output_size_bytes = encoded_bytes.len() as u64;
+
+    log_upscale_timings(UpscaleTimingLog {
+        model_id: &model_id,
+        scale: inference.scale,
+        output_dims: (output_width, output_height),
+        format: options.output_format,
+        tile_count: inference.tile_count,
+        active_ep: inference.active_provider,
+        adapter_name: inference.adapter_name.as_deref(),
+        device_id: inference.device_id,
+        timings: inference.timings,
+        encode_ms,
+        total_ms,
+    });
 
     Ok(UpscaleMemoryResult {
         bytes: encoded_bytes,
@@ -732,19 +956,65 @@ fn decode_source_image(input_path: &Path) -> Result<DecodedSourceImage, AppError
     })
 }
 
+fn duration_to_ms(dur: Duration) -> u64 {
+    u64::try_from(dur.as_millis()).unwrap_or(u64::MAX)
+}
+
+struct UpscaleTimingLog<'a> {
+    model_id: &'a str,
+    scale: UpscaleScale,
+    output_dims: (u32, u32),
+    format: UpscaleOutputFormat,
+    tile_count: usize,
+    active_ep: ExecutionProvider,
+    adapter_name: Option<&'a str>,
+    device_id: Option<i32>,
+    timings: UpscaleStageTimings,
+    encode_ms: u64,
+    total_ms: u64,
+}
+
+fn log_upscale_timings(info: UpscaleTimingLog<'_>) {
+    let ep_str = match info.active_ep {
+        ExecutionProvider::DirectMl => "directml",
+        ExecutionProvider::Cpu => "cpu",
+        ExecutionProvider::Auto => "auto",
+    };
+    let adapter = info.adapter_name.unwrap_or("none");
+    let dev = info
+        .device_id
+        .map_or_else(|| "none".to_string(), |id| id.to_string());
+    log_backend(
+        LogLevel::Info,
+        "features::upscale",
+        Some("/enhance"),
+        &format!(
+            "Upscale timings: model='{}' scale={} output={}x{} format={} tiles={} active_ep={ep_str} adapter='{adapter}' device_id={dev} inference_ms={} blend_ms={} resize_ms={} encode_ms={} total_ms={}",
+            info.model_id,
+            info.scale.as_str(),
+            info.output_dims.0,
+            info.output_dims.1,
+            info.format.format_name(),
+            info.tile_count,
+            info.timings.inference_ms,
+            info.timings.blend_ms,
+            info.timings.resize_ms,
+            info.encode_ms,
+            info.total_ms,
+        ),
+    );
+}
+
 fn encode_upscale_output(
     image: &DynamicImage,
     options: &UpscaleOptions,
 ) -> Result<Vec<u8>, AppError> {
     let empty_metadata = ExtractedMetadata::default();
     match options.output_format {
-        UpscaleOutputFormat::Png => encode_png_oxipng(
-            image,
-            options.effective_png_level(),
-            true,
-            &empty_metadata,
-            None,
-        ),
+        UpscaleOutputFormat::Png => match options.png_optimization_level {
+            Some(level) => encode_png_oxipng(image, level, true, &empty_metadata, None),
+            None => encode_png_fast(image),
+        },
         UpscaleOutputFormat::Webp => encode_webp_libwebp(image, options.quality, options.lossless),
         UpscaleOutputFormat::Jpeg => encode_jpeg_mozjpeg(
             image,

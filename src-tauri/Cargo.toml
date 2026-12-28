@@ -56,6 +56,12 @@ opt-level = 3
 [profile.dev.package.image]
 opt-level = 3
 
+[profile.dev.package.oxipng]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1

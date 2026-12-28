@@ -2,7 +2,7 @@ use museum_image_generator_lib::model::error::AppError;
 use museum_image_generator_lib::model::provider::ExecutionProvider;
 use museum_image_generator_lib::model::settings::{
     AppSettings, ConflictPolicy, DEFAULT_FILENAME_SUFFIX, DEFAULT_MAX_CONCURRENT_JOBS, FontSize,
-    Locale, PartialAppSettings, PartialOutputConfig, ThemeMode,
+    Locale, PartialAppSettings, PartialOutputConfig, PerformanceProfile, ThemeMode,
 };
 use museum_image_generator_lib::services::config_store::{ConfigStore, SETTINGS_FILENAME};
 use std::fs;
@@ -270,4 +270,55 @@ fn runtime_settings_persist_and_validate() {
         ..Default::default()
     });
     assert!(matches!(err, Err(AppError::ErrValidation(_))));
+}
+
+#[test]
+fn performance_profile_defaults_persists_and_scales_budgets() {
+    let dir = TempTestDir::new();
+    let path = dir.path().join(SETTINGS_FILENAME);
+    // Legacy settings.json without `performance_profile` must deserialize to `Balanced`.
+    fs::write(&path, r#"{"execution_provider":"auto"}"#).expect("write legacy json");
+
+    let store = ConfigStore::load_or_default(path.clone()).expect("load legacy settings");
+    assert_eq!(
+        store.get().expect("read").performance_profile,
+        PerformanceProfile::Balanced
+    );
+
+    let eco = store
+        .update(PartialAppSettings {
+            performance_profile: Some(PerformanceProfile::Eco),
+            ..Default::default()
+        })
+        .expect("switch to eco");
+    assert_eq!(eco.performance_profile, PerformanceProfile::Eco);
+
+    let ultra = store
+        .update(PartialAppSettings {
+            performance_profile: Some(PerformanceProfile::Ultra),
+            ..Default::default()
+        })
+        .expect("switch to ultra");
+    assert_eq!(ultra.performance_profile, PerformanceProfile::Ultra);
+
+    let reloaded = ConfigStore::load_or_default(path)
+        .expect("reload")
+        .get()
+        .expect("read reloaded");
+    assert_eq!(reloaded.performance_profile, PerformanceProfile::Ultra);
+
+    let eco_b = PerformanceProfile::Eco.budget(8);
+    let bal_b = PerformanceProfile::Balanced.budget(8);
+    let ultra_b = PerformanceProfile::Ultra.budget(8);
+    assert!(eco_b.max_cached_sessions < bal_b.max_cached_sessions);
+    assert!(bal_b.max_cached_sessions < ultra_b.max_cached_sessions);
+    assert!(eco_b.idle_timeout_secs < bal_b.idle_timeout_secs);
+    assert!(bal_b.idle_timeout_secs < ultra_b.idle_timeout_secs);
+    assert!(eco_b.max_cpu_threads < bal_b.max_cpu_threads);
+    assert!(bal_b.max_cpu_threads < ultra_b.max_cpu_threads);
+    assert!(eco_b.upscale_gpu_tile_size < bal_b.upscale_gpu_tile_size);
+    assert!(bal_b.upscale_gpu_tile_size < ultra_b.upscale_gpu_tile_size);
+    assert_eq!(PerformanceProfile::Eco.effective_concurrent_jobs(4), 1);
+    assert_eq!(PerformanceProfile::Balanced.effective_concurrent_jobs(4), 2);
+    assert_eq!(PerformanceProfile::Ultra.effective_concurrent_jobs(4), 4);
 }

@@ -33,7 +33,6 @@ fn greet(name: &str) -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .manage(JobQueue::default())
         .setup(|app| {
             let local_data_dir = app.path().app_local_data_dir()?;
             let _ = init_logger(local_data_dir);
@@ -42,6 +41,11 @@ pub fn run() {
             let settings_path = config_dir.join(SETTINGS_FILENAME);
             let store = ConfigStore::load_or_default(settings_path.clone())
                 .unwrap_or_else(|_| ConfigStore::with_defaults(settings_path));
+            let initial_settings = store.get().unwrap_or_default();
+            let effective_jobs = initial_settings
+                .performance_profile
+                .effective_concurrent_jobs(initial_settings.max_concurrent_jobs);
+            app.manage(JobQueue::new(effective_jobs));
             app.manage(store.clone());
 
             let default_models_dir = app.path().app_data_dir()?.join(DEFAULT_MODELS_SUBDIR);

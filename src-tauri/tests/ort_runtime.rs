@@ -3,9 +3,14 @@ use museum_image_generator_lib::model::catalog::{
     ModelManifestUpdatedEvent,
 };
 use museum_image_generator_lib::model::error::AppError;
-use museum_image_generator_lib::model::provider::ExecutionProvider;
-use museum_image_generator_lib::model::settings::PartialAppSettings;
+use museum_image_generator_lib::model::provider::{
+    CpuInfo, ExecutionProvider, GpuInfo, GpuVendor, HardwareSurvey,
+};
+use museum_image_generator_lib::model::settings::{PartialAppSettings, PerformanceProfile};
 use museum_image_generator_lib::services::config_store::ConfigStore;
+use museum_image_generator_lib::services::hardware::{
+    DirectMlAdapter, select_preferred_directml_adapter,
+};
 use museum_image_generator_lib::services::model_manager::ModelManager;
 use museum_image_generator_lib::services::model_manager::download::{
     DiskSpaceChecker, ModelDownloadEmitter,
@@ -215,6 +220,8 @@ struct MockFactoryState {
     dml_init_attempts: AtomicUsize,
     cpu_init_attempts: AtomicUsize,
     created_providers: Mutex<Vec<(PathBuf, ActiveExecutionProvider)>>,
+    created_cpu_threads: Mutex<Vec<Option<usize>>>,
+    adapter: Mutex<Option<DirectMlAdapter>>,
 }
 
 #[derive(Clone)]
@@ -232,8 +239,23 @@ impl MockOrtFactory {
                 dml_init_attempts: AtomicUsize::new(0),
                 cpu_init_attempts: AtomicUsize::new(0),
                 created_providers: Mutex::new(Vec::new()),
+                created_cpu_threads: Mutex::new(Vec::new()),
+                adapter: Mutex::new(None),
             }),
         }
+    }
+
+    fn with_adapter(self, adapter: DirectMlAdapter) -> Self {
+        *self.state.adapter.lock().expect("lock adapter") = Some(adapter);
+        self
+    }
+
+    fn created_cpu_threads(&self) -> Vec<Option<usize>> {
+        self.state
+            .created_cpu_threads
+            .lock()
+            .expect("lock cpu threads")
+            .clone()
     }
 
     fn dml_init_attempts(&self) -> usize {
@@ -252,11 +274,15 @@ impl OrtSessionFactory for MockOrtFactory {
         self.state.directml_supported.load(Ordering::SeqCst)
     }
 
+    fn directml_adapter(&self) -> Option<DirectMlAdapter> {
+        self.state.adapter.lock().expect("lock adapter").clone()
+    }
+
     fn create_session(
         &self,
         model_path: &Path,
         provider: ActiveExecutionProvider,
-        _config: &OrtRuntimeConfig,
+        config: &OrtRuntimeConfig,
     ) -> Result<Self::Session, String> {
         match provider {
             ActiveExecutionProvider::DirectMl => {
@@ -278,6 +304,11 @@ impl OrtSessionFactory for MockOrtFactory {
             .lock()
             .expect("lock created providers")
             .push((model_path.to_path_buf(), provider));
+        self.state
+            .created_cpu_threads
+            .lock()
+            .expect("lock created cpu threads")
+            .push(config.cpu_intra_threads);
 
         Ok(MockSession {
             model_path: model_path.to_path_buf(),
@@ -531,21 +562,22 @@ fn directml_runtime_gpu_error_evicts_session_and_retries_on_cpu() {
     let runtime =
         OrtRuntimeCore::with_factory(store, manager, OrtRuntimeConfig::default(), factory.clone());
 
-    let outcome = runtime
-        .run_session_with_provider("upscale-model", ExecutionProvider::DirectMl, |session| {
-            match session.provider {
-                ActiveExecutionProvider::DirectMl => Err(OrtInferenceError::Execution(
-                    "DirectML GPU OOM during Execute".to_string(),
-                )),
-                ActiveExecutionProvider::Cpu => {
-                    session.call_count += 1;
-                    Ok((session.model_path.clone(), session.call_count))
+    let outcome =
+        runtime
+            .run_session_with_provider("upscale-model", ExecutionProvider::Auto, |session| {
+                match session.provider {
+                    ActiveExecutionProvider::DirectMl => Err(OrtInferenceError::Execution(
+                        "DirectML GPU OOM during Execute".to_string(),
+                    )),
+                    ActiveExecutionProvider::Cpu => {
+                        session.call_count += 1;
+                        Ok((session.model_path.clone(), session.call_count))
+                    }
                 }
-            }
-        })
-        .expect("runtime DirectML GPU error should retry cleanly on CPU");
+            })
+            .expect("runtime DirectML GPU error in Auto mode should retry cleanly on CPU");
 
-    assert_eq!(outcome.requested_provider, ExecutionProvider::DirectMl);
+    assert_eq!(outcome.requested_provider, ExecutionProvider::Auto);
     assert_eq!(outcome.active_provider, ActiveExecutionProvider::Cpu);
     assert!(outcome.fallback_to_cpu);
     assert!(
@@ -714,4 +746,270 @@ async fn idle_reaper_unloads_expired_sessions_automatically() {
         0,
         "idle reaper should have unloaded expired session"
     );
+}
+
+#[test]
+fn directml_failure_trips_circuit_breaker_for_auto_and_resets_cleanly() {
+    let payload = b"onnx-cb".to_vec();
+    let entry = manifest_entry("cb-model", ModelFormat::Onnx, &payload, true);
+    let (_temp, store, manager) = setup_test_env(vec![(entry, Some(payload))]);
+
+    let factory = MockOrtFactory::new(true, true);
+    let runtime =
+        OrtRuntimeCore::with_factory(store, manager, OrtRuntimeConfig::default(), factory.clone());
+
+    let first = runtime
+        .run_session("cb-model", |_| Ok(1))
+        .expect("first auto call falls back to CPU");
+    assert_eq!(first.active_provider, ActiveExecutionProvider::Cpu);
+    assert!(first.fallback_to_cpu);
+    assert_eq!(factory.dml_init_attempts(), 1);
+    assert!(runtime.is_directml_degraded());
+
+    // Second Auto call must skip re-probing broken DirectML.
+    let second = runtime
+        .run_session("cb-model", |_| Ok(2))
+        .expect("second auto call routes directly to CPU");
+    assert_eq!(second.active_provider, ActiveExecutionProvider::Cpu);
+    assert!(second.fallback_to_cpu);
+    assert_eq!(
+        factory.dml_init_attempts(),
+        1,
+        "degraded DirectML must not be re-attempted on subsequent Auto calls"
+    );
+
+    // Resetting provider health (e.g. after settings change) allows DirectML retry.
+    factory
+        .state
+        .fail_directml_init
+        .store(false, Ordering::SeqCst);
+    runtime.reset_provider_health();
+    assert!(!runtime.is_directml_degraded());
+
+    let third = runtime
+        .run_session("cb-model", |_| Ok(3))
+        .expect("third auto call recovers DirectML after reset");
+    assert_eq!(third.active_provider, ActiveExecutionProvider::DirectMl);
+    assert!(!third.fallback_to_cpu);
+    assert_eq!(factory.dml_init_attempts(), 2);
+}
+
+#[test]
+fn performance_profile_isolates_cache_keys_and_scales_lru_and_threads() {
+    let p_a = b"onnx-prof-a".to_vec();
+    let p_b = b"onnx-prof-b".to_vec();
+    let entries = vec![
+        (
+            manifest_entry("prof-a", ModelFormat::Onnx, &p_a, true),
+            Some(p_a),
+        ),
+        (
+            manifest_entry("prof-b", ModelFormat::Onnx, &p_b, false),
+            Some(p_b),
+        ),
+    ];
+    let (_temp, store, manager) = setup_test_env(entries);
+    store
+        .update(PartialAppSettings {
+            execution_provider: Some(ExecutionProvider::Cpu),
+            performance_profile: Some(PerformanceProfile::Eco),
+            ..Default::default()
+        })
+        .expect("configure eco CPU");
+
+    let factory = MockOrtFactory::new(false, false);
+    let runtime = OrtRuntimeCore::with_factory(
+        store.clone(),
+        manager,
+        OrtRuntimeConfig::default(),
+        factory.clone(),
+    );
+
+    // Eco allows at most 1 cached session.
+    let _ = runtime
+        .run_session("prof-a", |_| Ok(()))
+        .expect("load A eco");
+    let _ = runtime
+        .run_session("prof-b", |_| Ok(()))
+        .expect("load B eco");
+    assert_eq!(runtime.cached_session_count(), 1);
+    assert_eq!(runtime.cached_sessions()[0].model_id, "prof-b");
+    assert_eq!(
+        runtime.cached_sessions()[0].profile,
+        PerformanceProfile::Eco
+    );
+
+    // Switching to Ultra uses a distinct cache key and allows up to 3 cached sessions.
+    store
+        .update(PartialAppSettings {
+            performance_profile: Some(PerformanceProfile::Ultra),
+            ..Default::default()
+        })
+        .expect("switch to ultra");
+    let _ = runtime
+        .run_session("prof-b", |_| Ok(()))
+        .expect("load B ultra");
+    let _ = runtime
+        .run_session("prof-a", |_| Ok(()))
+        .expect("load A ultra");
+    assert_eq!(runtime.cached_session_count(), 3);
+
+    let threads = factory.created_cpu_threads();
+    assert!(threads.len() >= 4);
+    let eco_threads = threads[0].expect("eco threads resolved");
+    let ultra_threads = threads[2].expect("ultra threads resolved");
+    assert!(eco_threads <= ultra_threads);
+}
+
+#[test]
+fn select_preferred_directml_adapter_picks_highest_vram_discrete_gpu() {
+    let survey = HardwareSurvey {
+        os: "windows".into(),
+        cpu: CpuInfo {
+            name: "AMD Ryzen 7 9700X".into(),
+            arch: "x86_64".into(),
+            logical_cores: 16,
+            simd_features: vec!["x86_64".into(), "AVX2".into()],
+            compatible: true,
+        },
+        ram_mb: Some(32768),
+        vram_mb: Some(16384),
+        gpus: vec![
+            GpuInfo {
+                name: "Microsoft Basic Render Driver".into(),
+                vendor: GpuVendor::Software,
+                vram_mb: None,
+                hardware_accelerated: false,
+                adapter_index: Some(0),
+            },
+            GpuInfo {
+                name: "AMD Radeon(TM) Graphics".into(),
+                vendor: GpuVendor::Amd,
+                vram_mb: Some(512),
+                hardware_accelerated: true,
+                adapter_index: Some(1),
+            },
+            GpuInfo {
+                name: "AMD Radeon RX 9060 XT".into(),
+                vendor: GpuVendor::Amd,
+                vram_mb: Some(16384),
+                hardware_accelerated: true,
+                adapter_index: Some(2),
+            },
+        ],
+        directml_available: true,
+        recommended_provider: ExecutionProvider::DirectMl,
+    };
+
+    let selected = select_preferred_directml_adapter(&survey).expect("select discrete GPU");
+    assert_eq!(selected.device_id, 2);
+    assert_eq!(selected.name, "AMD Radeon RX 9060 XT");
+    assert_eq!(selected.vendor, GpuVendor::Amd);
+    assert_eq!(selected.vram_mb, Some(16384));
+}
+
+#[test]
+fn explicit_directml_errors_surface_without_silent_cpu_fallback() {
+    let payload = b"onnx-dml-strict".to_vec();
+    let entry = manifest_entry("strict-dml", ModelFormat::Onnx, &payload, true);
+    let (_temp, store, manager) = setup_test_env(vec![(entry, Some(payload))]);
+
+    let adapter = DirectMlAdapter {
+        device_id: 2,
+        name: "AMD Radeon RX 9060 XT".into(),
+        vendor: GpuVendor::Amd,
+        vram_mb: Some(16384),
+    };
+
+    // 1. Successful explicit DirectML exposes adapter name and device_id.
+    let ok_factory = MockOrtFactory::new(true, false).with_adapter(adapter.clone());
+    let ok_runtime = OrtRuntimeCore::with_factory(
+        store.clone(),
+        manager.clone(),
+        OrtRuntimeConfig::default(),
+        ok_factory.clone(),
+    );
+    let ok_outcome = ok_runtime
+        .run_session_with_provider("strict-dml", ExecutionProvider::DirectMl, |_| Ok(42))
+        .expect("explicit DirectML succeeds");
+    assert_eq!(
+        ok_outcome.active_provider,
+        ActiveExecutionProvider::DirectMl
+    );
+    assert_eq!(
+        ok_outcome.adapter_name.as_deref(),
+        Some("AMD Radeon RX 9060 XT")
+    );
+    assert_eq!(ok_outcome.device_id, Some(2));
+    assert!(!ok_outcome.fallback_to_cpu);
+    assert_eq!(ok_factory.cpu_init_attempts(), 0);
+
+    // 2. DirectML runtime error under explicit DirectML returns ErrGpuExecution without CPU fallback.
+    let rt_err = ok_runtime
+        .run_session_with_provider("strict-dml", ExecutionProvider::DirectMl, |_| {
+            Err::<(), OrtInferenceError>(OrtInferenceError::Execution(
+                "DXGI_ERROR_DEVICE_HUNG".into(),
+            ))
+        })
+        .expect_err("explicit DirectML must not silently fall back to CPU");
+    match rt_err {
+        AppError::ErrGpuExecution(msg) => {
+            assert!(msg.contains("AMD Radeon RX 9060 XT"), "msg: {msg}");
+            assert!(msg.contains("device_id=2"), "msg: {msg}");
+            assert!(msg.contains("DXGI_ERROR_DEVICE_HUNG"), "msg: {msg}");
+        }
+        other => panic!("expected ErrGpuExecution, got {other:?}"),
+    }
+    assert_eq!(ok_factory.cpu_init_attempts(), 0);
+
+    // 3. DirectML init failure under explicit DirectML returns ErrGpuExecution without CPU fallback.
+    let fail_factory = MockOrtFactory::new(true, true).with_adapter(adapter);
+    let fail_runtime = OrtRuntimeCore::with_factory(
+        store,
+        manager,
+        OrtRuntimeConfig::default(),
+        fail_factory.clone(),
+    );
+    let init_err = fail_runtime
+        .run_session_with_provider("strict-dml", ExecutionProvider::DirectMl, |_| Ok(()))
+        .expect_err("explicit DirectML init error must surface");
+    assert!(matches!(init_err, AppError::ErrGpuExecution(_)));
+    assert_eq!(fail_factory.cpu_init_attempts(), 0);
+}
+
+#[test]
+fn model_input_error_does_not_trip_circuit_breaker_and_cpu_error_is_not_gpu_error() {
+    let payload = b"onnx-shape".to_vec();
+    let entry = manifest_entry("shape-model", ModelFormat::Onnx, &payload, true);
+    let (_temp, store, manager) = setup_test_env(vec![(entry, Some(payload))]);
+
+    let factory = MockOrtFactory::new(true, false);
+    let runtime =
+        OrtRuntimeCore::with_factory(store, manager, OrtRuntimeConfig::default(), factory.clone());
+
+    // Shape mismatch in Auto mode returns ErrValidation and must NOT trip DirectML circuit breaker.
+    let shape_err = runtime
+        .run_session_with_provider("shape-model", ExecutionProvider::Auto, |_| {
+            Err::<(), OrtInferenceError>(OrtInferenceError::Execution(
+                "Got invalid dimensions for input: input for the following indices index: 2 Got: 512 Expected: 128"
+                    .into(),
+            ))
+        })
+        .expect_err("shape mismatch must fail with ErrValidation");
+    assert!(matches!(shape_err, AppError::ErrValidation(_)));
+    assert!(
+        !runtime.is_directml_degraded(),
+        "model input shape error must not trip DirectML circuit breaker"
+    );
+    assert_eq!(factory.cpu_init_attempts(), 0);
+
+    // Execution error in explicit CPU mode must NOT return ErrGpuExecution.
+    let cpu_err = runtime
+        .run_session_with_provider("shape-model", ExecutionProvider::Cpu, |_| {
+            Err::<(), OrtInferenceError>(OrtInferenceError::Execution(
+                "CPU kernel execution error".into(),
+            ))
+        })
+        .expect_err("CPU execution error must fail");
+    assert!(matches!(cpu_err, AppError::ErrImageDecode(_)));
 }

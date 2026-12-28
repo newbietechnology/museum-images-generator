@@ -439,6 +439,7 @@ async fn qa_runtime_deflate_zip_extraction_and_http_410_and_channels() {
             vendor: GpuVendor::Nvidia,
             vram_mb: Some(8192),
             hardware_accelerated: true,
+            adapter_index: Some(0),
         }],
         directml_available: true,
         recommended_provider: ExecutionProvider::DirectMl,

@@ -3,10 +3,11 @@ use museum_image_generator_lib::features::upscale::dto::{
     DEFAULT_TILE_PAD, MAX_PNG_OPTIMIZATION_LEVEL, MAX_TILE_PAD, MAX_TILE_SIZE, MAX_UPSCALE_QUALITY,
     MIN_TILE_SIZE, MIN_UPSCALE_QUALITY, NATIVE_UPSCALE_FACTOR, REALESR_GENERAL_X4V3_MODEL_ID,
     REALESRGAN_X4PLUS_ANIME_6B_MODEL_ID, REALESRGAN_X4PLUS_MODEL_ID, UpscaleModelProfile,
-    UpscaleOptions, UpscaleOutputFormat, UpscaleWarning,
+    UpscaleOptions, UpscaleOutputFormat, UpscaleScale, UpscaleWarning,
 };
 use museum_image_generator_lib::features::upscale::pipeline::{
-    UpscaleModelSpec, postprocess_rgb_tile_tensor, preprocess_rgb_tile_to_nchw_f32,
+    UpscaleModelSpec, compute_padded_window_dims, compute_static_sub_tile,
+    postprocess_rgb_tile_tensor, preprocess_rgb_tile_to_nchw_f32,
 };
 use museum_image_generator_lib::features::upscale::service::{
     SuperResolutionSession, resolve_upscale_model, upscale_dynamic_image, upscale_image,
@@ -19,7 +20,7 @@ use museum_image_generator_lib::model::catalog::{
 use museum_image_generator_lib::model::error::AppError;
 use museum_image_generator_lib::model::provider::ExecutionProvider;
 use museum_image_generator_lib::model::settings::{
-    ConflictPolicy, OutputConfig, PartialAppSettings,
+    ConflictPolicy, OutputConfig, PartialAppSettings, PerformanceProfile,
 };
 use museum_image_generator_lib::services::config_store::ConfigStore;
 use museum_image_generator_lib::services::model_manager::ModelManager;
@@ -444,6 +445,10 @@ fn encode_float_initializer(name: &str, dims: &[u64], values: &[f32]) -> Vec<u8>
 
 /// Builds a valid ONNX IR v7 / Opset 11 dynamic 4x super-resolution graph using `Resize(nearest)`.
 fn build_upscale_4x_onnx_bytes() -> Vec<u8> {
+    build_upscale_4x_onnx_bytes_with_dims(None)
+}
+
+fn build_upscale_4x_onnx_bytes_with_dims(static_hw: Option<(u64, u64)>) -> Vec<u8> {
     let mut resize_node = Vec::new();
     push_len_delimited(&mut resize_node, 1, b"input");
     push_len_delimited(&mut resize_node, 1, b"roi");
@@ -454,23 +459,24 @@ fn build_upscale_4x_onnx_bytes() -> Vec<u8> {
 
     let roi_init = encode_float_initializer("roi", &[0], &[]);
     let scales_init = encode_float_initializer("scales", &[4], &[1.0, 1.0, 4.0, 4.0]);
-    let input = encode_value_info(
-        "input",
-        &[
-            OnnxDim::Value(1),
-            OnnxDim::Value(3),
+    let (in_h, in_w, out_h, out_w) = match static_hw {
+        Some((h, w)) => (
+            OnnxDim::Value(h),
+            OnnxDim::Value(w),
+            OnnxDim::Value(h * 4),
+            OnnxDim::Value(w * 4),
+        ),
+        None => (
             OnnxDim::Param("H"),
             OnnxDim::Param("W"),
-        ],
-    );
-    let output = encode_value_info(
-        "output",
-        &[
-            OnnxDim::Value(1),
-            OnnxDim::Value(3),
             OnnxDim::Param("OH"),
             OnnxDim::Param("OW"),
-        ],
+        ),
+    };
+    let input = encode_value_info("input", &[OnnxDim::Value(1), OnnxDim::Value(3), in_h, in_w]);
+    let output = encode_value_info(
+        "output",
+        &[OnnxDim::Value(1), OnnxDim::Value(3), out_h, out_w],
     );
 
     let mut graph = Vec::new();
@@ -726,7 +732,7 @@ fn upscale_falls_back_to_cpu_when_directml_fails_even_after_halving() {
     let fake_onnx = b"mock-onnx-bytes";
     let (config_store, model_manager) = setup_test_env(
         temp.path(),
-        ExecutionProvider::DirectMl,
+        ExecutionProvider::Auto,
         REALESR_GENERAL_X4V3_MODEL_ID,
         fake_onnx,
     );
@@ -1562,4 +1568,180 @@ fn upscale_rejects_outputs_exceeding_max_dimension_or_webp_cap_before_inference(
     .expect_err("16384px WebP output must be rejected");
     assert!(matches!(webp_err, AppError::ErrValidation(_)));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn upscale_tile_size_adapts_to_performance_profile() {
+    let temp = TempTestDir::new("upscale-profile-tiles");
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::Cpu,
+        REALESR_GENERAL_X4V3_MODEL_ID,
+        b"mock-onnx-bytes",
+    );
+    let runtime = OrtRuntimeCore::with_factory(
+        config_store.clone(),
+        model_manager,
+        OrtRuntimeConfig::default(),
+        MockSrFactory {
+            dml_mode: MockDirectMlMode::OomAbove256,
+        },
+    );
+    let src = DynamicImage::ImageRgb8(RgbImage::from_pixel(64, 64, Rgb([40, 80, 120])));
+
+    for (profile, expected_cpu_tile) in [
+        (PerformanceProfile::Eco, 128_u32),
+        (PerformanceProfile::Balanced, 256_u32),
+        (PerformanceProfile::Ultra, 384_u32),
+    ] {
+        config_store
+            .update(PartialAppSettings {
+                performance_profile: Some(profile),
+                ..Default::default()
+            })
+            .expect("update profile");
+
+        let out = upscale_dynamic_image(
+            &src,
+            REALESR_GENERAL_X4V3_MODEL_ID,
+            UpscaleModelProfile::GeneralX4v3,
+            &UpscaleOptions::default(),
+            &config_store,
+            &runtime,
+        )
+        .expect("upscale succeeds");
+        assert_eq!(out.tile_size_used, expected_cpu_tile);
+    }
+}
+
+#[test]
+fn static_sub_tile_bounds_window_padding_and_native_2x_model_spec() {
+    for (sw, sh) in [(128_u32, 128_u32), (192, 192), (256, 256), (512, 512)] {
+        let (sub_tile, sub_pad) = compute_static_sub_tile(sw, sh);
+        assert!(sub_tile > 0);
+        assert!(
+            sub_tile + sub_pad * 2 <= sw.min(sh),
+            "sub_tile ({sub_tile}) + 2*sub_pad ({sub_pad}) exceeded static edge {}",
+            sw.min(sh)
+        );
+        let plan = compute_tile_plan(640, 480, sub_tile, sub_pad, 4).expect("valid sub-tile plan");
+        for t in &plan.tiles {
+            assert!(t.in_w <= sw, "crop width {} > static {}", t.in_w, sw);
+            assert!(t.in_h <= sh, "crop height {} > static {}", t.in_h, sh);
+        }
+    }
+
+    assert_eq!(compute_padded_window_dims(276, 276, 8), (280, 280));
+    assert_eq!(compute_padded_window_dims(256, 512, 8), (256, 512));
+    assert_eq!(compute_padded_window_dims(276, 276, 1), (276, 276));
+
+    let plksr_x2 = UpscaleModelSpec::for_model("realplksr-x2", UpscaleModelProfile::GeneralX4v3);
+    assert_eq!(plksr_x2.native_scale, 2);
+    assert_eq!(plksr_x2.window_multiple, 1);
+
+    let swinir = UpscaleModelSpec::for_model("swinir-m-x4", UpscaleModelProfile::GeneralX4v3);
+    assert_eq!(swinir.native_scale, 4);
+    assert_eq!(swinir.window_multiple, 8);
+}
+
+#[test]
+fn native_2x_model_outputs_2x_directly_and_scales_to_4x_cleanly() {
+    struct Mock2xSession;
+    impl SuperResolutionSession for Mock2xSession {
+        fn run_tile(
+            &mut self,
+            tile: &RgbImage,
+            spec: &UpscaleModelSpec,
+        ) -> Result<RgbImage, OrtInferenceError> {
+            assert_eq!(spec.native_scale, 2);
+            let (w, h) = tile.dimensions();
+            Ok(RgbImage::from_pixel(w * 2, h * 2, Rgb([100, 150, 200])))
+        }
+    }
+    struct Mock2xFactory;
+    impl OrtSessionFactory for Mock2xFactory {
+        type Session = Mock2xSession;
+        fn directml_supported(&self) -> bool {
+            false
+        }
+        fn create_session(
+            &self,
+            _model_path: &Path,
+            _provider: ActiveExecutionProvider,
+            _config: &OrtRuntimeConfig,
+        ) -> Result<Self::Session, String> {
+            Ok(Mock2xSession)
+        }
+    }
+
+    let temp = TempTestDir::new("upscale-native-2x");
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::Cpu,
+        "realplksr-x2",
+        b"mock-2x-onnx",
+    );
+    let runtime = OrtRuntimeCore::with_factory(
+        config_store.clone(),
+        model_manager,
+        OrtRuntimeConfig::default(),
+        Mock2xFactory,
+    );
+    let src = DynamicImage::ImageRgb8(RgbImage::from_pixel(32, 24, Rgb([100, 150, 200])));
+
+    let out_2x = upscale_dynamic_image(
+        &src,
+        "realplksr-x2",
+        UpscaleModelProfile::GeneralX4v3,
+        &UpscaleOptions {
+            scale: UpscaleScale::X2,
+            ..Default::default()
+        },
+        &config_store,
+        &runtime,
+    )
+    .expect("native 2x at 2x");
+    assert_eq!(out_2x.image.dimensions(), (64, 48));
+
+    let out_4x = upscale_dynamic_image(
+        &src,
+        "realplksr-x2",
+        UpscaleModelProfile::GeneralX4v3,
+        &UpscaleOptions {
+            scale: UpscaleScale::X4,
+            ..Default::default()
+        },
+        &config_store,
+        &runtime,
+    )
+    .expect("native 2x scaled to 4x");
+    assert_eq!(out_4x.image.dimensions(), (128, 96));
+}
+
+#[test]
+fn real_ort_static_shape_model_subtiles_without_padding_overflow() {
+    let temp = TempTestDir::new("upscale-static-subtile");
+    let onnx_bytes = build_upscale_4x_onnx_bytes_with_dims(Some((32, 32)));
+    let (config_store, model_manager) = setup_test_env(
+        temp.path(),
+        ExecutionProvider::Cpu,
+        REALESRGAN_X4PLUS_MODEL_ID,
+        &onnx_bytes,
+    );
+    let ort_runtime = OrtRuntime::new(config_store.clone(), model_manager);
+
+    // Input (75x75) exceeds static model dims (32x32) so sub-tiling with padding must stay <= 32x32.
+    let src = DynamicImage::ImageRgb8(RgbImage::from_pixel(75, 75, Rgb([120, 60, 210])));
+    let out = upscale_dynamic_image(
+        &src,
+        REALESRGAN_X4PLUS_MODEL_ID,
+        UpscaleModelProfile::X4Plus,
+        &UpscaleOptions::default(),
+        &config_store,
+        &ort_runtime,
+    )
+    .expect("static-shape ONNX upscale should sub-tile cleanly without ErrImageDecode");
+
+    assert_eq!(out.image.dimensions(), (300, 300));
+    assert_eq!(out.image.to_rgb8().get_pixel(150, 150).0, [120, 60, 210]);
 }
