@@ -241,33 +241,44 @@
       isZoomed && (isPanning ? "cursor-grabbing" : "cursor-grab"),
     )}
   >
-    <!-- After layer (full canvas underneath) -->
+    <!-- After layer (clipped to right side of split divider in stage coordinates) -->
     <div
-      data-testid="before-after-after-layer"
-      class="pointer-events-none absolute inset-0 flex items-center justify-center will-change-transform"
-      style:transform={mediaTransform}
+      data-testid="before-after-after-clip"
+      class="pointer-events-none absolute inset-0 overflow-hidden"
+      style:clip-path={`inset(0 0 0 ${splitPercent}%)`}
     >
-      <img
-        src={afterSrc}
-        alt={resolvedAfterAlt}
-        draggable="false"
-        class="max-h-full max-w-full object-contain"
-      />
+      <div
+        data-testid="before-after-after-layer"
+        class="flex h-full w-full items-center justify-center will-change-transform"
+        style:transform={mediaTransform}
+      >
+        <img
+          src={afterSrc}
+          alt={resolvedAfterAlt}
+          draggable="false"
+          class="max-h-full max-w-full object-contain"
+        />
+      </div>
     </div>
 
-    <!-- Before layer (clipped to left side of split divider) -->
+    <!-- Before layer (clipped to left side of split divider in stage coordinates) -->
     <div
-      data-testid="before-after-before-layer"
-      class="pointer-events-none absolute inset-0 flex items-center justify-center will-change-transform"
+      data-testid="before-after-before-clip"
+      class="pointer-events-none absolute inset-0 overflow-hidden"
       style:clip-path={`inset(0 ${100 - splitPercent}% 0 0)`}
-      style:transform={mediaTransform}
     >
-      <img
-        src={beforeSrc}
-        alt={resolvedBeforeAlt}
-        draggable="false"
-        class="max-h-full max-w-full object-contain"
-      />
+      <div
+        data-testid="before-after-before-layer"
+        class="flex h-full w-full items-center justify-center will-change-transform"
+        style:transform={mediaTransform}
+      >
+        <img
+          src={beforeSrc}
+          alt={resolvedBeforeAlt}
+          draggable="false"
+          class="max-h-full max-w-full object-contain"
+        />
+      </div>
     </div>
 
     <!-- Top-left Before badge -->
