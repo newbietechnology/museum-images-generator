@@ -196,7 +196,7 @@ flowchart LR
 ### Frontend (Svelte)
 > **Context**: [features/upscale.md](./features/upscale.md) · [features/erase-object.md](./features/erase-object.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
 - [x] **`M3-FE-01`** *(Frontend · 2.0d · dep: `M3-BE-01`)* — Build `/enhance` page (`2x`/`4x`/`6x`/`8x`/`10x` scale selector, model picker, resolution badges, tile progress, size guard, zoom Before/After). `[FR-UP-01..04]`
-- [ ] **`M3-FE-02`** *(Frontend · 4.5d · dep: `M3-UX-01, M3-BE-01`)* — Build `MaskEditor` (`konva`/`svelte-konva`: brush/eraser, `[`/`]`, zoom/pan, `Ctrl+Z/Y`, DPI-normalized 1:1 mask export, multi-pass) & `/remove-object`. `[FR-ER-01, FR-ER-03]`
+- [x] **`M3-FE-02`** *(Frontend · 4.5d · dep: `M3-UX-01, M3-BE-01`)* — Build `MaskEditor` (`konva`/`svelte-konva`: brush/eraser, `[`/`]`, zoom/pan, `Ctrl+Z/Y`, DPI-normalized 1:1 mask export, multi-pass) & `/remove-object`. `[FR-ER-01, FR-ER-03]`
 
 ### QA & Verification
 > **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [testing/qa-checklist.md](./testing/qa-checklist.md)
