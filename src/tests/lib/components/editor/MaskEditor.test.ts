@@ -140,4 +140,99 @@ describe("MaskEditor", () => {
     expect(committed).toHaveLength(3);
     expect(committed[2].mode).toBe("brush");
   });
+
+  it("keeps Konva Stage mounted across ResizeObserver updates and Brush/Eraser switches", async () => {
+    const originalRO = globalThis.ResizeObserver;
+    const callbacks: ResizeObserverCallback[] = [];
+    const observeSpy = vi.fn();
+    const disconnectSpy = vi.fn();
+    let constructCount = 0;
+
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        constructCount += 1;
+        callbacks.push(cb);
+      }
+      observe = observeSpy;
+      unobserve = vi.fn();
+      disconnect = disconnectSpy;
+    }
+
+    globalThis.ResizeObserver = MockResizeObserver;
+    try {
+      const { rerender, props, unmount } = renderEditor({ mode: "brush" });
+      const initialStage = screen.getByTestId("mask-editor-stage");
+      expect(constructCount).toBe(1);
+      expect(observeSpy).toHaveBeenCalledTimes(1);
+
+      for (const cb of callbacks) {
+        cb([], {} as ResizeObserver);
+      }
+      await rerender({ ...props, mode: "eraser" });
+      for (const cb of callbacks) {
+        cb([], {} as ResizeObserver);
+      }
+      await rerender({ ...props, mode: "brush" });
+
+      expect(screen.getByTestId("mask-editor-stage")).toBe(initialStage);
+      expect(constructCount).toBe(1);
+      expect(disconnectSpy).toHaveBeenCalledTimes(0);
+
+      unmount();
+      expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.ResizeObserver = originalRO;
+    }
+  });
+
+  it("exports 1:1 binary masks across 100%, 125%, and 150% DPI including EXIF-oriented portrait dimensions", () => {
+    const originalDpr = window.devicePixelRatio;
+    try {
+      for (const dpr of [1, 1.25, 1.5]) {
+        Object.defineProperty(window, "devicePixelRatio", {
+          value: dpr,
+          configurable: true,
+        });
+        const { component, unmount } = renderEditor({
+          sourceWidth: 480,
+          sourceHeight: 640,
+          strokes: [],
+        });
+        const exported = (
+          component as unknown as { exportMask: () => MaskExportResult }
+        ).exportMask();
+        expect(exported.width).toBe(480);
+        expect(exported.height).toBe(640);
+        expect(exported.isEmpty).toBe(true);
+        unmount();
+      }
+    } finally {
+      Object.defineProperty(window, "devicePixelRatio", {
+        value: originalDpr,
+        configurable: true,
+      });
+    }
+  });
+
+  it("omits mask visibility eye toggle and notifies zero coverage when strokes are cleared", async () => {
+    const onMaskCoverageChange = vi.fn();
+    const brushStroke: MaskStroke = {
+      id: "stroke-1",
+      mode: "brush",
+      size: 40,
+      points: [100, 100, 160, 160],
+    };
+
+    const { rerender, props } = renderEditor({
+      strokes: [brushStroke],
+      onMaskCoverageChange,
+    });
+
+    expect(
+      screen.queryByRole("button", { name: /mask visibility|hide mask|show mask/i }),
+    ).not.toBeInTheDocument();
+
+    await rerender({ ...props, strokes: [] });
+    expect(onMaskCoverageChange).toHaveBeenCalledWith(0);
+  });
 });
