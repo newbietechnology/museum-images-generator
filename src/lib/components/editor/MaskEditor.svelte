@@ -1,5 +1,6 @@
 <script lang="ts">
   import Konva from "konva";
+  import { untrack } from "svelte";
   import MinusIcon from "@lucide/svelte/icons/minus";
   import PlusIcon from "@lucide/svelte/icons/plus";
   import MaskEditorToolbar from "$lib/components/editor/MaskEditorToolbar.svelte";
@@ -36,13 +37,11 @@
     strokes: readonly MaskStroke[];
     mode: MaskToolMode;
     brushSize: number;
-    maskVisible?: boolean;
     canUndo?: boolean;
     canRedo?: boolean;
     disabled?: boolean;
     onModeChange: (mode: MaskToolMode) => void;
     onBrushSizeChange: (size: number) => void;
-    onToggleMaskVisibility?: () => void;
     onStrokeCommit: (stroke: MaskStroke) => void;
     onUndo: () => void;
     onRedo: () => void;
@@ -58,13 +57,11 @@
     strokes,
     mode,
     brushSize,
-    maskVisible = true,
     canUndo = false,
     canRedo = false,
     disabled = false,
     onModeChange,
     onBrushSizeChange,
-    onToggleMaskVisibility,
     onStrokeCommit,
     onUndo,
     onRedo,
@@ -74,6 +71,7 @@
   }: Props = $props();
 
   let stageHost = $state<HTMLDivElement | null>(null);
+  let stageReady = $state(0);
   let stageWidth = $state(800);
   let stageHeight = $state(600);
   let zoomPercent = $state(VIEWER_DEFAULT_ZOOM);
@@ -91,6 +89,8 @@
   let konvaImageNode: Konva.Image | null = null;
   let activeStrokeLine: Konva.Line | null = null;
   let activeStrokePoints: number[] = [];
+  let activeStrokeMode: MaskToolMode = "brush";
+  let activeStrokeSize = 40;
   let panStart: { x: number; y: number; originX: number; originY: number } | null = null;
   let strokeSeq = 0;
 
@@ -165,9 +165,15 @@
       return;
     }
     const { scale, x, y } = stageTransform;
+    if (konvaImageNode && sourceWidth > 0 && sourceHeight > 0) {
+      konvaImageNode.size({ width: sourceWidth, height: sourceHeight });
+    }
     for (const layer of [imageLayer, maskLayer]) {
       layer.position({ x, y });
       layer.scale({ x: scale, y: scale });
+    }
+    if (sourceWidth > 0 && sourceHeight > 0) {
+      maskLayer.clip({ x: 0, y: 0, width: sourceWidth, height: sourceHeight });
     }
     imageLayer.batchDraw();
     maskLayer.batchDraw();
@@ -202,10 +208,17 @@
     if (!maskLayer) {
       return;
     }
+    const liveLine = activeStrokeLine;
+    if (liveLine) {
+      liveLine.remove();
+    }
     maskLayer.destroyChildren();
-    maskLayer.opacity(maskVisible ? MASK_OVERLAY_OPACITY : 0);
+    maskLayer.opacity(1);
     for (const stroke of strokes) {
       maskLayer.add(createStrokeNode(stroke));
+    }
+    if (liveLine) {
+      maskLayer.add(liveLine);
     }
     maskLayer.batchDraw();
   }
@@ -282,16 +295,20 @@
     }
     const imgPt = screenToImagePoint(screenPt, stageTransform);
     isDrawing = true;
+    activeStrokeMode = mode;
+    activeStrokeSize = brushSize;
     activeStrokePoints = [imgPt.x, imgPt.y];
     if (maskLayer) {
+      activeStrokeLine?.destroy();
       activeStrokeLine = new Konva.Line({
-        points: [...activeStrokePoints],
+        // Duplicate the initial point so a single click renders a round dot immediately.
+        points: [imgPt.x, imgPt.y, imgPt.x, imgPt.y],
         stroke: MASK_OVERLAY_COLOR,
-        strokeWidth: brushSize,
+        strokeWidth: activeStrokeSize,
         lineCap: "round",
         lineJoin: "round",
         globalCompositeOperation:
-          mode === "eraser" ? "destination-out" : "source-over",
+          activeStrokeMode === "eraser" ? "destination-out" : "source-over",
         listening: false,
       });
       maskLayer.add(activeStrokeLine);
@@ -306,7 +323,7 @@
     const imgPt = screenToImagePoint(screenPt, stageTransform);
     activeStrokePoints.push(imgPt.x, imgPt.y);
     if (activeStrokeLine && maskLayer) {
-      activeStrokeLine.points(activeStrokePoints);
+      activeStrokeLine.points([...activeStrokePoints]);
       maskLayer.batchDraw();
     }
   }
@@ -410,8 +427,8 @@
       strokeSeq += 1;
       onStrokeCommit({
         id: `stroke-${strokeSeq}`,
-        mode,
-        size: brushSize,
+        mode: activeStrokeMode,
+        size: activeStrokeSize,
         points: [...activeStrokePoints],
       });
     }
@@ -482,49 +499,85 @@
     }
   }
 
-  // Mount & tear down Konva Stage + ResizeObserver
+  // Mount & tear down Konva Stage + ResizeObserver (keyed strictly to `stageHost` so
+  // viewport resizes never destroy the stage or wipe loaded image/mask layers).
   $effect(() => {
     const container = stageHost;
     if (!container) {
       return;
     }
 
-    const updateDimensions = () => {
-      const rect = container.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        stageWidth = Math.round(rect.width);
-        stageHeight = Math.round(rect.height);
-        stage?.size({ width: stageWidth, height: stageHeight });
+    const rect = container.getBoundingClientRect();
+    let currentWidth = rect.width > 0 ? Math.round(rect.width) : 800;
+    let currentHeight = rect.height > 0 ? Math.round(rect.height) : 600;
+    stageWidth = currentWidth;
+    stageHeight = currentHeight;
+
+    let rafId: number | null = null;
+    const applyResize = () => {
+      rafId = null;
+      const nextRect = container.getBoundingClientRect();
+      if (nextRect.width <= 0 || nextRect.height <= 0) {
+        return;
       }
+      const nextWidth = Math.round(nextRect.width);
+      const nextHeight = Math.round(nextRect.height);
+      if (nextWidth === currentWidth && nextHeight === currentHeight) {
+        return;
+      }
+      currentWidth = nextWidth;
+      currentHeight = nextHeight;
+      stageWidth = nextWidth;
+      stageHeight = nextHeight;
+      stage?.size({ width: nextWidth, height: nextHeight });
     };
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      resizeObserver = new ResizeObserver(updateDimensions);
+      resizeObserver = new ResizeObserver(() => {
+        if (typeof requestAnimationFrame === "function") {
+          if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+          }
+          rafId = requestAnimationFrame(applyResize);
+        } else {
+          applyResize();
+        }
+      });
       resizeObserver.observe(container);
     }
-    updateDimensions();
 
     if (!supportsCanvas2D()) {
       return () => {
+        if (rafId !== null && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(rafId);
+        }
         resizeObserver?.disconnect();
       };
     }
 
     stage = new Konva.Stage({
       container,
-      width: stageWidth,
-      height: stageHeight,
+      width: currentWidth,
+      height: currentHeight,
     });
     imageLayer = new Konva.Layer({ listening: false });
+    // Keep Konva layer opacity at 1 so `destination-out` erases at full alpha (1.0)
+    // and apply semi-transparency via the layer's native canvas CSS opacity instead.
     maskLayer = new Konva.Layer({
-      opacity: maskVisible ? MASK_OVERLAY_OPACITY : 0,
+      opacity: 1,
       listening: false,
     });
+    maskLayer.getNativeCanvasElement().style.opacity =
+      String(MASK_OVERLAY_OPACITY);
     uiLayer = new Konva.Layer({ listening: false });
     stage.add(imageLayer, maskLayer, uiLayer);
+    stageReady = untrack(() => stageReady) + 1;
 
     return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
       resizeObserver?.disconnect();
       stage?.destroy();
       stage = null;
@@ -536,8 +589,9 @@
     };
   });
 
-  // Load working image into ImageLayer whenever `imageSrc` changes
+  // Load working image into ImageLayer whenever `imageSrc` or mounted stage changes
   $effect(() => {
+    void stageReady;
     const src = imageSrc;
     if (!src || !imageLayer || typeof Image === "undefined") {
       return;
@@ -567,15 +621,18 @@
     };
   });
 
-  // Sync stage transform, strokes, mask visibility, and cursor ring reactively
+  // Sync stage transform, strokes, and cursor ring reactively
   $effect(() => {
+    void stageReady;
     void stageTransform;
+    void sourceWidth;
+    void sourceHeight;
     syncTransformToKonva();
   });
 
   $effect(() => {
+    void stageReady;
     void strokes;
-    void maskVisible;
     syncStrokesToKonva();
     if (onMaskCoverageChange) {
       if (strokes.length === 0) {
@@ -589,6 +646,16 @@
         onMaskCoverageChange(result.coverageRatio);
       }
     }
+  });
+
+  $effect(() => {
+    void mode;
+    void disabled;
+    untrack(() => {
+      if (isDrawing) {
+        finishStroke();
+      }
+    });
   });
 
   $effect(() => {
@@ -610,14 +677,12 @@
         class="pointer-events-auto"
         {mode}
         {brushSize}
-        {maskVisible}
         {canUndo}
         {canRedo}
         {hasMask}
         {disabled}
         {onModeChange}
         {onBrushSizeChange}
-        {onToggleMaskVisibility}
         {onUndo}
         {onRedo}
         {onClearMask}

@@ -116,8 +116,6 @@
   "tools_erase_brush_size_label": "Brush Size",
   "tools_erase_brush_decrease_aria": "Decrease brush size ([)",
   "tools_erase_brush_increase_aria": "Increase brush size (])",
-  "tools_erase_mask_show_aria": "Show mask overlay",
-  "tools_erase_mask_hide_aria": "Hide mask overlay",
   "tools_erase_undo_aria": "Undo (Ctrl+Z)",
   "tools_erase_redo_aria": "Redo (Ctrl+Y)",
   "tools_erase_clear_mask_action": "Clear Mask",

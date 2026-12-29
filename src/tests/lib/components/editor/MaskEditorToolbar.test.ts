@@ -8,14 +8,12 @@ function renderToolbar(
   overrides: Partial<{
     mode: "brush" | "eraser";
     brushSize: number;
-    maskVisible: boolean;
     canUndo: boolean;
     canRedo: boolean;
     hasMask: boolean;
     disabled: boolean;
     onModeChange: (mode: "brush" | "eraser") => void;
     onBrushSizeChange: (size: number) => void;
-    onToggleMaskVisibility: () => void;
     onUndo: () => void;
     onRedo: () => void;
     onClearMask: () => void;
@@ -122,40 +120,17 @@ describe("MaskEditorToolbar", () => {
     ).toBeDisabled();
   });
 
-  it("handles optional mask visibility toggle and history/clear actions", async () => {
-    const withoutToggle = render(MaskEditorToolbar, {
-      props: {
-        mode: "brush",
-        brushSize: 40,
-        onModeChange: vi.fn(),
-        onBrushSizeChange: vi.fn(),
-        onUndo: vi.fn(),
-        onRedo: vi.fn(),
-        onClearMask: vi.fn(),
-      },
-    });
-    expect(
-      screen.queryByRole("button", { name: m.tools_erase_mask_hide_aria() }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: m.tools_erase_mask_show_aria() }),
-    ).not.toBeInTheDocument();
-    withoutToggle.unmount();
-
+  it("handles history and clear actions without a mask visibility toggle button", async () => {
     const props = renderToolbar({
-      maskVisible: false,
       canUndo: true,
       canRedo: true,
       hasMask: true,
-      onToggleMaskVisibility: vi.fn(),
     });
 
-    const visibilityBtn = screen.getByRole("button", {
-      name: m.tools_erase_mask_show_aria(),
-    });
-    expect(visibilityBtn).toHaveAttribute("aria-pressed", "false");
-    await fireEvent.click(visibilityBtn);
-    expect(props.onToggleMaskVisibility).toHaveBeenCalledTimes(1);
+    // Eye (toggle mask visibility) button must not exist in the toolbar.
+    expect(
+      screen.queryByRole("button", { name: /mask overlay/i }),
+    ).not.toBeInTheDocument();
 
     await fireEvent.click(
       screen.getByRole("button", { name: m.tools_erase_undo_aria() }),
@@ -204,7 +179,6 @@ describe("MaskEditorToolbar", () => {
       canRedo: true,
       hasMask: true,
       disabled: true,
-      onToggleMaskVisibility: vi.fn(),
     });
 
     expect(
@@ -215,9 +189,6 @@ describe("MaskEditorToolbar", () => {
     ).toBeDisabled();
     expect(
       screen.getByRole("slider", { name: m.tools_erase_brush_size_label() }),
-    ).toBeDisabled();
-    expect(
-      screen.getByRole("button", { name: m.tools_erase_mask_hide_aria() }),
     ).toBeDisabled();
     expect(
       screen.getByRole("button", { name: m.tools_erase_undo_aria() }),

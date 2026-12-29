@@ -17,13 +17,11 @@ describe("MaskEditor", () => {
       strokes: [] as MaskStroke[],
       mode: "brush" as const,
       brushSize: 40,
-      maskVisible: true,
       canUndo: true,
       canRedo: true,
       disabled: false,
       onModeChange: vi.fn(),
       onBrushSizeChange: vi.fn(),
-      onToggleMaskVisibility: vi.fn(),
       onStrokeCommit: vi.fn(),
       onUndo: vi.fn(),
       onRedo: vi.fn(),
@@ -109,5 +107,37 @@ describe("MaskEditor", () => {
         configurable: true,
       });
     }
+  });
+
+  it("commits brush, eraser, and subsequent brush strokes cleanly across mode switches", async () => {
+    const committed: MaskStroke[] = [];
+    const { rerender, props } = renderEditor({
+      onStrokeCommit: vi.fn((stroke: MaskStroke) => committed.push(stroke)),
+    });
+    const stageEl = screen.getByTestId("mask-editor-stage");
+
+    // 1. Paint with brush
+    await fireEvent.pointerDown(stageEl, { button: 0, clientX: 100, clientY: 100 });
+    await fireEvent.pointerMove(stageEl, { clientX: 140, clientY: 120 });
+    await fireEvent.pointerUp(stageEl, { button: 0 });
+    expect(committed).toHaveLength(1);
+    expect(committed[0].mode).toBe("brush");
+    expect(committed[0].points.length).toBeGreaterThanOrEqual(4);
+
+    // 2. Switch to eraser and erase
+    await rerender({ ...props, mode: "eraser", strokes: [...committed] });
+    await fireEvent.pointerDown(stageEl, { button: 0, clientX: 110, clientY: 105 });
+    await fireEvent.pointerMove(stageEl, { clientX: 130, clientY: 115 });
+    await fireEvent.pointerUp(stageEl, { button: 0 });
+    expect(committed).toHaveLength(2);
+    expect(committed[1].mode).toBe("eraser");
+
+    // 3. Switch back to brush and paint again
+    await rerender({ ...props, mode: "brush", strokes: [...committed] });
+    await fireEvent.pointerDown(stageEl, { button: 0, clientX: 200, clientY: 200 });
+    await fireEvent.pointerMove(stageEl, { clientX: 240, clientY: 220 });
+    await fireEvent.pointerUp(stageEl, { button: 0 });
+    expect(committed).toHaveLength(3);
+    expect(committed[2].mode).toBe("brush");
   });
 });
