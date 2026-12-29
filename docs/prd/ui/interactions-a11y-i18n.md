@@ -197,8 +197,6 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_erase_brush_size_label` | Brush Size | Ukuran Kuas |
 | | `tools_erase_brush_decrease_aria` | Decrease brush size ([) | Kecilkan ukuran kuas ([) |
 | | `tools_erase_brush_increase_aria` | Increase brush size (]) | Besarkan ukuran kuas (]) |
-| | `tools_erase_mask_show_aria` | Show mask overlay | Tampilkan lapisan masker |
-| | `tools_erase_mask_hide_aria` | Hide mask overlay | Sembunyikan lapisan masker |
 | | `tools_erase_undo_aria` | Undo (Ctrl+Z) | Urungkan (Ctrl+Z) |
 | | `tools_erase_redo_aria` | Redo (Ctrl+Y) | Ulangi (Ctrl+Y) |
 | | `tools_erase_clear_mask_action` | Clear Mask | Hapus Masker |

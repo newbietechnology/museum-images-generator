@@ -62,7 +62,7 @@ pub enum AppError {
 }
 ```
 
-> **Crate & Error-Logging Policy**: `thiserror = "2"` (MIT OR Apache-2.0) is the planned crate for `AppError` in the code phase. All backend `AppError` events must expose `code(&self) -> &'static str` and route through `services/logger.rs` via explicit `.logged(source)` / `log_with_context(source, route)` hooks in `commands/` and `services/` (avoiding duplicate logging inside `Serialize::serialize`).
+> **Crate & Error-Logging Policy**: `thiserror = "2"` (MIT OR Apache-2.0) is the planned crate for `AppError` in the code phase. All backend `AppError` events must expose `code(&self) -> &'static str` and route through `services/logger.rs` via explicit `.logged(source)` / `log_with_context(source, route)` hooks in `commands/` and `services/` (avoiding duplicate logging inside `Serialize::serialize`). In `services/job_queue.rs`, every failed background job (`Ok(Err(err))`) automatically calls `err.log_with_context("services::job_queue::<JobKind>", None)` before emitting the terminal `failed` progress event so validation and runtime failure details always appear in `app.log`.
 
 Frontend maps each `code` directly to localized Paraglide strings in `languages/{locale}/errors.json` using static `m.*()` lookups.
 
