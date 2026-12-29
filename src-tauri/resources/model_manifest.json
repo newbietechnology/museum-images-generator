@@ -1,6 +1,6 @@
 {
-  "manifest_version": 5,
-  "updated_at": "2026-12-28T19:01:10.354Z",
+  "manifest_version": 6,
+  "updated_at": "2026-12-29T06:25:00.000Z",
   "models": [
     {
       "id": "birefnet-lite",
@@ -136,11 +136,11 @@
       "id": "lama-onnx",
       "name": "LaMa ONNX",
       "feature": "erase_object",
-      "version": "c3c0c9e46893",
+      "version": "3b9a47880ab8",
       "format": "onnx",
-      "url": "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama.onnx",
-      "sha256": "351e481e287f345b7fbfd026068cfb9ec0c7f24b440e6501458ebe54a833d1a1",
-      "size_bytes": 207479252,
+      "url": "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp32.onnx",
+      "sha256": "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+      "size_bytes": 208044816,
       "license": "Apache-2.0",
       "default": true,
       "min_ram_mb": 4096

@@ -1013,3 +1013,97 @@ fn model_input_error_does_not_trip_circuit_breaker_and_cpu_error_is_not_gpu_erro
         .expect_err("CPU execution error must fail");
     assert!(matches!(cpu_err, AppError::ErrImageDecode(_)));
 }
+
+#[test]
+fn graph_shape_inference_error_returns_validation_and_degradation_is_scoped_per_model() {
+    struct SelectiveFactory;
+    impl OrtSessionFactory for SelectiveFactory {
+        type Session = MockSession;
+
+        fn directml_supported(&self) -> bool {
+            true
+        }
+
+        fn create_session(
+            &self,
+            model_path: &Path,
+            provider: ActiveExecutionProvider,
+            _config: &OrtRuntimeConfig,
+        ) -> Result<Self::Session, String> {
+            let name = model_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            if name.contains("broken-dft") {
+                return Err(
+                    "Node (DFT_20) Op (DFT) [ShapeInferenceError] one-sided DFT requires real input (last dimension must be 1)"
+                        .to_string(),
+                );
+            }
+            if name.contains("dml-bad") && provider == ActiveExecutionProvider::DirectMl {
+                return Err("DirectML 5D MatMul 80070057 The parameter is incorrect.".to_string());
+            }
+            Ok(MockSession {
+                model_path: model_path.to_path_buf(),
+                provider,
+                call_count: 0,
+            })
+        }
+    }
+
+    let payload = b"onnx-selective".to_vec();
+    let entries = vec![
+        (
+            manifest_entry("broken-dft", ModelFormat::Onnx, &payload, false),
+            Some(payload.clone()),
+        ),
+        (
+            manifest_entry("dml-bad", ModelFormat::Onnx, &payload, false),
+            Some(payload.clone()),
+        ),
+        (
+            manifest_entry("dml-good", ModelFormat::Onnx, &payload, true),
+            Some(payload),
+        ),
+    ];
+    let (_temp, store, manager) = setup_test_env(entries);
+    let runtime = OrtRuntimeCore::with_factory(
+        store,
+        manager,
+        OrtRuntimeConfig::default(),
+        SelectiveFactory,
+    );
+
+    // 1. Broken ONNX graph fails with ErrValidation (never ErrGpuExecution/ErrImageDecode)
+    //    on DirectML, Auto, and CPU without tripping DirectML degradation.
+    for ep in [
+        ExecutionProvider::DirectMl,
+        ExecutionProvider::Auto,
+        ExecutionProvider::Cpu,
+    ] {
+        let err = runtime
+            .run_session_with_provider("broken-dft", ep, |_| Ok(()))
+            .expect_err("broken DFT graph must return ErrValidation");
+        assert!(
+            matches!(err, AppError::ErrValidation(_)),
+            "expected ErrValidation for {ep:?}, got {err:?}"
+        );
+    }
+    assert!(!runtime.is_directml_degraded());
+
+    // 2. DirectML failure on `dml-bad` falls back to CPU for `dml-bad` ONLY,
+    //    leaving `dml-good` running on DirectML.
+    let bad_out = runtime
+        .run_session_with_provider("dml-bad", ExecutionProvider::Auto, |s| Ok(s.provider))
+        .expect("dml-bad falls back to CPU");
+    assert_eq!(bad_out.active_provider, ActiveExecutionProvider::Cpu);
+    assert!(bad_out.fallback_to_cpu);
+    assert!(runtime.is_model_directml_degraded("dml-bad"));
+    assert!(!runtime.is_model_directml_degraded("dml-good"));
+
+    let good_out = runtime
+        .run_session_with_provider("dml-good", ExecutionProvider::Auto, |s| Ok(s.provider))
+        .expect("dml-good still runs on DirectML");
+    assert_eq!(good_out.active_provider, ActiveExecutionProvider::DirectMl);
+    assert!(!good_out.fallback_to_cpu);
+}

@@ -390,6 +390,7 @@ impl JobQueue {
                     );
                 }
                 Ok(Err(err)) => {
+                    err.log_with_context(&format!("services::job_queue::{kind:?}"), None);
                     finalize_job(
                         &registry,
                         &emitter,

@@ -187,3 +187,48 @@ fn get_image_info_rejects_empty_corrupt_missing_and_unsupported_inputs() {
         Err(AppError::ErrImageDecode(_))
     ));
 }
+
+#[test]
+fn get_image_info_applies_exif_orientation_on_miss_and_cache_hit() {
+    use museum_image_generator_lib::services::image_ops::{ExtractedMetadata, encode_jpeg_mozjpeg};
+
+    let dir = TempTestDir::new();
+    let cache = PreviewCache::with_max_dimension(dir.path().join("previews"), 128);
+
+    // Minimal little-endian TIFF EXIF block with Orientation tag (0x0112) = 6 (Rotate 90 CW).
+    let exif_rotate_90: Vec<u8> = vec![
+        b'I', b'I', 0x2A, 0x00, // Little-endian TIFF header
+        0x08, 0x00, 0x00, 0x00, // Offset to IFD0 = 8
+        0x01, 0x00, // 1 IFD entry
+        0x12, 0x01, // Tag 0x0112 (Orientation)
+        0x03, 0x00, // Type SHORT (3)
+        0x01, 0x00, 0x00, 0x00, // Count = 1
+        0x06, 0x00, 0x00, 0x00, // Value = 6 (Rotate90)
+        0x00, 0x00, 0x00, 0x00, // Next IFD offset = 0
+    ];
+
+    // Raw 40x20 JPEG rotated 90 deg CW -> displayed/decoded dimensions must be 20x40.
+    let raw_img = image::DynamicImage::ImageRgb8(RgbImage::from_pixel(40, 20, Rgb([120, 80, 40])));
+    let metadata = ExtractedMetadata {
+        exif: Some(exif_rotate_90),
+        icc_profile: None,
+    };
+    let jpg_bytes = encode_jpeg_mozjpeg(&raw_img, 90, Default::default(), false, &metadata)
+        .expect("encode exif jpeg");
+    let jpg_path = dir.path().join("exif-rotated.jpg");
+    fs::write(&jpg_path, jpg_bytes).expect("write exif jpeg");
+
+    let miss_info = cache
+        .get_image_info(&jpg_path)
+        .expect("inspect exif jpeg (cache miss)");
+    assert_eq!((miss_info.width, miss_info.height), (20, 40));
+
+    let preview = image::open(&miss_info.preview_path).expect("open oriented preview");
+    assert_eq!((preview.width(), preview.height()), (20, 40));
+
+    let hit_info = cache
+        .get_image_info(&jpg_path)
+        .expect("inspect exif jpeg (cache hit)");
+    assert_eq!((hit_info.width, hit_info.height), (20, 40));
+    assert_eq!(hit_info.preview_path, miss_info.preview_path);
+}

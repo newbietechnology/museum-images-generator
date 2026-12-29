@@ -3,6 +3,7 @@ use crate::features::erase_object::dto::{
     MAX_LAMA_INFERENCE_DIM, MaskRect,
 };
 use crate::model::error::AppError;
+use image::imageops::{FilterType, resize};
 use image::{GrayImage, Luma, RgbImage};
 
 /// Minimum context padding in pixels around a mask bounding box.
@@ -238,6 +239,31 @@ pub fn zero_pad_mask(src: &GrayImage, target_w: u32, target_h: u32) -> Result<Gr
         }
     }
     Ok(out)
+}
+
+/// Resizes a binary mask (`0 = keep`, `255 = erase`) conservatively for fixed-shape inpainting.
+///
+/// When downscaling, any destination pixel overlapping a painted region (`> 0` after bilinear
+/// filtering) becomes `255` so thin strokes and object edges are never dropped before inference.
+pub fn resize_binary_mask_conservative(
+    mask: &GrayImage,
+    target_w: u32,
+    target_h: u32,
+) -> GrayImage {
+    let (src_w, src_h) = mask.dimensions();
+    if (src_w, src_h) == (target_w, target_h) || target_w == 0 || target_h == 0 {
+        return mask.clone();
+    }
+    let threshold = if target_w < src_w || target_h < src_h {
+        1_u8
+    } else {
+        128_u8
+    };
+    let mut resized = resize(mask, target_w, target_h, FilterType::Triangle);
+    for px in resized.as_mut() {
+        *px = if *px >= threshold { 255 } else { 0 };
+    }
+    resized
 }
 
 /// Preprocesses an RGB image into NCHW `[1, 3, H, W]` `f32` in `[0, 1]` or `[-1, 1]`.

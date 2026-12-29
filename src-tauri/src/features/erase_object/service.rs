@@ -1,16 +1,19 @@
 use crate::features::erase_object::composite::{
-    composite_inpainted_patch_in_place, extract_non_opaque_alpha, recombine_source_alpha,
+    composite_inpainted_patch_in_place, dilate_binary_mask, extract_non_opaque_alpha,
+    recombine_source_alpha,
 };
 use crate::features::erase_object::dto::{
     DEFAULT_ERASE_MODEL_ID, DEFAULT_MIGAN_PATCH_SIZE, EraseItemResult, EraseJobOptions, EraseMask,
     EraseMaskSource, EraseMemoryResult, EraseOptions, EraseOutputFormat, EraseWarning,
-    InpaintModelProfile, LARGE_MASK_WARNING_RATIO, MAX_MASK_PNG_BYTES, MaskRect,
+    InpaintModelProfile, LARGE_MASK_WARNING_RATIO, MAX_MASK_DILATE_PX, MAX_MASK_PNG_BYTES,
+    MaskRect,
 };
 use crate::features::erase_object::pipeline::{
     InpaintModelSpec, LamaWorkingSize, compute_crop_context, compute_lama_working_size,
     edge_pad_rgb, postprocess_rgb_tensor_f32, postprocess_rgb_tensor_u8,
     preprocess_mask_to_nchw_f32, preprocess_mask_to_nchw_u8, preprocess_migan_4ch_nchw_f32,
-    preprocess_rgb_to_nchw_f32, preprocess_rgb_to_nchw_u8, zero_pad_mask,
+    preprocess_rgb_to_nchw_f32, preprocess_rgb_to_nchw_u8, resize_binary_mask_conservative,
+    zero_pad_mask,
 };
 use crate::model::catalog::ModelFeature;
 use crate::model::error::AppError;
@@ -28,6 +31,7 @@ use crate::services::image_ops::{
     supported_format_name, validate_dimensions, validate_input_path,
 };
 use crate::services::job_queue::{JobContext, JobResultMap};
+use crate::services::logger::{LogLevel, log_backend};
 use crate::services::model_manager::ModelManager;
 use crate::services::ort_runtime::{OrtInferenceError, OrtRuntimeCore, OrtSessionFactory};
 use image::imageops::{FilterType, crop_imm, resize};
@@ -41,6 +45,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 struct DecodedSourceImage {
@@ -168,7 +173,9 @@ impl InpaintSession for Session {
                         } else {
                             (
                                 Cow::Owned(resize(crop_rgb, width, height, FilterType::Lanczos3)),
-                                Cow::Owned(resize(crop_mask, width, height, FilterType::Nearest)),
+                                Cow::Owned(resize_binary_mask_conservative(
+                                    crop_mask, width, height,
+                                )),
                                 None,
                             )
                         }
@@ -188,7 +195,9 @@ impl InpaintSession for Session {
                 } else {
                     (
                         Cow::Owned(resize(crop_rgb, target_w, target_h, FilterType::Lanczos3)),
-                        Cow::Owned(resize(crop_mask, target_w, target_h, FilterType::Nearest)),
+                        Cow::Owned(resize_binary_mask_conservative(
+                            crop_mask, target_w, target_h,
+                        )),
                         None,
                     )
                 }
@@ -446,19 +455,64 @@ where
     .to_image();
     let crop_mask = mask.crop_gray_image(crop_rect)?;
 
+    // Dilate the inference mask before running the model so border halos/fringes are genuinely
+    // erased by the generator instead of surviving into the feathered composite transition.
+    let model_dilate_px = options
+        .mask_dilate_px
+        .saturating_add(options.mask_feather_px / 2)
+        .min(MAX_MASK_DILATE_PX);
+    let inpaint_mask: Cow<'_, GrayImage> = if model_dilate_px > 0 {
+        Cow::Owned(dilate_binary_mask(&crop_mask, model_dilate_px))
+    } else {
+        Cow::Borrowed(&crop_mask)
+    };
+
     let spec = InpaintModelSpec::for_profile(profile);
 
-    let outcome = ort_runtime.run_session(model_id, |session| {
+    let infer_start = Instant::now();
+    let outcome = match ort_runtime.run_session(model_id, |session| {
         if cancel_token.is_cancelled() {
             return Err(OrtInferenceError::App(AppError::ErrCancelled));
         }
-        session.run_inpaint(&crop_rgb, &crop_mask, &spec)
-    })?;
+        session.run_inpaint(&crop_rgb, &inpaint_mask, &spec)
+    }) {
+        Ok(outcome) => outcome,
+        Err(AppError::ErrGpuExecution(dml_reason)) => {
+            if cancel_token.is_cancelled() {
+                return Err(AppError::ErrCancelled);
+            }
+            log_backend(
+                LogLevel::Warn,
+                "features::erase_object",
+                Some("/remove-object"),
+                &format!(
+                    "DirectML execution failed for inpaint model '{model_id}', retrying on CPU execution provider: {dml_reason}"
+                ),
+            );
+            let mut cpu_outcome = ort_runtime.run_session_with_provider(
+                model_id,
+                ExecutionProvider::Cpu,
+                |session| {
+                    if cancel_token.is_cancelled() {
+                        return Err(OrtInferenceError::App(AppError::ErrCancelled));
+                    }
+                    session.run_inpaint(&crop_rgb, &inpaint_mask, &spec)
+                },
+            )?;
+            cpu_outcome.requested_provider = ExecutionProvider::DirectMl;
+            cpu_outcome.fallback_to_cpu = true;
+            cpu_outcome.fallback_reason = Some(dml_reason);
+            cpu_outcome
+        }
+        Err(err) => return Err(err),
+    };
+    let inference_ms = infer_start.elapsed().as_millis() as u64;
 
     if cancel_token.is_cancelled() {
         return Err(AppError::ErrCancelled);
     }
 
+    let fallback_reason = outcome.fallback_reason.clone();
     if outcome.fallback_to_cpu {
         warnings.push(EraseWarning::CpuFallback {
             reason: outcome
@@ -467,6 +521,7 @@ where
         });
     }
 
+    let composite_start = Instant::now();
     composite_inpainted_patch_in_place(
         &mut source_rgb,
         &outcome.output,
@@ -477,6 +532,29 @@ where
     )?;
     let has_alpha = source_alpha.is_some();
     let final_image = recombine_source_alpha(source_rgb, source_alpha.as_ref())?;
+    let composite_ms = composite_start.elapsed().as_millis() as u64;
+
+    let req_ep = match outcome.requested_provider {
+        ExecutionProvider::Auto => "auto",
+        ExecutionProvider::DirectMl => "direct_ml",
+        ExecutionProvider::Cpu => "cpu",
+    };
+    let adapter = outcome.adapter_name.as_deref().unwrap_or("none");
+    let dev = outcome
+        .device_id
+        .map_or_else(|| "none".to_string(), |id| id.to_string());
+    let fb = fallback_reason.as_deref().unwrap_or("none");
+    log_backend(
+        LogLevel::Info,
+        "features::erase_object",
+        Some("/remove-object"),
+        &format!(
+            "Erase inference timings: model='{model_id}' requested_ep={req_ep} active_ep={} adapter='{adapter}' device_id={dev} fallback_reason={fb} crop={}x{} mask_coverage={mask_coverage:.3} inference_ms={inference_ms} composite_ms={composite_ms}",
+            outcome.active_provider.as_str(),
+            crop_rect.width,
+            crop_rect.height
+        ),
+    );
 
     Ok(EraseInferenceOutput {
         image: final_image,
@@ -506,7 +584,10 @@ where
         return Err(AppError::ErrCancelled);
     }
 
+    let total_start = Instant::now();
+    let decode_start = Instant::now();
     let decoded = decode_source_image(input_path)?;
+    let decode_ms = decode_start.elapsed().as_millis() as u64;
     let (model_id, model_profile) =
         resolve_erase_model(options, ctx.config_store, ctx.model_manager)?;
 
@@ -523,10 +604,27 @@ where
         return Err(AppError::ErrCancelled);
     }
 
+    let encode_start = Instant::now();
     let bytes = encode_erase_output(&inference.image, options)?;
+    let encode_ms = encode_start.elapsed().as_millis() as u64;
+    let total_ms = total_start.elapsed().as_millis() as u64;
     let output_size_bytes = bytes.len() as u64;
     let mut warnings = decoded.warnings;
     warnings.extend(inference.warnings);
+
+    log_backend(
+        LogLevel::Info,
+        "features::erase_object",
+        Some("/remove-object"),
+        &format!(
+            "Erase job timings: model='{model_id}' output={}x{} format={} active_ep={:?} fallback_to_cpu={} decode_ms={decode_ms} encode_ms={encode_ms} total_ms={total_ms}",
+            inference.image.width(),
+            inference.image.height(),
+            options.output_format.format_name(),
+            inference.active_provider,
+            inference.fallback_to_cpu
+        ),
+    );
 
     Ok(EraseMemoryResult {
         bytes,

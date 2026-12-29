@@ -5,9 +5,10 @@ use image::codecs::gif::GifDecoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::FilterType;
+use image::metadata::Orientation;
 use image::{
-    AnimationDecoder, ColorType, DynamicImage, ImageEncoder, ImageFormat, ImageReader, Limits, Rgb,
-    RgbImage,
+    AnimationDecoder, ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageFormat,
+    ImageReader, Limits, Rgb, RgbImage,
 };
 use ravif::{BitDepth, Encoder as AvifEncoder, Img, RGB8, RGBA8};
 use std::borrow::Cow;
@@ -157,17 +158,29 @@ impl PreviewCache {
             });
         }
 
-        let decoded = reader.decode().map_err(|err| {
-            AppError::ErrImageDecode(format!("Failed to decode {format} image: {err}"))
+        let mut decoder = reader.into_decoder().map_err(|err| {
+            AppError::ErrImageDecode(format!(
+                "Failed to initialize {format} image decoder: {err}"
+            ))
         })?;
-
-        let width = decoded.width();
-        let height = decoded.height();
-        if width == 0 || height == 0 {
+        let (raw_w, raw_h) = decoder.dimensions();
+        if raw_w == 0 || raw_h == 0 {
             return Err(AppError::ErrImageDecode(
                 "Decoded image has zero width or height".to_string(),
             ));
         }
+        validate_dimensions(raw_w, raw_h)?;
+        let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+
+        let mut decoded = DynamicImage::from_decoder(decoder).map_err(|err| {
+            AppError::ErrImageDecode(format!("Failed to decode {format} image: {err}"))
+        })?;
+        if orientation != Orientation::NoTransforms {
+            decoded.apply_orientation(orientation);
+        }
+
+        let width = decoded.width();
+        let height = decoded.height();
         validate_dimensions(width, height)?;
 
         let has_alpha = decoded.color().has_alpha();
@@ -242,12 +255,29 @@ pub fn open_validated_reader(
     Ok(reader)
 }
 
+fn orientation_swaps_axes(orientation: Orientation) -> bool {
+    matches!(
+        orientation,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    )
+}
+
 fn read_validated_dimensions(
     reader: ImageReader<std::io::BufReader<fs::File>>,
 ) -> Result<(u32, u32), AppError> {
-    let (width, height) = reader.into_dimensions().map_err(|err| {
+    let mut decoder = reader.into_decoder().map_err(|err| {
         AppError::ErrImageDecode(format!("Failed to read image dimensions: {err}"))
     })?;
+    let (raw_w, raw_h) = decoder.dimensions();
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let (width, height) = if orientation_swaps_axes(orientation) {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
     if width == 0 || height == 0 {
         return Err(AppError::ErrImageDecode(
             "Image has zero width or height".to_string(),
@@ -323,11 +353,23 @@ fn compute_preview_key(
 
     let h1 = fnv1a_64(
         0xcbf2_9ce4_8422_2325,
-        &[path_str.as_bytes(), &size_buf, &mtime_buf, &dim_buf],
+        &[
+            b"exif-v1",
+            path_str.as_bytes(),
+            &size_buf,
+            &mtime_buf,
+            &dim_buf,
+        ],
     );
     let h2 = fnv1a_64(
         0x8422_2325_cbf2_9ce4,
-        &[&dim_buf, &mtime_buf, &size_buf, path_str.as_bytes()],
+        &[
+            &dim_buf,
+            &mtime_buf,
+            &size_buf,
+            path_str.as_bytes(),
+            b"exif-v1",
+        ],
     );
 
     format!("{h1:016x}{h2:016x}")

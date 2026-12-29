@@ -1053,3 +1053,116 @@ fn erase_image_handles_directml_cpu_fallback_cancellation_and_atomic_write() {
     assert_eq!(decoded.get_pixel(0, 0).0, [50, 50, 50]);
     assert_eq!(decoded.get_pixel(10, 10).0, [10, 200, 30]);
 }
+
+#[test]
+fn erase_explicit_directml_runtime_failure_falls_back_to_cpu_and_dilates_inference_mask() {
+    use image::{Rgb, RgbImage};
+    use museum_image_generator_lib::features::erase_object::pipeline::resize_binary_mask_conservative;
+    use std::sync::Mutex;
+
+    // 1. Verify conservative binary mask downscaling preserves thin 1px strokes at 512x512.
+    let mut big_mask = GrayImage::from_pixel(1024, 1024, Luma([0]));
+    big_mask.put_pixel(511, 511, Luma([255]));
+    let downscaled = resize_binary_mask_conservative(&big_mask, 512, 512);
+    assert!(
+        downscaled.as_raw().contains(&255),
+        "conservative downscale must preserve 1px mask strokes"
+    );
+    assert!(downscaled.as_raw().iter().all(|&p| p == 0 || p == 255));
+
+    // 2. Verify explicit DirectML failure (e.g. 5D MatMul 80070057 on lama-manga) cleanly
+    //    retries on CPU and feeds a dilated mask to the model before compositing.
+    struct InspectingSession {
+        provider: ActiveExecutionProvider,
+        seen_mask_pixels: Arc<Mutex<usize>>,
+    }
+    impl InpaintSession for InspectingSession {
+        fn run_inpaint(
+            &mut self,
+            crop_rgb: &RgbImage,
+            crop_mask: &GrayImage,
+            _spec: &InpaintModelSpec,
+        ) -> Result<RgbImage, OrtInferenceError> {
+            match self.provider {
+                ActiveExecutionProvider::DirectMl => Err(OrtInferenceError::Execution(
+                    "Non-zero status code returned while running MatMul node. 80070057 The parameter is incorrect."
+                        .to_string(),
+                )),
+                ActiveExecutionProvider::Cpu => {
+                    let count = crop_mask.as_raw().iter().filter(|&&p| p != 0).count();
+                    *self.seen_mask_pixels.lock().expect("lock") = count;
+                    Ok(RgbImage::from_pixel(
+                        crop_rgb.width(),
+                        crop_rgb.height(),
+                        Rgb([220, 220, 220]),
+                    ))
+                }
+            }
+        }
+    }
+    struct InspectingFactory(Arc<Mutex<usize>>);
+    impl OrtSessionFactory for InspectingFactory {
+        type Session = InspectingSession;
+        fn directml_supported(&self) -> bool {
+            true
+        }
+        fn create_session(
+            &self,
+            _path: &Path,
+            provider: ActiveExecutionProvider,
+            _config: &OrtRuntimeConfig,
+        ) -> Result<Self::Session, String> {
+            Ok(InspectingSession {
+                provider,
+                seen_mask_pixels: Arc::clone(&self.0),
+            })
+        }
+    }
+
+    let temp = TempTestDir::new("erase-dml-explicit-fallback");
+    let (config_store, model_manager) = setup_erase_env(
+        temp.path(),
+        ExecutionProvider::DirectMl,
+        "lama-manga-onnx",
+        "Apache-2.0",
+        b"mock",
+    );
+    let seen_mask_pixels = Arc::new(Mutex::new(0_usize));
+    let runtime = OrtRuntimeCore::with_factory(
+        config_store,
+        model_manager,
+        OrtRuntimeConfig::default(),
+        InspectingFactory(Arc::clone(&seen_mask_pixels)),
+    );
+
+    let src = DynamicImage::ImageRgb8(RgbImage::from_pixel(64, 64, Rgb([20, 30, 40])));
+    let mut mask_img = GrayImage::from_pixel(64, 64, Luma([0]));
+    for y in 30..34 {
+        for x in 30..34 {
+            mask_img.put_pixel(x, y, Luma([255]));
+        }
+    }
+    let raw_count = 16_usize;
+    let mask = EraseMask::from_gray_image(&mask_img).expect("mask");
+    let out = erase_dynamic_image(
+        &src,
+        &mask,
+        "lama-manga-onnx",
+        InpaintModelProfile::LaMa,
+        &EraseOptions::default(),
+        &runtime,
+    )
+    .expect("explicit DirectML failure in erase_object must fall back cleanly to CPU");
+
+    assert_eq!(out.active_provider, ExecutionProvider::Cpu);
+    assert!(out.fallback_to_cpu);
+    assert!(
+        out.warnings
+            .iter()
+            .any(|w| matches!(w, EraseWarning::CpuFallback { .. }))
+    );
+    assert!(
+        *seen_mask_pixels.lock().expect("lock") > raw_count,
+        "inference mask must be dilated before running the inpainting model"
+    );
+}
