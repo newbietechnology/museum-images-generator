@@ -199,12 +199,18 @@ flowchart LR
 - [x] **`M3-FE-02`** *(Frontend · 4.5d · dep: `M3-UX-01, M3-BE-01`)* — Build `MaskEditor` (`konva`/`svelte-konva`: brush/eraser, `[`/`]`, zoom/pan, `Ctrl+Z/Y`, DPI-normalized 1:1 mask export, multi-pass) & `/remove-object`. `[FR-ER-01, FR-ER-03]`
 
 ### QA & Verification
-> **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [testing/qa-checklist.md](./testing/qa-checklist.md)
-- [ ] **`M3-QA-01`** *(QA · 2.0d · dep: `M3-FE-01, M3-FE-02`)* — Verify zero tile seams on `2x`–`10x` upscales, `16,384 px` (`16,383 px` WebP) output guard, 1:1 mask alignment at 125%/150% DPI, multi-pass undo/redo, and speed KPIs. `[FR-UP-03, FR-ER-01]`
+> **Context**: [testing/testing-strategy.md](./testing/testing-strategy.md) · [testing/qa-checklist.md](./testing/qa-checklist.md) · [features/upscale.md](./features/upscale.md) · [features/erase-object.md](./features/erase-object.md) · [model/inference-pipelines.md](./model/inference-pipelines.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md)
+- [ ] **`M3-QA-01`** *(QA · 2.0d · dep: `M3-FE-01, M3-FE-02`)* — Full M3 QA verification across four areas: `[FR-UP-01..04, FR-ER-01..03]`
+  - **Upscale (`/enhance`) quality, bounds & cancellation**: Verify zero visible tile seams across `2x`/`4x`/`6x`/`8x`/`10x` Real-ESRGAN upscales (`realesr-general-x4v3`, `RealESRGAN_x4plus`, `x4plus_anime`), alpha-channel preservation, input size-guard warn (`> 2048 px`) / confirm (`> 4096 px`), hard backend output cap (`16,384 px`, `16,383 px` WebP → `ErrValidation`), per-tile progress (`Tile X/Y`), mid-tile cancellation freeing buffers, zoomed Before/After slider, and bounded memory on 8 GB laptops.
+  - **Erase Object (`/remove-object`) models, DirectML/CPU parity & inpainting quality**: Verify **LaMa ONNX** (Opset 17 `lama_fp32.onnx`, manifest v6), **LaMa Manga ONNX**, and **MI-GAN** run cleanly on both CPU and DirectML — with automatic per-model DirectML→CPU fallback (`EraseWarning::CpuFallback`), structured runtime/stage timings logged to `app.log`, invalid/incompatible ONNX graph load failures mapped & logged as `ErrValidation` (never `ErrGpuExecution`/`ErrImageDecode`), and clean ghost-free object removal via conservative mask downscaling, pre-inference dilation, and feathered compositing.
+  - **`MaskEditor` canvas, DPI & EXIF alignment**: Verify Konva `Stage` stays mounted across resizes and Brush/Eraser switches (zero `ResizeObserver` loops), Brush paints without alpha stacking and Eraser (`destination-out`) cleanly erases painted strokes (with measured mask coverage disabling Run when cleared), mask visibility eye toggle stays removed, exported binary masks align 1:1 at `100%`/`125%`/`150%` Windows DPI and on EXIF-rotated photos (`get_image_info` orientation normalization), and multi-pass erase + `Ctrl+Z`/`Ctrl+Y` undo/redo works 100% offline.
+  - **Automated gates & KPIs**: Confirm Rust (`cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`) and Frontend (`pnpm check`, `pnpm lint`, `pnpm check:i18n`, `pnpm lint:i18n`, `pnpm test`, `pnpm build`) pass cleanly, and verify M3 speed/memory KPIs against [hardware-and-budgets.md](./model/hardware-and-budgets.md).
 
 ### M3 Exit Criteria
-- [ ] Zero visible tile seams on `2x`–`10x` upscales; memory stays bounded on 8 GB laptops.
-- [ ] Mask coordinates align 1:1 at high DPI and multi-pass erase + undo/redo runs 100% offline.
+- [ ] Zero visible tile seams on `2x`–`10x` Real-ESRGAN upscales, alpha transparency is preserved, `16,384 px` (`16,383 px` WebP) output guards and mid-tile cancellation work, and memory stays bounded on 8 GB laptops.
+- [ ] `LaMa ONNX` (Opset 17 `lama_fp32.onnx`), `LaMa Manga ONNX`, and `MI-GAN` produce clean, ghost-free object removal on CPU and DirectML with automatic per-model CPU fallback (`CpuFallback`), `ErrValidation` handling for incompatible graphs, and structured stage telemetry in `app.log`.
+- [ ] `MaskEditor` Brush/Eraser switching, zoom/pan, `125%`/`150%` DPI 1:1 mask export, EXIF-rotated photo alignment, and multi-pass erase + undo/redo work reliably 100% offline.
+- [ ] All automated Rust, Frontend, and `en`/`id` i18n verification gates pass with zero warnings/errors.
 
 ---
 
