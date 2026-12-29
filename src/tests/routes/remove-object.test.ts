@@ -262,4 +262,107 @@ describe("/remove-object route", () => {
       expect(screen.getByText(/discard edit history/i)).toBeInTheDocument();
     });
   });
+
+  it("disables Run when Eraser clears painted coverage and supports offline Ctrl+Z/Ctrl+Y undo/redo", async () => {
+    modelsStore.setModels([makeEraseModel()]);
+    // EXIF-normalized portrait dimensions (480x640)
+    mockInvoke.mockImplementation(mockBackend(480, 640));
+    mockOpenDialog.mockResolvedValue(["C:\\photos\\portrait_exif.jpg"]);
+
+    let hasPaintedPixels = false;
+    const mockCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      scale: vi.fn(),
+      translate: vi.fn(),
+      transform: vi.fn(),
+      setTransform: vi.fn(),
+      resetTransform: vi.fn(),
+      clip: vi.fn(),
+      rect: vi.fn(),
+      closePath: vi.fn(),
+      fillRect: vi.fn(),
+      strokeRect: vi.fn(),
+      drawImage: vi.fn(),
+      setLineDash: vi.fn(),
+      clearRect: vi.fn(() => {
+        hasPaintedPixels = false;
+      }),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(function (this: { globalCompositeOperation: string }) {
+        hasPaintedPixels = this.globalCompositeOperation !== "destination-out";
+      }),
+      stroke: vi.fn(function (this: { globalCompositeOperation: string }) {
+        hasPaintedPixels = this.globalCompositeOperation !== "destination-out";
+      }),
+      lineCap: "round",
+      lineJoin: "round",
+      lineWidth: 1,
+      strokeStyle: "#ffffff",
+      fillStyle: "#ffffff",
+      globalAlpha: 1,
+      globalCompositeOperation: "source-over",
+      getImageData: vi.fn(() => {
+        const data = new Uint8ClampedArray(480 * 640 * 4);
+        if (hasPaintedPixels) {
+          data[3] = 255;
+        }
+        return { data, width: 480, height: 640 } as unknown as ImageData;
+      }),
+      putImageData: vi.fn(),
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      mockCtx as unknown as CanvasRenderingContext2D,
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(
+      "data:image/png;base64,MOCKMASK",
+    );
+
+    render(RemoveObjectPage);
+
+    await fireEvent.click(screen.getByRole("button", { name: "Pick Files" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("mask-editor-stage")).toBeInTheDocument();
+    });
+
+    // Mask visibility eye toggle must stay removed
+    expect(
+      screen.queryByRole("button", { name: /mask visibility|hide mask|show mask/i }),
+    ).not.toBeInTheDocument();
+
+    const eraseBtn = screen.getByRole("button", { name: /^erase object$/i });
+    const stageEl = screen.getByTestId("mask-editor-stage");
+    expect(eraseBtn).toBeDisabled();
+
+    // 1. Paint brush stroke -> measured mask coverage > 0 enables Run
+    await fireEvent.pointerDown(stageEl, { button: 0, clientX: 60, clientY: 60 });
+    await fireEvent.pointerMove(stageEl, { clientX: 100, clientY: 100 });
+    await fireEvent.pointerUp(stageEl, { button: 0, clientX: 100, clientY: 100 });
+    await waitFor(() => {
+      expect(eraseBtn).toBeEnabled();
+    });
+
+    // 2. Switch to Eraser (E) and erase all painted pixels -> measured coverage = 0 disables Run
+    await fireEvent.keyDown(window, { key: "e" });
+    await fireEvent.pointerDown(stageEl, { button: 0, clientX: 60, clientY: 60 });
+    await fireEvent.pointerMove(stageEl, { clientX: 100, clientY: 100 });
+    await fireEvent.pointerUp(stageEl, { button: 0, clientX: 100, clientY: 100 });
+    await waitFor(() => {
+      expect(eraseBtn).toBeDisabled();
+    });
+
+    // 3. Ctrl+Z undoes the eraser stroke -> Run re-enables; Ctrl+Y redoes -> Run disables again
+    await fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    await waitFor(() => {
+      expect(eraseBtn).toBeEnabled();
+    });
+
+    await fireEvent.keyDown(window, { key: "y", ctrlKey: true });
+    await waitFor(() => {
+      expect(eraseBtn).toBeDisabled();
+    });
+  });
 });
