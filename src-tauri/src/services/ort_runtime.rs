@@ -11,9 +11,9 @@ use ort::environment::Environment;
 use ort::ep;
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
@@ -365,7 +365,7 @@ struct OrtRuntimeInner<F: OrtSessionFactory> {
     factory: F,
     cache: Arc<Mutex<SessionCacheState<F::Session>>>,
     lru_clock: AtomicU64,
-    directml_degraded: AtomicBool,
+    directml_degraded_models: Mutex<HashSet<String>>,
 }
 
 struct SessionCheckout<S> {
@@ -439,19 +439,58 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                 factory,
                 cache: Arc::new(Mutex::new(SessionCacheState::default())),
                 lru_clock: AtomicU64::new(1),
-                directml_degraded: AtomicBool::new(false),
+                directml_degraded_models: Mutex::new(HashSet::new()),
             }),
         }
     }
 
-    /// Returns `true` when DirectML previously failed and `Auto` mode is bypassing GPU probing.
+    /// Returns `true` when DirectML previously failed for any model and `Auto` mode is bypassing
+    /// GPU probing for degraded model(s).
     pub fn is_directml_degraded(&self) -> bool {
-        self.inner.directml_degraded.load(Ordering::Acquire)
+        let degraded = self
+            .inner
+            .directml_degraded_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        !degraded.is_empty()
+    }
+
+    /// Returns `true` when DirectML previously failed for `model_id`.
+    pub fn is_model_directml_degraded(&self, model_id: &str) -> bool {
+        let degraded = self
+            .inner
+            .directml_degraded_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        degraded.contains(model_id.trim())
     }
 
     /// Clears any recorded DirectML degradation state (e.g. after provider or profile changes).
     pub fn reset_provider_health(&self) {
-        self.inner.directml_degraded.store(false, Ordering::Release);
+        let mut degraded = self
+            .inner
+            .directml_degraded_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        degraded.clear();
+    }
+
+    fn mark_model_directml_degraded(&self, model_id: &str) {
+        let mut degraded = self
+            .inner
+            .directml_degraded_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        degraded.insert(model_id.to_string());
+    }
+
+    fn clear_model_directml_degraded(&self, model_id: &str) {
+        let mut degraded = self
+            .inner
+            .directml_degraded_models
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        degraded.remove(model_id);
     }
 
     fn effective_profile_config(&self) -> (PerformanceProfile, OrtRuntimeConfig) {
@@ -567,7 +606,7 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                     &mut run_fn,
                 ) {
                     Ok(output) => {
-                        self.inner.directml_degraded.store(false, Ordering::Release);
+                        self.clear_model_directml_degraded(trimmed_id);
                         log_inference_execution(
                             trimmed_id,
                             requested_provider,
@@ -588,6 +627,16 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                     }
                     Err(ProviderExecutionError::App(app_err)) => Err(app_err),
                     Err(ProviderExecutionError::Init(reason)) => {
+                        if is_model_graph_error(&reason) {
+                            log_model_graph_error(
+                                trimmed_id,
+                                ActiveExecutionProvider::DirectMl,
+                                &reason,
+                            );
+                            return Err(AppError::ErrValidation(format!(
+                                "ONNX model '{trimmed_id}' is incompatible with ONNX Runtime: {reason}"
+                            )));
+                        }
                         log_directml_failure(
                             trimmed_id,
                             "session-init",
@@ -629,9 +678,9 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                 }
             }
             ExecutionProvider::Auto => {
-                let fallback_reason = if self.is_directml_degraded() {
+                let fallback_reason = if self.is_model_directml_degraded(trimmed_id) {
                     Some(
-                        "DirectML previously failed; using CPU fallback until provider settings reset"
+                        "DirectML previously failed for this model; using CPU fallback until provider settings reset"
                             .to_string(),
                     )
                 } else if !self.inner.factory.directml_supported() {
@@ -661,7 +710,7 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                         &mut run_fn,
                     ) {
                         Ok(output) => {
-                            self.inner.directml_degraded.store(false, Ordering::Release);
+                            self.clear_model_directml_degraded(trimmed_id);
                             drop(lease);
                             log_inference_execution(
                                 trimmed_id,
@@ -685,7 +734,17 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                             return Err(app_err);
                         }
                         Err(ProviderExecutionError::Init(reason)) => {
-                            self.inner.directml_degraded.store(true, Ordering::Release);
+                            if is_model_graph_error(&reason) {
+                                log_model_graph_error(
+                                    trimmed_id,
+                                    ActiveExecutionProvider::DirectMl,
+                                    &reason,
+                                );
+                                return Err(AppError::ErrValidation(format!(
+                                    "ONNX model '{trimmed_id}' is incompatible with ONNX Runtime: {reason}"
+                                )));
+                            }
+                            self.mark_model_directml_degraded(trimmed_id);
                             log_directml_fallback(
                                 trimmed_id,
                                 "session-init",
@@ -701,7 +760,7 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                                     "ONNX model '{trimmed_id}' rejected input tensor shape/type: {reason}"
                                 )));
                             }
-                            self.inner.directml_degraded.store(true, Ordering::Release);
+                            self.mark_model_directml_degraded(trimmed_id);
                             self.invalidate_entry(&SessionCacheKey {
                                 model_id: trimmed_id.to_string(),
                                 model_path: model_path.clone(),
@@ -917,6 +976,13 @@ impl<F: OrtSessionFactory> OrtRuntimeCore<F> {
                         req.model_id
                     )))
                 }
+                ActiveExecutionProvider::Cpu if is_model_graph_error(&reason) => {
+                    log_model_graph_error(req.model_id, ActiveExecutionProvider::Cpu, &reason);
+                    Err(AppError::ErrValidation(format!(
+                        "ONNX model '{}' is incompatible with ONNX Runtime: {reason}",
+                        req.model_id
+                    )))
+                }
                 ActiveExecutionProvider::Cpu => Err(AppError::ErrImageDecode(format!(
                     "CPU ONNX inference failed for '{}': {reason}",
                     req.model_id
@@ -1117,6 +1183,33 @@ fn is_model_input_error(reason: &str) -> bool {
         || lower.contains("invalid rank for input")
         || lower.contains("invalid feed input name")
         || lower.contains("missing input")
+}
+
+/// Detects provider-independent ONNX model graph/schema failures at load time so broken exports
+/// (e.g. Opset 18 DFT shape-inference errors) fail with `ErrValidation` instead of misleading
+/// `ErrGpuExecution` or `ErrImageDecode` errors or tripping DirectML fallback state.
+fn is_model_graph_error(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("shapeinferenceerror")
+        || lower.contains("typeinferenceerror")
+        || lower.contains("invalidgraph")
+        || lower.contains("one-sided dft requires real input")
+        || lower.contains("unsupported model ir version")
+        || lower.contains("no opset import")
+        || lower.contains("unknown domain")
+        || lower.contains("failed to load model")
+}
+
+fn log_model_graph_error(model_id: &str, provider: ActiveExecutionProvider, reason: &str) {
+    log_backend(
+        LogLevel::Error,
+        "services::ort_runtime",
+        None,
+        &format!(
+            "Incompatible ONNX model graph for '{model_id}' ({}); re-download or replace the model file: {reason}",
+            provider.as_str()
+        ),
+    );
 }
 
 fn format_directml_error(

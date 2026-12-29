@@ -345,13 +345,11 @@
       strokes={workspace.activeStrokes}
       mode={workspace.mode}
       brushSize={workspace.brushSize}
-      maskVisible={workspace.maskVisible}
       canUndo={workspace.canUndo}
       canRedo={workspace.canRedo}
       disabled={isControlsDisabled}
       onModeChange={(next: MaskToolMode) => workspace.setMode(next)}
       onBrushSizeChange={(size: number) => workspace.setBrushSize(size)}
-      onToggleMaskVisibility={() => workspace.toggleMaskVisibility()}
       onStrokeCommit={(stroke: MaskStroke) => workspace.commitStroke(stroke)}
       onUndo={() => workspace.undo()}
       onRedo={() => workspace.redo()}

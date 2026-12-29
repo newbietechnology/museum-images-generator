@@ -116,8 +116,6 @@
   "tools_erase_brush_size_label": "Ukuran Kuas",
   "tools_erase_brush_decrease_aria": "Kecilkan ukuran kuas ([)",
   "tools_erase_brush_increase_aria": "Besarkan ukuran kuas (])",
-  "tools_erase_mask_show_aria": "Tampilkan lapisan masker",
-  "tools_erase_mask_hide_aria": "Sembunyikan lapisan masker",
   "tools_erase_undo_aria": "Urungkan (Ctrl+Z)",
   "tools_erase_redo_aria": "Ulangi (Ctrl+Y)",
   "tools_erase_clear_mask_action": "Hapus Masker",

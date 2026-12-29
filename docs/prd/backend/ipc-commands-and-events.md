@@ -16,7 +16,7 @@
 | `enqueue_job` | `kind: JobKind, payload: JobPayload` | `JobHandle { job_id }` | `job://progress` |
 | `cancel_job` | `job_id: String` | `bool` | `job://progress` (`cancelled`) |
 | `list_jobs` | *(none)* | `Vec<JobSummary>` | — |
-| `get_image_info` | `path: String` | `ImageInfo { width, height, format, size_bytes, has_alpha, preview_path }` | — |
+| `get_image_info` | `path: String` | `ImageInfo { width, height, format, size_bytes, has_alpha, preview_path }` *(post-EXIF-orientation dimensions & oriented cached preview)* | — |
 | `save_images` | `target: SaveImagesTarget` (`single_file` or `directory` with `AutoRename`) | `SaveImagesResult { saved_count, saved_paths, destination, failures }` | — |
 | `list_models` | *(none)* | `Vec<ModelInfo>` | — |
 | `download_model` | `model_id: String` | `()` | `model://download-progress` |

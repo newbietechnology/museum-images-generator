@@ -26,8 +26,9 @@
 | **Upscale** | `realesr-general-x4v3` | ONNX (FP16) | ~5 MB | BSD-3-Clause | **Yes** | Ultra-light, fast 2x/4x general photo enhancement. |
 | **Upscale** | `RealESRGAN_x4plus` | ONNX (FP16) | ~67 MB | BSD-3-Clause | No (Quality) | Richer texture detail; higher compute cost. |
 | **Upscale** | `RealESRGAN_x4plus_anime_6B` | ONNX (FP16) | ~18 MB | BSD-3-Clause | No (P1) | Optimized for illustrations, anime, and vector-like art. |
-| **Erase / Inpaint** | MI-GAN | ONNX | ~30 MB | MIT | **Yes** | Fast, lightweight object removal on CPU/GPU. |
-| **Erase / Inpaint** | LaMa (Large Mask Inpainting) | ONNX | ~200 MB | Apache-2.0 | No (Quality) | Superior structural fill for large erased areas. |
+| **Erase / Inpaint** | LaMa ONNX (`Carve/LaMa-ONNX` `lama_fp32.onnx`, Opset 17) | ONNX | ~208 MB | Apache-2.0 | **Yes** | High-quality large-mask fill (replaces Opset 18 dynamo `lama.onnx` export). |
+| **Erase / Inpaint** | LaMa Manga ONNX (`mayocream/lama-manga-onnx`) | ONNX | ~207 MB | Apache-2.0 | No (Variant) | Manga/illustration variant; falls back cleanly to CPU if DirectML rejects 5D `MatMul`. |
+| **Erase / Inpaint** | MI-GAN | ONNX | ~30 MB | MIT | No (Light) | Fast, lightweight object removal on CPU/GPU (supported via import/custom catalog). |
 | **YT Face Scoring** | YuNet (`face_detection_yunet`) | ONNX | ~0.3 MB | MIT | **Yes** | Bundled or tiny auto-download for expression/face framing score. |
 | **YT Context VLM** | SmolVLM-500M-Instruct (or Moondream2) | GGUF (Q4_K_M) | ~350–450 MB | Apache-2.0 | **Yes** | Lightweight vision-language ranking & headline generation. |
 | **YT Context VLM** | Qwen2.5-VL-3B-Instruct | GGUF (Q4_K_M) | ~2.1 GB | Qwen Research / Apache-2.0* | No (Quality) | Optional high-accuracy multilingual (`id`/`en`) VLM. *(Verify exact Qwen2.5-VL-3B Apache-2.0 license on HuggingFace repo before shipping.)* |

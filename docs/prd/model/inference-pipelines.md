@@ -24,11 +24,17 @@
 
 ---
 
-## 3. Erase / Inpaint (`MI-GAN` / `LaMa`)
+## 3. Erase / Inpaint (`MI-GAN` / `LaMa` / `LaMa Manga`)
 
-- **Input**:
-  - `MI-GAN`: Crops bounding box around painted mask with context margin (e.g., `512×512` patch), passes normalized RGB `[-1, 1]` (or `[0, 1]` per ONNX export spec) + binary mask (`0`/`1`), composites output patch back with feathered mask edge to preserve untouched pixels at 100% fidelity.
-  - `LaMa`: Pads/resizes image + binary mask to multiples of `8` (or `512×512` for fixed-shape ONNX) and blends masked region back onto full-resolution source.
+- **Pre-Inference Mask Preparation (`features/erase_object/`)**:
+  - Crops bounding box around painted mask with context margin, then applies pre-inference morphological dilation (`mask_dilate_px + mask_feather_px / 2`, capped at `MAX_MASK_DILATE_PX`) **before** feeding the mask to the ONNX model so border halos/fringes are genuinely erased instead of surviving into the feathered composite transition.
+  - Fixed-shape downscaling (`resize_binary_mask_conservative`) uses `FilterType::Triangle` with a conservative `>= 1` threshold when downscaling (and `>= 128` when upscaling) so thin strokes and edges are never dropped when shrinking large crops to `512×512`.
+- **Model Profiles & Tensor Conventions**:
+  - `MI-GAN`: Normalized RGB `[-1, 1]` (or `[0, 1]` / `uint8` per ONNX export spec) + binary mask (`1 = keep`, `0 = erase` or 4-channel `[known_mask - 0.5, r, g, b]`).
+  - `LaMa ONNX` (`Carve/LaMa-ONNX` `lama_fp32.onnx`, Opset 17) & `LaMa Manga ONNX` (`mayocream/lama-manga-onnx` `lama-manga.onnx`, Opset 17): Float32 RGB in `[0, 1]` + binary mask (`1.0 = erase`, `0.0 = keep`) padded to multiples of `8` (dynamic) or resized to static `512×512`; output postprocessing auto-detects `[-1, 1]`, `[0, 1]` (e.g. `Sigmoid`), and `[0, 255]` ranges and clamps cleanly to 8-bit sRGB.
+- **DirectML / CPU Parity, Compositing & Telemetry**:
+  - If DirectML fails at runtime (e.g. `lama-manga-onnx` 5D `MatMul` `HRESULT 0x80070057`), `erase_object` cleanly retries on CPU via `ort_runtime`, emits `EraseWarning::CpuFallback`, and composites the inpainted patch back onto the full-resolution source with feathered mask blending so untouched pixels remain 100% original.
+  - Logs structured runtime & stage timings (`model`, `requested_ep`, `active_ep`, `adapter`, `device_id`, `fallback_reason`, `crop`, `mask_coverage`, `decode_ms`, `inference_ms`, `composite_ms`, `encode_ms`, `total_ms`) to `app.log`.
 
 ---
 

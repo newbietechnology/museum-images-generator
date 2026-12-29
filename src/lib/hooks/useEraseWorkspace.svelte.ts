@@ -86,8 +86,8 @@ export function useEraseWorkspace() {
   let options = $state<EraseOptions>(createDefaultEraseOptions());
   let mode = $state<MaskToolMode>("brush");
   let brushSize = $state<number>(MASK_BRUSH_DEFAULT_PX);
-  let maskVisible = $state<boolean>(true);
   let maskCoverage = $state<number>(0);
+  let hasMeasuredCoverage = $state<boolean>(false);
   let activeJobId = $state<string | null>(null);
   let cancelling = $state<boolean>(false);
   let isSaving = $state<boolean>(false);
@@ -157,7 +157,9 @@ export function useEraseWorkspace() {
   const canRedo = $derived<boolean>(
     history ? canRedoEraseHistory(history) : false,
   );
-  const hasMask = $derived<boolean>(activeStrokes.length > 0);
+  const hasMask = $derived<boolean>(
+    activeStrokes.length > 0 && (!hasMeasuredCoverage || maskCoverage > 0),
+  );
   const hasUnsavedHistory = $derived<boolean>(
     passIndex > 0 || activeStrokes.length > 0,
   );
@@ -284,6 +286,7 @@ export function useEraseWorkspace() {
     invokeError = null;
     emptyMaskNotice = false;
     maskCoverage = 0;
+    hasMeasuredCoverage = false;
     hydratedOutputPath = null;
     outputPreviewSrc = null;
 
@@ -367,6 +370,7 @@ export function useEraseWorkspace() {
       return;
     }
     emptyMaskNotice = false;
+    hasMeasuredCoverage = false;
     history = pushMaskStroke(history, stroke);
   }
 
@@ -376,6 +380,7 @@ export function useEraseWorkspace() {
     }
     emptyMaskNotice = false;
     maskCoverage = 0;
+    hasMeasuredCoverage = false;
     history = clearActiveMaskStrokes(history);
   }
 
@@ -383,6 +388,7 @@ export function useEraseWorkspace() {
     if (!history) {
       return;
     }
+    hasMeasuredCoverage = false;
     history = undoEraseHistory(history);
     emptyMaskNotice = false;
   }
@@ -391,6 +397,7 @@ export function useEraseWorkspace() {
     if (!history) {
       return;
     }
+    hasMeasuredCoverage = false;
     history = redoEraseHistory(history);
     emptyMaskNotice = false;
   }
@@ -403,12 +410,9 @@ export function useEraseWorkspace() {
     brushSize = clampBrushSize(size);
   }
 
-  function toggleMaskVisibility(): void {
-    maskVisible = !maskVisible;
-  }
-
   function setMaskCoverage(ratio: number): void {
     maskCoverage = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+    hasMeasuredCoverage = activeStrokes.length > 0;
   }
 
   function updateOptions(patch: Partial<EraseOptions>): void {
@@ -478,6 +482,7 @@ export function useEraseWorkspace() {
     saveResult = null;
     invokeError = null;
     maskCoverage = 0;
+    hasMeasuredCoverage = false;
     hydratedOutputPath = null;
     outputPreviewSrc = null;
   }
@@ -549,6 +554,7 @@ export function useEraseWorkspace() {
     singleImageNotice = false;
     emptyMaskNotice = false;
     maskCoverage = 0;
+    hasMeasuredCoverage = false;
     confirmDiscardOpen = false;
     hydratedOutputPath = null;
     outputPreviewSrc = null;
@@ -586,9 +592,6 @@ export function useEraseWorkspace() {
     },
     get brushSize(): number {
       return brushSize;
-    },
-    get maskVisible(): boolean {
-      return maskVisible;
     },
     get maskCoverage(): number {
       return maskCoverage;
@@ -687,7 +690,6 @@ export function useEraseWorkspace() {
     redo,
     setMode,
     setBrushSize,
-    toggleMaskVisibility,
     setMaskCoverage,
     updateOptions,
     switchToLama,

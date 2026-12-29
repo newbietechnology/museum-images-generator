@@ -1,7 +1,5 @@
 <script lang="ts">
   import EraserIcon from "@lucide/svelte/icons/eraser";
-  import EyeIcon from "@lucide/svelte/icons/eye";
-  import EyeOffIcon from "@lucide/svelte/icons/eye-off";
   import MinusIcon from "@lucide/svelte/icons/minus";
   import PaintbrushIcon from "@lucide/svelte/icons/paintbrush";
   import PlusIcon from "@lucide/svelte/icons/plus";
@@ -23,14 +21,12 @@
   interface Props {
     mode: MaskToolMode;
     brushSize: number;
-    maskVisible?: boolean;
     canUndo?: boolean;
     canRedo?: boolean;
     hasMask?: boolean;
     disabled?: boolean;
     onModeChange: (mode: MaskToolMode) => void;
     onBrushSizeChange: (size: number) => void;
-    onToggleMaskVisibility?: () => void;
     onUndo: () => void;
     onRedo: () => void;
     onClearMask: () => void;
@@ -40,14 +36,12 @@
   let {
     mode,
     brushSize,
-    maskVisible = true,
     canUndo = false,
     canRedo = false,
     hasMask = false,
     disabled = false,
     onModeChange,
     onBrushSizeChange,
-    onToggleMaskVisibility,
     onUndo,
     onRedo,
     onClearMask,
@@ -163,26 +157,6 @@
   <Separator orientation="vertical" class="h-5" />
 
   <div class="flex items-center gap-1">
-    {#if onToggleMaskVisibility}
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label={maskVisible
-          ? m.tools_erase_mask_hide_aria()
-          : m.tools_erase_mask_show_aria()}
-        aria-pressed={maskVisible}
-        {disabled}
-        onclick={onToggleMaskVisibility}
-      >
-        {#if maskVisible}
-          <EyeIcon class="size-4" aria-hidden="true" />
-        {:else}
-          <EyeOffIcon class="size-4" aria-hidden="true" />
-        {/if}
-      </Button>
-    {/if}
-
     <Button
       type="button"
       variant="ghost"
