@@ -21,8 +21,8 @@
 | `Space + Drag` (or Middle Mouse) | Preview Slider & Konva Editors | Pan zoomed canvas |
 | `Mouse Wheel` (or `+` / `-`) | Preview Slider & Konva Editors | Zoom in / out (`25%–400%`) |
 | `0` | Preview Slider & Konva Editors | Reset zoom to Fit-to-Screen |
-| `[` / `]` | Erase (`MaskEditor`) | Decrease / Increase brush size (`5px–200px`) |
-| `B` / `E` | Erase (`MaskEditor`) | Switch between Brush and Eraser modes |
+| `[` / `]` | Erase (`MaskEditor`) & Thumbnail `Edit` (Selection Mode) | Decrease / Increase brush size (`5px–200px`) |
+| `B` / `E` | Erase (`MaskEditor`) & Thumbnail `Edit` (Selection Mode) | Switch between Brush and Eraser modes |
 
 ---
 
@@ -30,7 +30,7 @@
 
 - **Contrast**: Minimum `4.5:1` text contrast and `3:1` UI component/focus-ring contrast across both Light and Dark themes (verified specifically on pastel tool cards).
 - **Keyboard Navigation**: Every interactive control (category tabs, tool cards, sliders, dropzone buttons, modal actions, settings tabs) reachable via `Tab` / `Shift+Tab` with clear `:focus-visible` rings.
-- **Screen Reader & Semantics**: Proper `aria-label` on icon-only buttons, `role="progressbar"` with `aria-valuenow` on active jobs, and `aria-live="polite"` announcements for job completion or errors.
+- **Screen Reader & Semantics**: Proper `aria-label` on icon-only buttons, `role="progressbar"` with `aria-valuenow` on active jobs, and `aria-live="polite"` announcements for job completion or errors. In `/thumbnail` `Edit`, expose **`Brush`** / **`Eraser`** as a labeled `role="group"` with `aria-pressed`, and place **`Delete Object`** / **`Remove BG`** in an adjacent labeled `role="group"` using `disabled` + `aria-describedby` whenever mask coverage is `0` or the required ONNX model is not installed.
 
 ---
 
@@ -221,6 +221,14 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_thumbnail_edit_ai_action` | Generate AI | Proses AI |
 | | `tools_thumbnail_aspect_ratio_label` | Aspect Ratio | Rasio Aspek |
 | | `tools_thumbnail_generate_title_action` | Generate Video Title | Buat Judul Video |
+| | `tools_thumbnail_selection_tools_aria` | Selection tools | Alat seleksi |
+| | `tools_thumbnail_brush_label` | Brush | Kuas |
+| | `tools_thumbnail_eraser_label` | Eraser | Penghapus |
+| | `tools_thumbnail_selection_actions_aria` | Selection actions | Aksi seleksi |
+| | `tools_thumbnail_delete_object_action` | Delete Object | Hapus Objek |
+| | `tools_thumbnail_remove_bg_action` | Remove BG | Hapus Latar |
+| | `tools_thumbnail_delete_empty_hint` | Paint over an object with the Brush first to enable Delete Object. | Sapukan Kuas pada objek terlebih dahulu untuk mengaktifkan Hapus Objek. |
+| | `tools_thumbnail_model_missing_hint` | Install {model} in Settings to enable this action. | Pasang {model} di Pengaturan untuk mengaktifkan aksi ini. |
 | | `tools_thumbnail_cutout_action` | 1-Click Subject Cutout | Potong Subjek (1-Klik) |
 | | `tools_thumbnail_export_size_label` | Export Size ({size} / 2 MB max) | Ukuran Ekspor ({size} / maks 2 MB) |
 | | `tools_thumbnail_vlm_fallback_hint` | Local VLM not installed — using fast frame sharpness & face ranking. | VLM lokal belum terpasang — menggunakan penilaian ketajaman & wajah otomatis. |
