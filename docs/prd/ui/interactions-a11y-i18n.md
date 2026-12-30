@@ -203,7 +203,13 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_erase_run_action` | Erase Object | Hapus Objek |
 | | `tools_erase_apply_continue_action` | Apply & Continue | Terapkan & Lanjut Edit |
 | | `tools_erase_large_mask_hint` | Tip: Switch to LaMa for cleaner results on large masked areas. | Tip: Gunakan model LaMa untuk hasil lebih rapi pada area objek yang besar. |
-| **YouTube Thumbnail** (`/thumbnail`) | `tools_thumbnail_url_label` | YouTube Video URL | URL Video YouTube |
+| **YouTube Thumbnail** (`/thumbnail`) | `tools_thumbnail_page_title` | Thumbnail Generator | Thumbnail Generator |
+| | `tools_thumbnail_stepper_aria` | Thumbnail generator steps | Langkah pembuatan thumbnail |
+| | `tools_thumbnail_step_url_label` | Video URL | URL Video |
+| | `tools_thumbnail_step_face_label` | Custom Face | Foto Wajah |
+| | `tools_thumbnail_step_instructions_label` | Instructions | Instruksi |
+| | `tools_thumbnail_step_analyzing_label` | Analyze | Analisis |
+| | `tools_thumbnail_url_label` | YouTube Video URL | URL Video YouTube |
 | | `tools_thumbnail_url_placeholder` | Paste a public or unlisted YouTube link… | Tempel tautan YouTube publik atau tidak publik… |
 | | `tools_thumbnail_disclaimer_hint` | For your own creator content or permitted use only. Temporary video files are deleted automatically. | Hanya untuk konten kreator sendiri atau penggunaan yang diizinkan. File video sementara dihapus otomatis. |
 | | `tools_thumbnail_official_title` | Official Thumbnails | Thumbnail Resmi |
@@ -216,10 +222,19 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_thumbnail_analyzing_title` | Analyzing Your Video | Menganalisis Video Anda |
 | | `tools_thumbnail_results_title` | Generated Thumbnails ({count}) | Hasil Thumbnail ({count}) |
 | | `tools_thumbnail_save_action` | Save File | Simpan File |
+| | `tools_thumbnail_save_all_action` | Save All | Simpan Semua |
+| | `tools_thumbnail_start_over_action` | Start Over | Mulai Ulang |
 | | `tools_thumbnail_edit_action` | Edit | Edit |
 | | `tools_thumbnail_edit_ai_label` | Edit With AI | Edit dengan AI |
 | | `tools_thumbnail_edit_ai_action` | Generate AI | Proses AI |
 | | `tools_thumbnail_aspect_ratio_label` | Aspect Ratio | Rasio Aspek |
+| | `tools_thumbnail_ratio_landscape_label` | 16:9 Landscape | 16:9 Lanskap |
+| | `tools_thumbnail_ratio_shorts_label` | 9:16 Shorts | 9:16 Shorts |
+| | `tools_thumbnail_template_label` | Composer Template | Template Komposer |
+| | `tools_thumbnail_template_classic_hook` | Classic Hook | Hook Klasik |
+| | `tools_thumbnail_template_face_reaction` | Face Reaction | Reaksi Wajah |
+| | `tools_thumbnail_template_minimal_bold` | Minimal Bold | Minimalis Tegas |
+| | `tools_thumbnail_template_shorts_spotlight` | Shorts Spotlight | Sorotan Shorts |
 | | `tools_thumbnail_generate_title_action` | Generate Video Title | Buat Judul Video |
 | | `tools_thumbnail_selection_tools_aria` | Selection tools | Alat seleksi |
 | | `tools_thumbnail_brush_label` | Brush | Kuas |
@@ -231,6 +246,7 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_thumbnail_model_missing_hint` | Install {model} in Settings to enable this action. | Pasang {model} di Pengaturan untuk mengaktifkan aksi ini. |
 | | `tools_thumbnail_cutout_action` | 1-Click Subject Cutout | Potong Subjek (1-Klik) |
 | | `tools_thumbnail_export_size_label` | Export Size ({size} / 2 MB max) | Ukuran Ekspor ({size} / maks 2 MB) |
+| | `tools_thumbnail_export_over_limit_hint` | Exceeds 2 MB YouTube limit — switch to auto-optimized JPEG to save. | Melebihi batas 2 MB YouTube — gunakan JPEG teroptimasi otomatis untuk menyimpan. |
 | | `tools_thumbnail_vlm_fallback_hint` | Local VLM not installed — using fast frame sharpness & face ranking. | VLM lokal belum terpasang — menggunakan penilaian ketajaman & wajah otomatis. |
 
 ### 4.4 Settings & Model Manager (`settings.json` → `settings_*`)

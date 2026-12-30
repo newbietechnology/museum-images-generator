@@ -1,0 +1,135 @@
+import type { MaskToolMode } from "./erase";
+
+/**
+ * Shared TypeScript types and constants for the `/thumbnail` 6-screen Paper flow
+ * (`process 1`–`4`, `result`, `Edit`), `16:9`/`9:16` composer templates, and
+ * `Edit` selection controls.
+ */
+
+export type ThumbnailWizardStep =
+  | "url"
+  | "face"
+  | "instructions"
+  | "analyzing";
+
+export type ThumbnailFlowStep = ThumbnailWizardStep | "result" | "edit";
+
+export type ThumbnailAspectRatio = "16:9" | "9:16";
+
+export type ThumbnailTemplateId =
+  | "classic_hook"
+  | "face_reaction"
+  | "minimal_bold"
+  | "shorts_spotlight";
+
+export interface ThumbnailDimensions {
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface NormalizedRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface SafeMarginPct {
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly left: number;
+}
+
+export interface ThumbnailTemplateSpec {
+  readonly id: ThumbnailTemplateId;
+  readonly aspectRatio: ThumbnailAspectRatio;
+  readonly width: number;
+  readonly height: number;
+  readonly safeMarginPct: SafeMarginPct;
+  readonly headlineRect: NormalizedRect;
+  readonly faceRect: NormalizedRect;
+  readonly supportsSubjectBehindText: boolean;
+}
+
+export type YoutubeUrlInvalidReason =
+  | "empty"
+  | "invalid_url"
+  | "unsupported_host"
+  | "missing_video_id";
+
+export type YoutubeUrlValidationResult =
+  | {
+      readonly valid: true;
+      readonly videoId: string;
+      readonly normalizedUrl: string;
+      readonly isShorts: boolean;
+    }
+  | {
+      readonly valid: false;
+      readonly reason: YoutubeUrlInvalidReason;
+    };
+
+export type ExportSizeStatus = "ok" | "near_limit" | "over_limit";
+
+export interface ExportSizeEvaluation {
+  readonly bytes: number;
+  readonly maxBytes: number;
+  readonly ratio: number;
+  readonly status: ExportSizeStatus;
+  readonly requiresJpegOptimization: boolean;
+}
+
+export type DeleteObjectDisabledReason = "busy" | "model_missing" | "empty_mask";
+export type RemoveBgDisabledReason = "busy" | "model_missing";
+
+export interface EditSelectionActionContext {
+  readonly maskCoverage: number;
+  readonly hasInpaintModel: boolean;
+  readonly hasRemoveBgModel: boolean;
+  readonly busy?: boolean;
+}
+
+export interface EditSelectionActionState {
+  readonly canDeleteObject: boolean;
+  readonly deleteDisabledReason: DeleteObjectDisabledReason | null;
+  readonly canRemoveBg: boolean;
+  readonly removeBgDisabledReason: RemoveBgDisabledReason | null;
+}
+
+export type ThumbnailEditToolMode = MaskToolMode;
+
+export const THUMBNAIL_MIN_COUNT = 1;
+export const THUMBNAIL_MAX_COUNT = 10;
+export const THUMBNAIL_DEFAULT_COUNT = 5;
+
+export const THUMBNAIL_FACE_EXTENSIONS: readonly string[] = [
+  "jpg",
+  "jpeg",
+  "png",
+  "webp",
+] as const;
+
+export const THUMBNAIL_FACE_FORMAT_LABELS = "JPEG, PNG, WebP" as const;
+
+export const THUMBNAIL_MAX_EXPORT_BYTES = 2 * 1024 * 1024;
+export const THUMBNAIL_NEAR_LIMIT_RATIO = 0.9;
+
+export const THUMBNAIL_ASPECT_RATIOS: readonly ThumbnailAspectRatio[] = [
+  "16:9",
+  "9:16",
+] as const;
+
+export const THUMBNAIL_DIMENSIONS: Readonly<
+  Record<ThumbnailAspectRatio, ThumbnailDimensions>
+> = {
+  "16:9": { width: 1280, height: 720 },
+  "9:16": { width: 720, height: 1280 },
+};
+
+export const THUMBNAIL_WIZARD_STEPS: readonly ThumbnailWizardStep[] = [
+  "url",
+  "face",
+  "instructions",
+  "analyzing",
+] as const;
