@@ -103,6 +103,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
             greet,
             commands::image_ops::get_image_info,
@@ -125,7 +126,9 @@ pub fn run() {
             commands::runtimes::set_active_runtime,
             commands::runtimes::check_runtime_updates,
             commands::support::log_frontend_error,
-            commands::support::submit_support_ticket
+            commands::support::submit_support_ticket,
+            commands::thumbnail::yt_fetch_metadata,
+            commands::thumbnail::yt_download_official_thumbnail
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

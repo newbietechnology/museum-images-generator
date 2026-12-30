@@ -53,6 +53,7 @@ fn capabilities_enforce_least_privilege_fs_dialog_and_opener_scopes() {
     let mut string_perms = BTreeSet::new();
     let mut fs_scope_allow: Option<Vec<String>> = None;
     let mut opener_url_allow: Option<Vec<String>> = None;
+    let mut shell_execute_allow: Option<Vec<(String, bool, bool)>> = None;
 
     for entry in permissions {
         if let Some(id) = entry.as_str() {
@@ -93,6 +94,28 @@ fn capabilities_enforce_least_privilege_fs_dialog_and_opener_scopes() {
                         .collect();
                     opener_url_allow = Some(allow);
                 }
+                "shell:allow-execute" => {
+                    let allow = obj
+                        .get("allow")
+                        .and_then(Value::as_array)
+                        .expect("shell:allow-execute must declare an allow array")
+                        .iter()
+                        .map(|item| {
+                            let name = item
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .expect("shell allow entry must contain string name")
+                                .to_string();
+                            let sidecar = item
+                                .get("sidecar")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let args = item.get("args").and_then(Value::as_bool).unwrap_or(false);
+                            (name, sidecar, args)
+                        })
+                        .collect();
+                    shell_execute_allow = Some(allow);
+                }
                 other => {
                     panic!("unexpected object permission in capabilities/default.json: {other}")
                 }
@@ -115,6 +138,12 @@ fn capabilities_enforce_least_privilege_fs_dialog_and_opener_scopes() {
         "dialog:default",
         "opener:default",
         "opener:allow-open-path",
+        "shell:default",
+        "shell:allow-open",
+        "shell:allow-execute",
+        "shell:allow-spawn",
+        "shell:allow-kill",
+        "shell:allow-stdin-write",
     ];
     for perm in forbidden {
         assert!(
@@ -161,6 +190,70 @@ fn capabilities_enforce_least_privilege_fs_dialog_and_opener_scopes() {
     let opener_urls =
         opener_url_allow.expect("capabilities/default.json must scope opener:allow-open-url");
     assert_eq!(opener_urls, vec!["https://*".to_string()]);
+
+    let shell_entries =
+        shell_execute_allow.expect("capabilities/default.json must scope shell:allow-execute");
+    assert_eq!(
+        shell_entries,
+        vec![
+            ("binaries/yt-dlp".to_string(), true, false),
+            ("binaries/ffmpeg".to_string(), true, false),
+        ],
+        "shell:allow-execute must strictly allow only yt-dlp and ffmpeg sidecars without arbitrary webview args"
+    );
+}
+
+#[test]
+fn tauri_conf_registers_ytdlp_and_lgpl_ffmpeg_external_bins() {
+    let config = load_json("tauri.conf.json");
+    let external_bins: Vec<&str> = config["bundle"]["externalBin"]
+        .as_array()
+        .expect("bundle.externalBin must be an array")
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .expect("bundle.externalBin entries must be strings")
+        })
+        .collect();
+    assert_eq!(external_bins, vec!["binaries/yt-dlp", "binaries/ffmpeg"]);
+
+    let manifest = load_json("resources/sidecar_manifest.json");
+    let sidecars = manifest["sidecars"]
+        .as_object()
+        .expect("sidecar_manifest.json must contain a sidecars object");
+
+    let ytdlp = &sidecars["yt-dlp"];
+    assert_eq!(ytdlp["license"].as_str(), Some("Unlicense"));
+    assert_eq!(
+        ytdlp["target_binary"].as_str(),
+        Some("yt-dlp-x86_64-pc-windows-msvc.exe")
+    );
+    assert_eq!(
+        ytdlp["sha256"].as_str().map(str::len),
+        Some(64),
+        "yt-dlp manifest must pin a 64-char SHA-256 checksum"
+    );
+
+    let ffmpeg = &sidecars["ffmpeg"];
+    assert_eq!(ffmpeg["license"].as_str(), Some("LGPL-3.0-or-later"));
+    assert_eq!(
+        ffmpeg["target_binary"].as_str(),
+        Some("ffmpeg-x86_64-pc-windows-msvc.exe")
+    );
+    let ffmpeg_url = ffmpeg["url"]
+        .as_str()
+        .expect("ffmpeg manifest must declare a download URL")
+        .to_ascii_lowercase();
+    assert!(
+        ffmpeg_url.contains("lgpl") && !ffmpeg_url.contains("-gpl"),
+        "ffmpeg sidecar URL must strictly use an LGPL build: {ffmpeg_url}"
+    );
+    assert_eq!(
+        ffmpeg["sha256"].as_str().map(str::len),
+        Some(64),
+        "ffmpeg manifest must pin a 64-char SHA-256 checksum"
+    );
 }
 
 #[test]

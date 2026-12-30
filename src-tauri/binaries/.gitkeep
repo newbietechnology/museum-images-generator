@@ -1,0 +1,2 @@
+# Sidecar binaries (yt-dlp & LGPL ffmpeg) are provisioned via `pnpm fetch:sidecars`
+# and verified against `src-tauri/resources/sidecar_manifest.json`.

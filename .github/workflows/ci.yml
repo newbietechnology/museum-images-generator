@@ -78,6 +78,20 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Setup Node.js (Sidecar Provisioning)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+
+      - name: Cache Verified Sidecar Binaries
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/binaries
+          key: sidecars-win64-${{ hashFiles('src-tauri/resources/sidecar_manifest.json') }}
+
+      - name: Provision Verified Sidecar Binaries
+        run: node scripts/fetch_sidecars.mjs
+
       - name: Check Rust Formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 
