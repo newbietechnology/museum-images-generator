@@ -220,7 +220,7 @@ flowchart LR
 
 ### UI/UX
 > **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md)
-- [ ] **`M4-UX-01`** *(UI/UX · 2.0d · dep: `M0-UX-01`)* — Finalize `/thumbnail` 6-screen Paper flow (`process 1`–`4`, `result`, `Edit`), ToS creator-use disclaimer, custom face upload, custom instructions + output count (`1–10`), result grid, and `16:9`/`9:16` composer templates. `[FR-YT-06, FR-YT-07, FR-YT-08]`
+- [x] **`M4-UX-01`** *(UI/UX · 2.0d · dep: `M0-UX-01`)* — Finalize `/thumbnail` 6-screen Paper flow (`process 1`–`4`, `result`, `Edit`), ToS creator-use disclaimer, custom face upload, custom instructions + output count (`1–10`), result grid, and `16:9`/`9:16` composer templates. `[FR-YT-06, FR-YT-07, FR-YT-08]`
 
 ### Backend & AI
 > **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md) · [model/catalog-and-licensing.md](./model/catalog-and-licensing.md) · [model/inference-pipelines.md](./model/inference-pipelines.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)
