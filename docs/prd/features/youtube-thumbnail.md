@@ -3,78 +3,96 @@
 | Field | Value |
 | :--- | :--- |
 | **Domain** | `features/` · [PRD Index](../README.md) |
-| **Requirement Scope** | `FR-YT-01` – `FR-YT-08` |
+| **Requirement Scope** | `FR-YT-01` – `FR-YT-09` |
 | **Route** | `/thumbnail` |
 | **Category** | Create |
-| **Batch Support** | **No** (single URL per workflow) |
+| **Batch Support** | **No** (single YouTube URL per workflow; generates `1`–`10` thumbnail variants per run) |
 
-**Related docs**: [Canvas & Konva Specs](../ui/canvas-konva-specs.md) · [Sidecars, Storage & Security](../backend/sidecars-storage-security.md) · [Inference Pipelines](../model/inference-pipelines.md) · [Model Catalog](../model/catalog-and-licensing.md) · [ROADMAP](../ROADMAP.md)
+**Related docs**: [Canvas & Konva Specs](../ui/canvas-konva-specs.md) · [Screen Specs](../ui/screen-specs.md) · [Paper MCP Workflow](../ui/paper-mcp-workflow.md) · [Sidecars, Storage & Security](../backend/sidecars-storage-security.md) · [Inference Pipelines](../model/inference-pipelines.md) · [Model Catalog](../model/catalog-and-licensing.md) · [Hardware & Budgets](../model/hardware-and-budgets.md) · [ROADMAP](../ROADMAP.md)
 
 ---
 
 ## Summary
-Fetches a YouTube video and metadata from a URL, analyzes video scenes locally using heuristic scoring + a lightweight local Vision-Language Model (`llama.cpp`), suggests top frames and punchy headlines (`id`/`en`), and lets the creator compose and export a spec-compliant `1280×720` (`< 2 MB`) thumbnail.
+Downloads a YouTube video (`<= 720p`) into an isolated, auto-cleaned temp session, scans candidate frames and extracts video metadata/description/captions locally, optionally integrates and harmonizes a user-uploaded face photo, applies custom user instructions to render `1`–`10` thumbnail concepts within a **<= 6 GB GPU VRAM** sequential budget (OSI-permissive Hugging Face models only), and lets creators save or re-edit any result (`16:9` or `9:16`, `< 2 MB`) in the Thumbnail Editor.
 
 ## Core Functionality
-- Validates YouTube URLs (standard, `youtu.be`, Shorts) and retrieves metadata + official thumbnails via `yt-dlp` sidecar.
-- Downloads a low-resolution stream (`<= 720p`), extracts candidate frames with LGPL `ffmpeg`, and scores sharpness, exposure, and face framing (`YuNet` ONNX).
-- Ranks contextual frames and generates 3–5 headline suggestions via a local GGUF VLM (`SmolVLM-500M` / `Moondream2` default, `Qwen2.5-VL-3B` optional), with heuristic-only fallback if no VLM is installed.
-- Provides a Konva `1280×720` composer with templates, styled text overlays, optional subject background removal, and automatic temp video cleanup.
+- **6-Screen Paper-Aligned Flow** (`Generate Thumbnail`): `process 1` (URL Input + ToS notice + secondary official-thumbnail quick-download) → `process 2` (Optional Custom Face Upload) → `process 3` (Custom Instructions + Output Count `1`–`10`) → `process 4` (Analyzing Your Video) → `result` (Rendered Results Grid: Save / Edit) → `Edit` (Thumbnail Editor: `Edit With AI`, `16:9`/`9:16` Aspect Ratio, Konva canvas, `Save File`, `Generate Video Title`).
+- **Local Video Download, Frame Scan & Context Extraction**: Controlled `yt-dlp` download (`<= 720p`) + metadata/description/chapters/captions (`--write-subs`/`--write-auto-subs`, optional `P1` `whisper.cpp`) inside `$APPCACHE/yt_sessions/<uuid>/` with RAII `Drop` cleanup, followed by LGPL `ffmpeg` scene-change + interval frame extraction and local sharpness/exposure/`YuNet` face scoring.
+- **User Face Integration & Harmonization**: Optional user face image (`JPEG`/`PNG`/`WebP`) processed locally through `BiRefNet-lite` cutout → `RealPLKSR`/`realesr-general-x4v3` upscaling → deterministic Rust **CIELAB/Reinhard color transfer, lighting/exposure matching, directional rim-light & feathered blending**.
+- **Two-Tier Local Rendering Architecture (`<= 6 GB` GPU VRAM)**:
+  - **Default v1.0 (`<= 4.5 GB` VRAM peak, zero new runtime)**: Sequential `llama.cpp` VLM (`SmolVLM-500M` default light, `SmolVLM2-2.2B` / `Qwen3-VL-2B` recommended balanced, optional `Qwen3-VL-4B` `<= 5.8 GB` quality — all **Apache-2.0**) outputs `N` structured **Thumbnail Blueprints** (frame selection, crop, color grade, harmonized face placement, typography/template, `id`/`en` headlines); Rust + Konva renders all `N` variants deterministically with crisp text.
+  - **Optional `P1` Advanced Generative Mode (`<= 6 GB` VRAM)**: Local `black-forest-labs/FLUX.2-klein-4B` (GGUF `Q4_K_M`, **Apache-2.0**, multi-reference generation/editing) via downloadable `stable-diffusion.cpp` runtime pack with pruned `Qwen3-4B` GGUF text encoder, VAE tiling, and layer offloading.
 
 ## Inputs & Outputs
-- **Inputs**: YouTube URL (`youtube.com/watch?v=...`, `youtu.be/...`, `youtube.com/shorts/...`)
-- **Outputs**: Custom composed thumbnail (`1280×720` JPG or PNG, `< 2 MB`), or direct download of official YouTube thumbnails
+- **Inputs**:
+  - YouTube URL (`youtube.com/watch?v=...`, `youtu.be/...`, `youtube.com/shorts/...`)
+  - Optional custom face photo (`JPEG`, `PNG`, `WebP`)
+  - Custom instructions (style, mood, hook/text direction, composition) + output count (`1`–`10`, default `5`)
+- **Outputs**:
+  - `1`–`10` rendered thumbnail variants (`1280×720` `16:9` default; `720×1280` `9:16` Shorts supported in `Edit`), JPG/PNG strictly `< 2 MB` saved atomically via `save_images` (`AutoRename`)
+  - Optional AI-generated YouTube video titles (`Generate Video Title` in `Edit`) and direct download of official YouTube thumbnails (`maxres`/`sd`/`hq`/`mq` in `process 1`)
 
 ## Processing Pipeline
 
 ```mermaid
 flowchart TD
-    A["1. Validate YouTube URL"] --> B["2. yt-dlp Sidecar: Fetch Metadata + Official Thumbs"]
-    B --> C{"Quick Official Thumb Only?"}
-    C -- Yes --> D["Preview & Download maxres / hq / mq"]
-    C -- No --> E["Download Low-Res Stream (<=720p) to Temp"]
-    E --> F["3. ffmpeg Sidecar (LGPL): Scene-Change + Interval Frame Extraction"]
-    F --> G["4. Local Heuristic + Face Scoring (Sharpness, Exposure, YuNet/SCRFD)"]
-    G --> H{"Local VLM Installed?"}
-    H -- Yes --> I["5. llama.cpp VLM (SmolVLM-500M / Moondream2 / Qwen2.5-VL-3B): Rank Frames + Suggest 3-5 Headlines"]
-    H -- No --> J["Fallback: Heuristic Rank + Title/Chapter Keywords"]
-    I --> K["6. Konva Thumbnail Composer (1280x720): Layout, Text, Subject Cutout"]
-    J --> K
-    K --> L["Export JPG/PNG (<2 MB) + Auto-Delete Temp Video"]
+    S1["1. process 1: Validate YouTube URL + ToS Notice"] --> Q{"Quick Official Thumb Only?"}
+    Q -- Yes --> D["Preview & Atomic Download (maxres / hq / mq)"]
+    Q -- No --> S2["2. process 2: Optional Custom Face Photo (JPEG/PNG/WebP)"]
+    S2 --> S3["3. process 3: Custom Instructions + Output Count (1..10)"]
+    S3 --> S4["4. process 4: Analyzing Your Video (Cancelable Job)"]
+    S4 --> DL["yt-dlp Sidecar: Download <=720p Video + Metadata/Description/Captions to UUID Temp"]
+    DL --> FF["LGPL ffmpeg Sidecar: Scene-Change + Interval Frame Scan"]
+    FF --> HEUR["ort ONNX: Sharpness/Exposure + YuNet Face Scoring (<0.1 GB VRAM)"]
+    HEUR --> VLM{"Local VLM Installed?"}
+    VLM -- Yes --> PLAN["llama.cpp VLM (SmolVLM / SmolVLM2-2.2B / Qwen3-VL-2B|4B): Rank Frames + N Blueprints + Headlines, Then Unload"]
+    VLM -- No --> FALLBACK["Fallback: Heuristic Top-N Frames + Title/Chapter Headlines"]
+    PLAN --> FACE{"User Face Uploaded?"}
+    FALLBACK --> FACE
+    FACE -- Yes --> HARM["ort ONNX (BiRefNet-lite Cutout + RealPLKSR Upscale) -> Rust CIELAB Color/Exposure Match & Blend"]
+    FACE -- No --> REND["Render N Thumbnails (Default: Rust/Konva Composer; Optional P1: FLUX.2-klein-4B GGUF via stable-diffusion.cpp)"]
+    HARM --> REND
+    REND --> RES["5. result: Rendered Grid (N Cards -> Save file / Edit)"]
+    RES -- Save file --> SAVE["Atomic save_images (<2 MB, AutoRename) + Cleanup"]
+    RES -- Edit --> ED["6. Edit: Thumbnail Editor (Edit With AI, 16:9 / 9:16, Konva Layers, Generate Video Title, Save File)"]
+    ED --> SAVE
 ```
 
-## User Flow
-1. User pastes a YouTube URL in `/thumbnail` and acknowledges the creator-use notice.
-2. App fetches metadata + official thumbnails (user can download `maxres`/`hq`/`mq` immediately or click "Analyze Video for Thumbnail").
-3. Backend downloads `<= 720p` temp stream, extracts ~20–40 frames via `ffmpeg`, scores sharpness/faces, and runs local VLM ranking + headline generation (or heuristic fallback).
-4. User picks a ranked frame in the Konva `1280×720` composer, selects/edits a suggested headline, applies template styling or 1-click subject cutout (`FR-RB-01`), and exports `< 2 MB` JPG/PNG.
-5. App deletes temporary video files automatically.
+## User Flow (Matching Paper `"Generate Thumbnail"` Frame Order)
+1. **`process 1` — YouTube URL Input**: User pastes a public/unlisted YouTube URL, sees the creator-use ToS notice, and either clicks **Continue** (or uses the secondary **Official Thumbnails** quick-download panel for `maxres`/`hq`/`mq`).
+2. **`process 2` — Add Custom Face (Optional)**: User optionally drags/drops or browses a face photo (`JPEG`, `PNG`, `WebP`) to appear in generated thumbnails, then clicks **Continue** (or skips directly) / **Back**.
+3. **`process 3` — Custom Instructions & Output Count**: User optionally enters custom thumbnail requirements (style, mood, headline angle, composition) in **Description** and selects **How many Thumbnails?** (`1`–`10`, default `5`), then clicks **Generate Thumbnail** (or **Back**).
+4. **`process 4` — Analyzing Your Video**: Non-blocking progress view (`%` circular gauge + live stage label + **Cancel** / `Esc`) while the backend downloads the `<= 720p` video, scans frames, extracts description/captions, runs local VLM analysis, harmonizes the optional face photo, and renders all `N` thumbnails.
+5. **`result` — Rendered Results List**: Displays all `N` generated thumbnails in a responsive grid (`"{N} Thumbnails created!"`), each showing a `16:9` preview, generated concept title, **`Save file`** (atomic `save_images` / `AutoRename`, `< 2 MB`), and **`Edit`** (plus optional header **Save All** / **Start Over**).
+6. **`Edit` — Thumbnail Editor (Re-Edit)**: Opens the selected thumbnail in the Konva editor with a sidebar containing **`Edit With AI`** prompt + **`Generate AI`** refinement action, **`Aspect Ratio`** toggle (**`16:9`** `1280×720` / **`9:16`** `720×1280`), layer controls (headline typography, color/contrast, face scale/position/harmonization, 1-click subject cutout), and bottom **`Save File`** (`< 2 MB`) + **`Generate Video Title`** actions. Temporary session videos are deleted automatically on completion, cancel, or close.
 
 ## Functional Requirements
 
 | ID | Priority | Requirement | Acceptance Criteria |
 | :--- | :--- | :--- | :--- |
-| `FR-YT-01` | P0 | **URL Validation & Metadata Fetch**: Validate standard, short (`youtu.be`), and Shorts URLs. Fetch video title, description, chapters, duration, and official thumbnail URLs via `yt-dlp` sidecar. | Invalid/private/unavailable URLs surface clear localized error messages; user can immediately download official thumbnails (`maxresdefault`, `sddefault`, `hqdefault`, `mqdefault`) without downloading video. |
-| `FR-YT-02` | P0 | **Local Stream Download & Frame Extraction**: Download a low-resolution stream (`<= 720p`, video-only or lightweight muxed) into app temp directory and extract candidate frames via `ffmpeg` sidecar (LGPL build) using scene-change detection + uniform interval sampling (e.g., 20–40 candidate frames). | Temp video file is automatically deleted when the session finishes, cancels, or closes; user sees download + extraction progress. |
-| `FR-YT-03` | P0 | **Local Heuristic & Face Scoring**: Score extracted frames for sharpness (Laplacian variance), brightness/contrast balance (avoiding dark/faded transitions), and face presence/framing via a lightweight ONNX face detector (e.g., **YuNet** or **SCRFD**, MIT/Apache-2.0). | Blurry transition frames and black screens are filtered out; top 8–12 frames are surfaced quickly. |
-| `FR-YT-04` | P0 | **Local VLM Context Analysis & Headline Suggestions**: Run a lightweight local Vision-Language Model via `llama.cpp` (GGUF)—default **SmolVLM-500M** or **Moondream2**, optional quality **Qwen2.5-VL-3B**—passing top candidate frames + video title/description to (a) rank the most contextually relevant frames and (b) generate 3–5 short, high-CTR thumbnail headline suggestions matching the video's language (`id` or `en`). | Generates contextual ranking and headline suggestions completely offline; graceful fallback to heuristic-only ranking if no VLM is downloaded. |
-| `FR-YT-05` | P1 | **Local Transcript Context (`whisper.cpp`)**: For videos with sparse titles/descriptions, optionally transcribe audio locally using `whisper.cpp` (`tiny`/`base` GGUF/GGML) to enrich VLM context. | Improves headline relevance for talking-head or vlog videos lacking chapters/descriptions. |
-| `FR-YT-06` | P0 | **Thumbnail Composer & Spec-Compliant Export**: Konva-based 1280×720 canvas with template layouts, editable headline text (font, size, fill, stroke/outline, drop shadow, background pill), color/contrast tweaks, optional 1-click subject background removal (reusing `FR-RB-01` to place text behind subject), and export guaranteed `< 2 MB` in JPG/PNG. | Exported file is strictly `1280×720` and `< 2 MB`; file size is shown before export. |
-| `FR-YT-07` | P2 | **Stickers, Arrows & Badges**: Built-in vector overlays (arrows, circles, reaction badges) in the composer. | Users can add, resize, rotate, and recolor overlays on the Konva canvas. |
-| `FR-YT-08` | P0 | **Legal Disclaimer, Hygiene & Sidecar Updates**: Display a clear notice that downloading YouTube videos may conflict with YouTube Terms of Service and that the tool is intended for creators' own videos / permitted content. Auto-delete temp video files after session and provide a "Update yt-dlp" button in Settings. | No downloaded video stream persists in temp folder after closing or completing a thumbnail session. |
+| `FR-YT-01` | P0 | **URL Validation, Metadata/Captions & Quick Official Thumbnails (`process 1`)**: Validate standard, `youtu.be`, and Shorts URLs. Fetch title, description, chapters, duration, captions/subtitles (`--write-subs`/`--write-auto-subs`), and official thumbnail URLs via `yt-dlp`. | Invalid/private/unavailable URLs show localized errors; secondary quick-download saves official thumbnails (`maxres`/`sd`/`hq`/`mq`) without downloading the video. |
+| `FR-YT-02` | P0 | **Controlled Local Video Download & Frame Scanning (`process 4`)**: Download a `<= 720p` stream into `$APPCACHE/yt_sessions/<uuid>/` and extract candidate frames via LGPL `ffmpeg` (scene-change + interval sampling, e.g., 20–40 frames; adaptive sampling cap for videos `> 2h`). | Live download & scan progress emitted via `job://progress`; RAII `Drop` guard + startup sweep guarantee zero leftover temp videos on finish, cancel, error, or crash. |
+| `FR-YT-03` | P0 | **Local Heuristic & Face Scoring**: Score scanned frames for sharpness (Laplacian variance), brightness/contrast balance, and face presence/framing via `YuNet` ONNX (`MIT`). | Blurry/dark transition frames are filtered out; top 8–12 clean candidates advance to VLM/rendering. |
+| `FR-YT-04` | P0 | **Local VLM Analysis, Custom Instructions & Multi-Output Concepts (`process 3`–`4`)**: Run an OSI-permissive GGUF VLM via `llama.cpp` (`SmolVLM-500M` default light, `SmolVLM2-2.2B` / `Qwen3-VL-2B` recommended balanced, optional `Qwen3-VL-4B` quality — all `Apache-2.0`, strictly `<= 6 GB` VRAM) over candidate frames + title/description/captions + user's **Custom Instructions** to produce `N` (`1`–`10`) Thumbnail Blueprints and `id`/`en` headlines; unload VLM context immediately afterward. | Respects custom instructions and requested count `N` (`1`–`10`) 100% offline; graceful deterministic fallback (heuristic frames + title/chapter keywords) if no VLM is installed. |
+| `FR-YT-05` | P1 | **Local Transcript Context (`whisper.cpp`) & Optional Generative Mode (`FLUX.2-klein-4B`)**: (a) Transcribe audio locally with `whisper.cpp` (`tiny`/`base`, `MIT`) when captions/descriptions are sparse; (b) Optional Advanced Generative Mode using `black-forest-labs/FLUX.2-klein-4B` (GGUF `Q4_K_M`, `Apache-2.0`, multi-reference generation/editing) via `stable-diffusion.cpp` (`MIT`) with pruned `Qwen3-4B` text encoder + VAE tiling + layer offloading (`<= 6 GB` VRAM). | Both stay strictly optional, SHA-256 verified, OSI-permissive, and within `<= 6 GB` peak VRAM via sequential unload; core v1.0 works without either installed. |
+| `FR-YT-06` | P0 | **User Face Upload & Local Harmonization (`process 2` & `process 4`)**: Accept optional user face image (`JPEG`/`PNG`/`WebP`) and locally integrate it into generated thumbnails: `BiRefNet-lite` cutout (`MIT`) → `RealPLKSR`/`realesr-general-x4v3` quality upscale (`MIT`/`BSD-3-Clause`) → deterministic Rust CIELAB/Reinhard color grading, exposure/lighting match, directional rim-light & feathered blending. | Harmonized face integrates without harsh halo edges, color cast mismatch, or resolution mismatch; skipping Step 2 produces standard frame-based thumbnails. |
+| `FR-YT-07` | P0 | **Rendered Results List & Re-Edit Thumbnail Editor (`result` & `Edit`)**: Display all `N` generated thumbnails in `result` with per-card **`Save file`** (atomic `save_images`/`AutoRename`, `< 2 MB`) and **`Edit`**. In `Edit`, provide Konva `ThumbnailComposer` with **`Edit With AI`** (`Generate AI` refinement), **`Aspect Ratio`** toggle (`16:9` `1280×720` / `9:16` `720×1280`), editable headline/face/subject-cutout layers, **`Save File`**, and **`Generate Video Title`**. | Exported file is strictly `1280×720` (`16:9`) or `720×1280` (`9:16`) and `< 2 MB` (with JPG auto-optimization if PNG exceeds `2 MB`); `Edit With AI` updates the active canvas non-destructively with Undo/Redo. |
+| `FR-YT-08` | P0 | **Legal Disclaimer, Hygiene & Sidecar Updates**: Show creator-use ToS disclaimer on `process 1`, auto-delete all temp videos post-session, and provide 1-click `update_ytdlp` in Settings. | Zero downloaded streams remain in `$APPCACHE/yt_sessions/` after session end/cancel/close. |
+| `FR-YT-09` | P2 | **Stickers, Arrows & Badges**: Optional vector overlays (arrows, circles, reaction badges) inside `Edit`. | Users can add, resize, rotate, and recolor overlays on the Konva canvas. |
 
 ## Legal & Risk Note
-Downloading streams from YouTube may conflict with YouTube Terms of Service unless permitted by the content owner or applicable law. The UI must display a concise disclaimer stating that this feature is intended for creators working on their own videos or authorized content, never store downloaded streams permanently, and provide a 1-click `yt-dlp` sidecar update mechanism in Settings.
+Downloading streams from YouTube may conflict with YouTube Terms of Service unless permitted by the content owner or applicable law. `process 1` must display a clear creator-use disclaimer, never persist downloaded streams beyond the active session, use strictly **LGPL** `ffmpeg` (no `--enable-gpl`), and enforce OSI-permissive Hugging Face models (`MIT`, `Apache-2.0`, `BSD-3-Clause` — excluding non-commercial `ZHKKKe/Harmonizer` and research-restricted `Qwen2.5-VL-3B-Instruct`).
 
 ## Edge Cases & Error Handling
-- **Private, age-restricted, geo-blocked, or deleted URL**: `yt-dlp` stderr is parsed into localized error codes (`ERR_YT_UNAVAILABLE`, `ERR_YT_PRIVATE`).
-- **Offline when pasting URL**: Immediate pre-check reports `ERR_NETWORK_OFFLINE` (official download/analysis requires network; local composer editing still works if frame already extracted).
-- **Very long video (>2 hours)**: Caps download/sampling to key chapters or first/middle/end segments (or warns user) so temp storage and extraction stay fast.
-- **VLM not installed**: Skips step 5 seamlessly, ranks frames via sharpness + face score, and derives headline ideas from video title/chapters with a non-blocking tip to install SmolVLM.
-- **PNG export exceeds 2 MB**: Automatically warns user or offers 1-click optimized JPG (`quality 90–95`) to stay strictly under YouTube's 2 MB limit.
+- **Private, age-restricted, geo-blocked, or deleted URL**: `yt-dlp` stderr maps to localized error codes (`ERR_YT_UNAVAILABLE`, `ERR_YT_PRIVATE`).
+- **Offline when pasting URL**: Immediate pre-check reports `ERR_NETWORK_OFFLINE`; once frames/captions are cached in the active session, all VLM, face harmonization, `result` browsing, and `Edit` steps work 100% offline.
+- **Missing captions / sparse description**: Proceeds cleanly with title + description + chapters (and optional `P1` `whisper.cpp` audio transcript).
+- **Very long video (`> 2h`)**: Caps download/frame sampling to chapter anchors or bounded segments so disk and extraction stay predictable.
+- **VLM or optional ONNX/diffusion model not installed**: VLM-absent falls back seamlessly to heuristic sharpness/face ranking + title keywords (`tools_thumbnail_vlm_fallback_hint`); `BiRefNet-lite` missing prompts download on `process 2` or uses feathered oval/crop fallback; `P1` generative mode is disabled unless `FLUX.2-klein-4B` + `stable-diffusion.cpp` are installed.
+- **PNG export exceeds `2 MB`**: Warns user and offers 1-click bounded quality-search JPEG export (`95 → 70`) guaranteed `< 2 MB`.
 
 ## Dependencies
-- **Frontend**: `routes/thumbnail/+page.svelte`, `ThumbnailComposer` ([Canvas & Konva Specs](../ui/canvas-konva-specs.md))
-- **Backend & AI**: `features/thumbnail/` (`dto.rs`, `service.rs`) orchestrating `services/sidecar_yt.rs`, `services/ort_runtime.rs`, and `services/vlm_runtime.rs` ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md)), YuNet & SmolVLM/Qwen2.5-VL prompts ([Inference Pipelines](../model/inference-pipelines.md))
+- **Frontend**: `src/routes/thumbnail/+page.svelte` (thin stepper/state orchestrator) + `src/lib/components/thumbnail/` (`ThumbnailStepper`, `StepUrlInput`, `StepCustomFace`, `StepInstructions`, `StepAnalyzing`, `ThumbnailResultGrid`, `ThumbnailComposer`) ([Canvas & Konva Specs](../ui/canvas-konva-specs.md), [Components Inventory](../frontend/components-inventory.md))
+- **Backend & AI**: Standalone leaf slice `features/thumbnail/{mod,dto,service}.rs` orchestrating shared `services/{sidecar_yt,ort_runtime,vlm_runtime,image_ops,file_ops}.rs` (plus optional `P1` `services/sd_runtime.rs` for `stable-diffusion.cpp`) ([Sidecars, Storage & Security](../backend/sidecars-storage-security.md), [Inference Pipelines](../model/inference-pipelines.md))
 
 [← Back to PRD Index](../README.md)

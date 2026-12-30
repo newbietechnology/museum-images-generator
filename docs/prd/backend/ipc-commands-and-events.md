@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Domain** | `backend/` · [PRD Index](../README.md) |
-| **Scope** | Complete 22-command Tauri IPC surface (`commands/*.rs`) and emitted event payloads (`job://progress`, `model://download-progress`, `runtime://download-progress`) |
+| **Scope** | Complete Tauri IPC surface (`commands/*.rs`) and emitted event payloads (`job://progress`, `model://download-progress`, `runtime://download-progress`) |
 
 **Related docs**: [Frontend State & IPC](../frontend/state-and-ipc.md) · [Job Queue & Errors](./job-queue-and-errors.md) · [Architecture & Modules](./architecture-and-modules.md)
 
@@ -31,8 +31,9 @@
 | `install_runtime` | `runtime_id: String, channel: Option<RuntimeChannel>` | `RuntimePackInfo` *(resumable download + SHA-256 verify before extract)* | `runtime://download-progress` |
 | `set_active_runtime` | `runtime_format: String, runtime_id: String` | `AppSettings` | — |
 | `check_runtime_updates` | `channel: RuntimeChannel` | `Vec<RuntimeUpdateInfo>` | — |
-| `yt_fetch_metadata` | `url: String` | `YtMetadata { id, title, description, duration_sec, chapters, thumbnails }` | — |
-| `yt_download_official_thumbnail` | `url: String, quality: String, output_dir: String` | `String` (saved path) | — |
+| `yt_fetch_metadata` | `url: String` | `YtMetadata { id, title, description, duration_sec, chapters, captions_available, thumbnails }` | — |
+| `yt_download_official_thumbnail` | `url: String, quality: String, output_dir: String` | `String` (saved path, atomic `AutoRename`) | — |
+| `yt_generate_video_titles` | `session_id: String, thumbnail_headline: String, language: String` | `Vec<String>` (3–5 AI video title suggestions for `Edit`) | — |
 | `clear_cache` | *(none)* | `u64` (bytes freed) | — |
 | `update_ytdlp` | *(none)* | `String` (new version) | — |
 
@@ -40,7 +41,7 @@
 
 ## 2. Event Contracts
 
-- **`job://progress`**: Emits `JobProgressEvent` (matching [Frontend State & IPC](../frontend/state-and-ipc.md)) on start, per batch item, per upscaling tile, on stage transition (YouTube download → ffmpeg → YuNet → VLM), and on terminal state (`completed` / `failed` / `cancelled`).
+- **`job://progress`**: Emits `JobProgressEvent` (matching [Frontend State & IPC](../frontend/state-and-ipc.md)) on start, per batch item, per upscaling tile, on `/thumbnail` stage transition (`downloading_video` → `scanning_frames` → `extracting_context` → `scoring_frames` → `analyzing_vlm` → `harmonizing_face` → `rendering_variants` / `ai_editing`), and on terminal state (`completed` / `failed` / `cancelled`). *(Thumbnail generation & `Edit With AI` jobs run through `enqueue_job`; saving selected result(s) reuses atomic `save_images` with `AutoRename`.)*
 - **`model://download-progress`**:
   ```json
   {

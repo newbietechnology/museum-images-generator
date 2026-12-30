@@ -50,7 +50,7 @@ The project is underway in `museum-image-generator` with the following verified 
 
 ### Non-Goals (Out of Scope for v1.0)
 - **Cloud AI Providers**: No OpenAI, Gemini, Replicate, fal.ai, or external inference APIs.
-- **Text-to-Image Generation**: Prompt-based image generation is deferred to `v2.0`.
+- **Standalone Text-to-Image Studio**: General-purpose prompt-to-image generation is deferred to `v2.0` *(v1.0 `/thumbnail` uses VLM-directed Rust/Konva compositing by default; an optional `P1` local `FLUX.2-klein-4B` Apache-2.0 generative mode scoped strictly to `/thumbnail` within `<= 6 GB` VRAM may be enabled via downloadable `stable-diffusion.cpp` pack)*.
 - **Full Layer-Based Photo Editor**: No PSD layer trees, curves, or Photoshop replacement workflows.
 - **General Video Editing**: No timeline editing or rendering outside YouTube thumbnail frame extraction/analysis.
 - **User Accounts & Cloud Sync**: No login, profiles, or cloud storage sync.
@@ -89,7 +89,7 @@ The project is underway in `museum-image-generator` with the following verified 
 - **US-09**: As a photographer/creator, I want to paint over an unwanted object and erase it cleanly with AI inpainting, with undo/redo and multiple passes if needed.
 
 ### YouTube Thumbnail Generator
-- **US-10**: As a YouTuber, I want to paste a YouTube link so the app fetches the video, analyzes its scenes and context locally, suggests the best frames and punchy Indonesian/English headline ideas, and lets me export a compliant 1280×720 thumbnail.
+- **US-10**: As a YouTuber, I want to paste a YouTube link, optionally add my face photo and custom instructions, and pick how many thumbnails to generate so the app scans the video and context locally, harmonizes my face, renders multiple ready-to-save thumbnails, and lets me save or re-edit (`16:9` / `9:16`, AI edit, video title) under 2 MB.
 - **US-11**: As a creator, I want a fast option to download the video's existing official thumbnails (`maxresdefault`, `hqdefault`, `mqdefault`) without waiting for video analysis.
 
 ### Settings & AI Model Management

@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Domain** | `model/` · [PRD Index](../README.md) |
-| **Scope** | 100% local/offline principles, 11-model curated catalog, disk footprint, commercial-safe licensing policy, and `manifest.json` schema |
+| **Scope** | 100% local/offline principles, curated OSI-permissive model catalog (`<= 6 GB` GPU VRAM budget), disk footprint, commercial-safe licensing policy, and `manifest.json` schema |
 
 **Related docs**: [Inference Pipelines](./inference-pipelines.md) · [Hardware & Budgets](./hardware-and-budgets.md) · [Sidecars, Storage & Security](../backend/sidecars-storage-security.md) · [Settings Feature](../features/settings.md)
 
@@ -11,7 +11,7 @@
 
 ## 1. AI Architecture Principles
 
-1. **100% Local / Offline Inference**: Every neural network runs locally via ONNX Runtime (`ort`) or `llama.cpp` (GGUF). No cloud AI endpoints, telemetry, or external API keys exist.
+1. **100% Local / Offline Inference**: Every neural network runs locally via ONNX Runtime (`ort`), `llama.cpp` (GGUF), or optional `P1` `stable-diffusion.cpp` (GGUF). No cloud AI endpoints, telemetry, or external API keys exist.
 2. **On-Demand Downloads**: Zero model weights ship inside the installer (`< 40 MB`). Models are downloaded per feature in Settings (`/settings`) or via inline prompts (`ModelRequiredBanner`) and verified via SHA-256.
 3. **Graceful Degradation**: Every AI feature defaults to a lightweight model capable of running on an 8 GB RAM CPU-only Windows laptop, while exposing optional higher-quality models for users with GPUs or extra disk space.
 
@@ -29,10 +29,13 @@
 | **Erase / Inpaint** | LaMa ONNX (`Carve/LaMa-ONNX` `lama_fp32.onnx`, Opset 17) | ONNX | ~208 MB | Apache-2.0 | **Yes** | High-quality large-mask fill (replaces Opset 18 dynamo `lama.onnx` export). |
 | **Erase / Inpaint** | LaMa Manga ONNX (`mayocream/lama-manga-onnx`) | ONNX | ~207 MB | Apache-2.0 | No (Variant) | Manga/illustration variant; falls back cleanly to CPU if DirectML rejects 5D `MatMul`. |
 | **Erase / Inpaint** | MI-GAN | ONNX | ~30 MB | MIT | No (Light) | Fast, lightweight object removal on CPU/GPU (supported via import/custom catalog). |
-| **YT Face Scoring** | YuNet (`face_detection_yunet`) | ONNX | ~0.3 MB | MIT | **Yes** | Bundled or tiny auto-download for expression/face framing score. |
-| **YT Context VLM** | SmolVLM-500M-Instruct (or Moondream2) | GGUF (Q4_K_M) | ~350–450 MB | Apache-2.0 | **Yes** | Lightweight vision-language ranking & headline generation. |
-| **YT Context VLM** | Qwen2.5-VL-3B-Instruct | GGUF (Q4_K_M) | ~2.1 GB | Qwen Research / Apache-2.0* | No (Quality) | Optional high-accuracy multilingual (`id`/`en`) VLM. *(Verify exact Qwen2.5-VL-3B Apache-2.0 license on HuggingFace repo before shipping.)* |
-| **YT Transcript (P1)** | Whisper `tiny` / `base` | GGML / GGUF | ~75–145 MB | MIT | No (P1) | Optional audio context when video description is empty. |
+| **YT Face Scoring** | YuNet (`opencv/face_detection_yunet`) | ONNX | ~0.23 MB | MIT | **Yes** | `< 0.1 GB` VRAM; fast expression/face framing score. |
+| **YT Context VLM** | SmolVLM-500M-Instruct (`ggml-org/SmolVLM-500M-Instruct-GGUF`) | GGUF (`Q8_0`) | ~437 MB | Apache-2.0 | **Yes** | `~1.0–1.5 GB` VRAM; ultra-light CPU/iGPU default for ranking, N blueprints & headlines. |
+| **YT Context VLM** | SmolVLM2-2.2B-Instruct (`ggml-org/SmolVLM2-2.2B-Instruct-GGUF`) | GGUF (`Q4_K_M` + `mmproj`) | ~1.1 GB | Apache-2.0 | No (Recommended Video) | `~2.5–3.5 GB` VRAM; video-native multi-frame VLM within `<= 6 GB` VRAM. |
+| **YT Context VLM** | Qwen3-VL-2B-Instruct (`Qwen/Qwen3-VL-2B-Instruct-GGUF`) | GGUF (`Q4_K_M` + `mmproj Q8_0`) | ~1.56 GB | Apache-2.0 | No (Recommended `id`/`en`) | `~3.0–4.5 GB` VRAM; strong bilingual (`id`/`en`) blueprint, `Edit With AI`, and title generation. |
+| **YT Context VLM** | Qwen3-VL-4B-Instruct (`Qwen/Qwen3-VL-4B-Instruct-GGUF`) | GGUF (`Q4_K_M` + `mmproj Q8_0`) | ~3.1 GB | Apache-2.0 | No (Quality `6 GB`) | `~4.8–5.8 GB` VRAM (bounded context); optional high-accuracy tier for 6 GB+ GPUs. |
+| **YT Transcript (P1)** | Whisper `tiny` / `base` (`ggerganov/whisper.cpp`) | GGML / GGUF | ~75–145 MB | MIT | No (P1) | `~0.4–0.6 GB` VRAM; optional audio context when captions/description are sparse. |
+| **YT Generative Mode (P1)** | FLUX.2-klein-4B (`black-forest-labs/FLUX.2-klein-4B` GGUF + pruned `Qwen3-4B` encoder) | GGUF (`Q4_K_M`) via `stable-diffusion.cpp` | ~3.5–4.5 GB | Apache-2.0 | No (P1 Optional) | `~4.8–5.8 GB` VRAM with VAE tiling + layer offloading; optional multi-reference thumbnail generation & `Edit With AI`. |
 
 > **Core Pack Footprint**: Default image-editing models (`BiRefNet-lite` + `realesr-general-x4v3` + `MI-GAN`) total **~215 MB** (well below the **< 500 MB** budget). Adding `YuNet` + `SmolVLM-500M` brings the full suite including YouTube VLM to **~565–665 MB**.
 
@@ -41,8 +44,11 @@
 ## 3. Model Licensing Rules
 
 - **Strict Commercial-Safe Default Policy**: All default models must use permissive OSI-approved licenses (`MIT`, `Apache-2.0`, `BSD-3-Clause`).
-- **Explicit Exclusion**: **Never ship or index `RMBG-1.4` or `RMBG-2.0`** (non-commercial license) while commercial/mixed distribution remains possible.
-- **Verification Gate**: Verify exact license metadata for `Qwen2.5-VL-3B-Instruct` GGUF conversions before adding to production `manifest.json`.
+- **Explicit Exclusions**: **Never ship or index** non-commercial or research-restricted models:
+  - **`RMBG-1.4` / `RMBG-2.0`** (non-commercial license)
+  - **`Qwen2.5-VL-3B-Instruct`** (verified under *Qwen Research License Agreement*, not Apache-2.0 — replaced by Apache-2.0 `Qwen3-VL-2B` / `Qwen3-VL-4B` & `SmolVLM2-2.2B`)
+  - **`ZHKKKe/Harmonizer`** (CC BY-NC-SA 4.0 non-commercial — face harmonization uses deterministic Rust CIELAB/Reinhard color & exposure matching instead)
+- **VRAM & Multi-File Gate**: Every `/thumbnail` model pack must stay strictly within **<= 6 GB GPU VRAM** when run sequentially with unload-after-stage guarantees. Multi-file packs (e.g., GGUF + `mmproj`, or `FLUX.2-klein-4B` + pruned `Qwen3-4B` encoder + VAE) must pin per-file SHA-256 checksums before promotion.
 - **UI Transparency**: Every entry in Model Manager renders its exact license string (`MIT`, `Apache-2.0`, `BSD-3-Clause`).
 
 ---

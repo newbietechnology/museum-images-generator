@@ -216,32 +216,32 @@ flowchart LR
 
 ## Sprint 4 / M4 — YouTube Thumbnail Generator (Weeks 9–11 · Parallel with M3)
 
-**Goal**: Local video fetch & frame extraction (`yt-dlp` + LGPL `ffmpeg`), `YuNet` + embedded `llama.cpp` VLM frame ranking & bilingual headlines, and Konva `1280×720` (`< 2 MB`) thumbnail composer.
+**Goal**: Paper-aligned 6-screen `/thumbnail` flow (`process 1`–`4` → `result` → `Edit`), controlled `<= 720p` video download & frame/captions scan (`yt-dlp` + LGPL `ffmpeg`), optional user face harmonization (`BiRefNet-lite` + `RealPLKSR` + Rust CIELAB), `<= 6 GB` VRAM OSI-permissive GGUF VLM (`SmolVLM-500M` / `SmolVLM2-2.2B` / `Qwen3-VL-2B|4B`) multi-output concepts & optional `P1` `FLUX.2-klein-4B` generative mode, and Konva `16:9`/`9:16` (`< 2 MB`) Thumbnail Editor.
 
 ### UI/UX
 > **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/screen-specs.md](./ui/screen-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md)
-- [ ] **`M4-UX-01`** *(UI/UX · 2.0d · dep: `M0-UX-01`)* — Finalize `/thumbnail` stepper flow, ToS creator-use disclaimer, result grid, and `1280×720` composer templates. `[FR-YT-06, FR-YT-08]`
+- [ ] **`M4-UX-01`** *(UI/UX · 2.0d · dep: `M0-UX-01`)* — Finalize `/thumbnail` 6-screen Paper flow (`process 1`–`4`, `result`, `Edit`), ToS creator-use disclaimer, custom face upload, custom instructions + output count (`1–10`), result grid, and `16:9`/`9:16` composer templates. `[FR-YT-06, FR-YT-07, FR-YT-08]`
 
 ### Backend & AI
-> **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md) · [model/catalog-and-licensing.md](./model/catalog-and-licensing.md) · [model/inference-pipelines.md](./model/inference-pipelines.md)
-- [ ] **`M4-BE-01`** *(Full-Stack · 3.0d · dep: `M0-BE-02`)* — Bundle/configure `yt-dlp` & LGPL `ffmpeg` sidecars (`tauri-plugin-shell`), URL validator, `yt_fetch_metadata`, and official thumbnail quick-download. `[FR-YT-01, FR-YT-08]`
-- [ ] **`M4-BE-02`** *(Rust/AI · 2.5d · dep: `M4-BE-01`)* — Implement `<= 720p` temp stream fetch, `ffmpeg` scene/interval frame extraction, UUID temp auto-cleanup, and `update_ytdlp`. `[FR-YT-02, FR-YT-08]`
-- [ ] **`M4-AI-01`** *(Rust/AI · 2.5d · dep: `M2-AI-01, M4-BE-02`)* — Implement local heuristic scoring (Laplacian sharpness, exposure/contrast, `YuNet` ONNX face detection). `[FR-YT-03]`
-- [ ] **`M4-AI-02`** *(Rust/AI · 4.0d · dep: `M4-AI-01, M2-BE-01`)* — Integrate embedded `llama.cpp` (`services/vlm_runtime.rs`) for `SmolVLM-500M` / `Moondream2` / optional `Qwen2.5-VL-3B` frame ranking & `id`/`en` headline suggestions. `[FR-YT-04]`
-- [ ] **`M4-AI-03`** *(Rust/AI · 1.5d · dep: `M4-AI-02`)* — Implement heuristic-only fallback (when VLM is absent) and optional `whisper.cpp` audio context (`P1`). `[FR-YT-04, FR-YT-05]`
+> **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [backend/sidecars-storage-security.md](./backend/sidecars-storage-security.md) · [model/catalog-and-licensing.md](./model/catalog-and-licensing.md) · [model/inference-pipelines.md](./model/inference-pipelines.md) · [model/hardware-and-budgets.md](./model/hardware-and-budgets.md)
+- [ ] **`M4-BE-01`** *(Full-Stack · 3.0d · dep: `M0-BE-02`)* — Bundle/configure `yt-dlp` & LGPL `ffmpeg` sidecars (`tauri-plugin-shell`), URL validator, `yt_fetch_metadata` (including captions availability), and secondary official thumbnail quick-download. `[FR-YT-01, FR-YT-08]`
+- [ ] **`M4-BE-02`** *(Rust/AI · 2.5d · dep: `M4-BE-01`)* — Implement controlled `<= 720p` video download & captions/transcript extraction into UUID temp session, LGPL `ffmpeg` scene/interval frame scanning, RAII `Drop` auto-cleanup, and `update_ytdlp`. `[FR-YT-02, FR-YT-08]`
+- [ ] **`M4-AI-01`** *(Rust/AI · 2.5d · dep: `M2-AI-01, M4-BE-02`)* — Implement local heuristic scoring (Laplacian sharpness, exposure/contrast, `YuNet` ONNX face detection) and user face integration/harmonization (`BiRefNet-lite` cutout, `RealPLKSR`/`realesr-general-x4v3` upscale, Rust CIELAB color/exposure match & blend). `[FR-YT-03, FR-YT-06]`
+- [ ] **`M4-AI-02`** *(Rust/AI · 4.0d · dep: `M4-AI-01, M2-BE-01`)* — Integrate embedded `llama.cpp` (`services/vlm_runtime.rs`) for OSI-permissive GGUF VLMs (`SmolVLM-500M` / `SmolVLM2-2.2B` / `Qwen3-VL-2B` / optional `Qwen3-VL-4B`, `<= 6 GB` VRAM with immediate unload) supporting custom instructions, `1`–`10` Thumbnail Blueprints, `id`/`en` headlines, `Edit With AI`, and `yt_generate_video_titles`. `[FR-YT-04, FR-YT-07]`
+- [ ] **`M4-AI-03`** *(Rust/AI · 1.5d · dep: `M4-AI-02`)* — Implement heuristic-only fallback (when VLM is absent), optional `P1` `whisper.cpp` audio transcript context, and optional `P1` local generative mode (`FLUX.2-klein-4B` Apache-2.0 GGUF via `stable-diffusion.cpp`, `<= 6 GB` VRAM). `[FR-YT-04, FR-YT-05]`
 
 ### Frontend (Svelte)
 > **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
-- [ ] **`M4-FE-01`** *(Frontend · 2.5d · dep: `M4-UX-01, M4-BE-01`)* — Build `/thumbnail` URL input, disclaimer, official thumbnail cards, and ranked candidate frame selector. `[FR-YT-01, FR-YT-03]`
-- [ ] **`M4-FE-02`** *(Frontend · 4.0d · dep: `M4-FE-01, M2-AI-02`)* — Build `ThumbnailComposer` (`konva` `1280×720` layouts, styled headlines, 1-click subject cutout via `/remove-bg`, `< 2 MB` export). `[FR-YT-06]`
+- [ ] **`M4-FE-01`** *(Frontend · 2.5d · dep: `M4-UX-01, M4-BE-01`)* — Build `/thumbnail` Paper-ordered stepper (`process 1` URL + ToS + quick official thumbs → `process 2` optional custom face → `process 3` custom instructions + output count `1–10` → `process 4` analyzing progress) and `result` rendered grid (`Save file` atomic `save_images` / `Edit`). `[FR-YT-01, FR-YT-04, FR-YT-06, FR-YT-07]`
+- [ ] **`M4-FE-02`** *(Frontend · 4.0d · dep: `M4-FE-01, M2-AI-02`)* — Build `ThumbnailComposer` (`Edit` screen: Konva `16:9` `1280×720` & `9:16` `720×1280`, `Edit With AI`, harmonized face layer, styled headlines, 1-click subject cutout, `Generate Video Title`, `< 2 MB` export). `[FR-YT-06, FR-YT-07]`
 
 ### QA & Verification
 > **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [testing/testing-strategy.md](./testing/testing-strategy.md)
-- [ ] **`M4-QA-01`** *(QA · 2.0d · dep: `M4-FE-02, M4-AI-03`)* — End-to-end test live YouTube URL (with VLM AND VLM-absent fallback), offline error handling, `< 2 MB` export cap, and zero leftover temp videos. `[FR-YT-04..08]`
+- [ ] **`M4-QA-01`** *(QA · 2.0d · dep: `M4-FE-02, M4-AI-03`)* — End-to-end test live YouTube URL across all 6 Paper screens (VLM & VLM-absent fallback, with & without user face harmonization, custom instructions + multi-output `1–10`, `result` → `Edit` `16:9`/`9:16` + `Edit With AI`, `< 2 MB` export cap, `<= 6 GB` VRAM peak, offline errors, and zero leftover temp videos). `[FR-YT-01..08]`
 
 ### M4 Exit Criteria
-- [ ] End-to-end thumbnail creation works both with local VLM installed and with heuristic-only fallback.
-- [ ] Exported thumbnail is strictly `1280×720` and `< 2 MB`, and temp video files are deleted automatically.
+- [ ] End-to-end 6-screen Paper flow (`process 1`–`4` → `result` → `Edit`) works with local VLM (`<= 6 GB` VRAM sequential peak) and heuristic-only fallback, including optional face harmonization and `1`–`10` multi-output generation.
+- [ ] Exported thumbnail is strictly `1280×720` (`16:9`) or `720×1280` (`9:16`) and `< 2 MB` via atomic save, and temp video files are deleted automatically.
 
 ---
 
