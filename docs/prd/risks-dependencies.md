@@ -19,7 +19,7 @@
 | Risk | Likelihood | Impact | Mitigation |
 | :--- | :---: | :---: | :--- |
 | **Slow AI inference / OOM on low-end 8 GB laptops** | High | High | Default to lightweight models (`BiRefNet-lite`, `realesr-general-x4v3`, `MI-GAN`, `SmolVLM-500M`); enforce tiled inference for upscaling; unload idle sessions; provide explicit `CPU` / light-model profiles. |
-| **Model license incompatibility (Commercial vs. NC)** | Medium | High | Maintain explicit `license` field in Model Registry; strictly exclude non-commercial models (e.g., **RMBG-1.4 / RMBG-2.0**); verify `Qwen2.5-VL-3B` license terms before inclusion. |
+| **Model license incompatibility (Commercial vs. NC)** | Medium | High | Maintain explicit OSI-permissive `license` allowlist (`MIT`, `Apache-2.0`, `BSD-3-Clause`) in Model Registry; strictly exclude non-commercial/restricted models (**RMBG-1.4 / RMBG-2.0**, **Qwen2.5-VL-3B-Instruct** Qwen Research License, **ZHKKKe/Harmonizer** CC BY-NC-SA 4.0); use verified Apache-2.0 `SmolVLM` / `SmolVLM2-2.2B` / `Qwen3-VL-2B|4B` and optional `P1` `FLUX.2-klein-4B`. |
 | **YouTube breaking `yt-dlp` extraction or ToS concerns** | High | Medium | Decouple `yt-dlp` as an updatable sidecar with 1-click update in Settings; display clear creator-use disclaimer; auto-delete temp video files immediately after session. |
 | **DirectML GPU driver crashes on older Windows GPUs** | Medium | High | Wrap `ort` DirectML initialization in a probe/fallback guard that drops back to CPU gracefully and saves user override in Settings (`Execution Provider`). |
 | **Installer or sidecar bloat (`ffmpeg` + `yt-dlp`)** | Medium | Medium | Keep base installer `< 40 MB` by stripping Rust release binaries (`lto = true`, `strip = true` already configured in `Cargo.toml`) and optionally fetching sidecars on first `/thumbnail` use if combined size exceeds budget. |
@@ -39,10 +39,10 @@
 | **i18n** | `@inlang/paraglide-js` | Apache-2.0 | Compile-time type-safe localization (`en`, `id`). |
 | **Image Processing (Rust)** | `image`, `mozjpeg`, `oxipng`, `webp` (`libwebp`), `ravif` | MIT / Apache-2.0 / BSD-3-Clause / ISC | Decode/encode, resize, compress, convert. |
 | **ONNX Inference** | `ort` (ONNX Runtime) | MIT / Apache-2.0 | Runs Remove BG, Upscale, Inpaint, Face Detection locally. |
-| **Local VLM Runtime** | `llama.cpp` (`llama-cpp-2` or `llama-server`) | MIT | Runs GGUF vision-language models locally. |
+| **Local VLM & Generative Runtimes** | `llama.cpp` (`MIT`), optional `P1` `stable-diffusion.cpp` (`MIT`) | MIT | Runs GGUF VLMs (`SmolVLM`/`Qwen3-VL`) and optional `P1` `FLUX.2-klein-4B` locally (`<= 6 GB` VRAM sequential). |
 | **Networking** | `reqwest` | MIT / Apache-2.0 | Model downloads in Model Manager & metadata/update checks. *(Remove unused `keyring` crate.)* |
 | **YouTube & Video Sidecars** | `yt-dlp` (Unlicense), `ffmpeg` (**LGPL v2.1+ build**) | Unlicense / LGPL | Stream/metadata fetch & frame extraction (no GPL codecs). |
-| **AI Model Weights** | BiRefNet-lite (MIT), IS-Net (Apache-2.0), Real-ESRGAN (BSD-3-Clause), MI-GAN (MIT), LaMa (Apache-2.0), YuNet (MIT), SmolVLM (Apache-2.0) | Permissive OSI / Open | Downloaded on demand by user; licenses displayed in Model Manager. |
+| **AI Model Weights** | BiRefNet-lite (MIT), IS-Net (Apache-2.0), Real-ESRGAN (BSD-3-Clause), RealPLKSR (MIT), MI-GAN (MIT), LaMa (Apache-2.0), YuNet (MIT), SmolVLM / SmolVLM2-2.2B (Apache-2.0), Qwen3-VL-2B / 4B (Apache-2.0), optional `P1` FLUX.2-klein-4B (Apache-2.0) | Permissive OSI | Downloaded on demand by user with SHA-256 verification; licenses displayed in Model Manager. |
 
 ### 2.1 Dependency Security & Supply-Chain Governance
 

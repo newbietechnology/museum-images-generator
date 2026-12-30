@@ -27,7 +27,8 @@
 - [ ] Windows `.msi` and `.exe` (NSIS) installers build cleanly and size `< 40 MB`.
 - [ ] Installer signed with valid Windows code-signing certificate (SmartScreen check passed).
 - [ ] Offline test passed for Compress, Convert, Remove BG, Upscale, Erase, and Settings.
-- [ ] `BiRefNet-lite`, `realesr-general-x4v3`, `MI-GAN`, `YuNet`, `SmolVLM-500M` download & SHA-256 verification tested against live CDN/HuggingFace URLs.
+- [ ] `BiRefNet-lite`, `realesr-general-x4v3`, `RealPLKSR`, `LaMa`, `YuNet`, `SmolVLM-500M` / `SmolVLM2-2.2B` / `Qwen3-VL-2B` download & SHA-256 verification tested against live Hugging Face URLs.
+- [ ] `/thumbnail` 6-screen Paper flow (`process 1`–`4` → `result` → `Edit`), optional user face harmonization, custom instructions + multi-output (`1–10`), `16:9`/`9:16` export `< 2 MB`, `<= 6 GB` VRAM sequential peak, and zero leftover temp videos verified.
 - [ ] LGPL `ffmpeg` notice & third-party licenses visible in Settings → About.
 - [ ] Dependency supply-chain security audits pass cleanly (`pnpm audit --audit-level=high`, `cargo audit` / `cargo deny`) with zero Critical/High CVEs, committed lockfiles (`pnpm-lock.yaml`, `src-tauri/Cargo.lock`), and zero unverified/unpinned external sources.
 - [ ] Crash-free rate `>= 99%` across 10–15 beta testers.

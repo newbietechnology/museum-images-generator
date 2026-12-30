@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Domain** | `model/` · [PRD Index](../README.md) |
-| **Scope** | Tensor normalization, tiling math, mask compositing, and GGUF VLM prompt template for all 4 AI model families |
+| **Scope** | Tensor normalization, tiling math, mask compositing, GGUF VLM blueprint/edit/title prompts, face harmonization, and optional `P1` generative pipeline (`<= 6 GB` VRAM) |
 
 **Related docs**: [Catalog & Licensing](./catalog-and-licensing.md) · [Hardware & Budgets](./hardware-and-budgets.md) · [Remove BG](../features/remove-bg.md) · [Upscale](../features/upscale.md) · [Erase Object](../features/erase-object.md) · [YouTube Thumbnail](../features/youtube-thumbnail.md)
 
@@ -38,21 +38,53 @@
 
 ---
 
-## 4. YouTube Context VLM (`SmolVLM-500M` / `Qwen2.5-VL-3B`)
+## 4. YouTube Context VLM (`SmolVLM-500M` / `SmolVLM2-2.2B` / `Qwen3-VL-2B` / `Qwen3-VL-4B`)
 
-- **Input**: Top 6–8 heuristic/YuNet-scored candidate frames (resized to `512px` width) + video title + truncated description/chapters (max ~500 tokens).
-- **Prompt Template Example (Frame Ranking + Bilingual Headline Generation)**:
+- **Input**: Top 6–10 heuristic/YuNet-scored scanned frames (resized to `512px` width) + video title + truncated description/chapters + condensed captions/transcript excerpt (max ~500 tokens) + optional user **Custom Instructions** + requested output count `N` (`1`–`10`) + `has_custom_face` boolean.
+- **Prompt Template A — Multi-Output Thumbnail Blueprints (`process 4`)**:
   ```text
   System: You are a YouTube thumbnail strategist. Output valid JSON only.
   User:
   Video Title: "{title}"
   Language: "{id_or_en}"
-  Context Summary: "{description_snippet}"
-  Attached are {N} candidate video frames indexed 0..{N-1}.
-  1) Rank the top 3 frame indices best suited for a high-CTR YouTube thumbnail (clear subject, emotion/action, strong contrast).
-  2) Suggest 4 short punchy thumbnail headline texts (2-5 words each) in "{id_or_en}" language that match the video context without clickbait lies.
-  Return JSON: {"top_frames": [int, int, int], "headlines": [string, string, string, string]}
+  Context & Captions Summary: "{context_snippet}"
+  Custom Instructions: "{custom_instructions_or_none}"
+  Custom User Face Provided: {true_or_false}
+  Requested Variants: {N}
+  Attached are {K} candidate video frames indexed 0..{K-1}.
+  Return JSON with exactly {N} distinct thumbnail blueprints:
+  {
+    "concepts": [
+      {
+        "frame_index": int,
+        "headline": "2-5 punchy words in {id_or_en}",
+        "template_id": "bold_left | bold_right | split_reaction | center_drama",
+        "face_placement": "left | right | none",
+        "color_grade": "vibrant | cinematic_warm | high_contrast | cool_tech",
+        "accent_hex": "#RRGGBB"
+      }
+    ]
+  }
   ```
-- **Fallback**: If JSON parsing fails or VLM is not installed, fall back deterministically to heuristic sharpness/face rank + extracted title keywords.
+- **Prompt Template B — `Edit With AI` & `Generate Video Title` (`Edit`)**:
+  - `Edit With AI`: Receives the active thumbnail blueprint JSON + current rendered preview (`512px`) + user refinement prompt, returning a mutated blueprint JSON (updated headline, layout, face placement/scale, color grade, or aspect-ratio framing for `16:9`/`9:16`).
+  - `Generate Video Title`: Receives video context + active thumbnail headline/preview, returning 3–5 high-CTR YouTube video title candidates in `{id_or_en}`.
+- **Fallback & Unload**: Unload `llama.cpp` context immediately upon response or cancel so VRAM is freed before face cutout/upscale/rendering. If JSON parsing fails or no VLM is installed, fall back deterministically to top-`N` heuristic/YuNet frames + template rotation + extracted title/chapter headlines.
+
+---
+
+## 5. User Face Harmonization & Optional `P1` Generative Mode (`<= 6 GB` VRAM)
+
+- **Default v1.0 Face Integration & Harmonization (Zero New Runtime, `<= 1.2 GB` VRAM)**:
+  1. **Cutout (`BiRefNet-lite` / `IS-Net`, ONNX)**: Segment user face/portrait photo (`JPEG`/`PNG`/`WebP`) with clean hair/shoulder alpha matte; unload session if memory-constrained.
+  2. **Quality Recovery (`RealPLKSR x2/x4` or `realesr-general-x4v3`, ONNX)**: Upscale low-resolution face crops so cutout resolution matches target canvas (`1280×720` or `720×1280`) before compositing.
+  3. **Deterministic Rust Harmonization (`0 GB` VRAM, `< 50 ms`)**:
+     - Sample target background frame's ambient color temperature and luminance percentiles around the chosen `face_placement` region.
+     - Apply **CIELAB / Reinhard color & luminance transfer** (blended at `0.45–0.65` strength to preserve natural skin tones while removing warm/cool cast mismatch), shadow/highlight contrast matching, subtle directional rim-light matching the scene key light, and `1–2 px` edge-decontaminated feathered alpha compositing.
+  4. **Deterministic Multi-Variant Render**: Render all `N` blueprints into `1280×720` preview/export rasters (and editable Konva layer trees for `Edit`).
+- **Optional `P1` Advanced Generative Mode (`FLUX.2-klein-4B` GGUF via `stable-diffusion.cpp`, `<= 6 GB` VRAM)**:
+  - Runs strictly **after** `llama.cpp` VLM and ONNX sessions are unloaded.
+  - Uses `black-forest-labs/FLUX.2-klein-4B` (`Q4_K_M` GGUF, **Apache-2.0**) with pruned `Qwen3-4B` GGUF text encoder, VAE tiling, and sequential CPU/GPU layer offloading (`mmap`) to keep peak VRAM within `4.8–5.8 GB` (`<= 6 GB`).
+  - Accepts selected video frame + harmonized user face reference + VLM-expanded custom instruction prompt to synthesize or re-edit pixel-level backgrounds/scenes (`process 4` & `Edit With AI`), then overlays crisp Konva vector headline typography so thumbnail text stays legible.
 
 [← Back to PRD Index](../README.md)

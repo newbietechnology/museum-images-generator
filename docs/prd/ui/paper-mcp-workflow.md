@@ -34,7 +34,7 @@
 | `Konversi Format` | `Home` (Upload), `Process`, `Result` | `/convert` | `ToolUploadStep`, `ToolProcessLayout`, `OptionsSidebar`, `BatchThumbnailGrid`, `ToolResultStep` |
 | `Echanced Img` | `Home` (Upload), `Process`, `Result`, plus paired `Process + Size Guard — Light (M3-UX-01)` & `Process + Size Guard — Dark (M3-UX-01)` | `/enhance` | `ToolUploadStep`, `ToolProcessLayout`, `OptionsSidebar`, `BeforeAfterSlider`, `UpscaleSizeGuardModal`, `ToolResultStep`, `ModelRequiredBanner` |
 | `Hapus Object` | `Home` (Upload), `Process`, `Result`, plus paired `Process — Light (M3-UX-01)` & `Process — Dark (M3-UX-01)` | `/remove-object` | `ToolUploadStep`, `ToolProcessLayout`, `MaskEditor`, `MaskEditorToolbar`, `OptionsSidebar`, `ToolResultStep`, `ModelRequiredBanner` |
-| `Generate Thumbnail` | `process 1`, `process 2`, `process 3`, `process 4`, `result`, `Edit` | `/thumbnail` | `ThumbnailStepper`, `StepUrlInput`, `StepCustomFace`, `StepInstructions`, `StepAnalyzing`, `ThumbnailResultGrid`, `ThumbnailComposer` |
+| `Generate Thumbnail` | `process 1` (URL) → `process 2` (Custom Face) → `process 3` (Instructions & Count) → `process 4` (Analyzing) → `result` (Grid) → `Edit` (Editor) | `/thumbnail` | `ThumbnailStepper`, `StepUrlInput`, `StepCustomFace`, `StepInstructions`, `StepAnalyzing`, `ThumbnailResultGrid`, `ThumbnailComposer` |
 
 ---
 
@@ -48,7 +48,8 @@ Where the raw Paper prototype differs from finalized engineering or security spe
 | **Color, spacing, radius, dark theme, font scale** | [src/app.css](../../../src/app.css) & [Design System](./design-system.md) | Sync Tailwind v4 semantic tokens into Paper via `create_tokens` / `set_tokens`; detect drift via `contentHash.tokens` and `get_tokens({ format: "tailwind" })`. Never hardcode raw Light-only hex values from prototype layers. |
 | **Typography** | `@fontsource-variable/inter` (`--font-sans`) | Normalize mixed prototype fonts (`Open Sans`, `Poppins`, `Roboto`, `Mulish`, etc.) to `Inter Variable` across all app chrome. Display fonts are permitted only inside user-editable thumbnail canvas layers (`/thumbnail`). |
 | **Copy & Localization (`en` / `id`)** | `languages/{en,id}/*.json` (Paraglide) | Treat Paper text layers as copy intent only; extract every user-facing label into Paraglide `m.*()` keys with bilingual `en`/`id` parity. |
-| **Interactive Canvas (`Konva`)** | [Canvas & Konva Specs](./canvas-konva-specs.md) | Paper defines surrounding toolbar/chrome layout; drawing layers, DPI-normalized 1:1 export, and undo/redo history follow `canvas-konva-specs.md`. |
+| **Interactive Canvas (`Konva`)** | [Canvas & Konva Specs](./canvas-konva-specs.md) | Paper defines surrounding toolbar/chrome layout (`Edit` sidebar with `Edit With AI` + `Aspect Ratio` `16:9`/`9:16`, bottom `Save File` + `Generate Video Title`); drawing layers, harmonized face layer, DPI-normalized 1:1 export, and undo/redo follow `canvas-konva-specs.md`. |
+| **Thumbnail Upload & ToS Reconciliation** | [YouTube Thumbnail Feature](../features/youtube-thumbnail.md) | Reconcile `process 2` prototype placeholder text (`MP4, PDF, PSD…`) to image-only formats (`JPEG, PNG, WebP`); surface the creator-use ToS notice and secondary official-thumbnail quick-download inside `process 1`. |
 | **Local AI & Settings → Model** | [Settings Feature](../features/settings.md) & [Sidecars & Security](../backend/sidecars-storage-security.md) | Reconcile any prototype controls implying external/localhost inference servers (e.g., LM Studio URLs) to the 100% embedded ONNX (`ort`) + `llama.cpp` Model Manager. |
 
 ---

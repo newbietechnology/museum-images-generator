@@ -44,8 +44,8 @@ src/
     │   ├── workspace/              # ToolLayout, Dropzone, BeforeAfterSlider, OptionsSidebar,
     │   │                           # JobProgress, BatchQueueList, ModelRequiredBanner
     │   ├── editor/                 # MaskEditor (Konva brush/eraser/zoom/pan/undo)
-    │   ├── thumbnail/              # Route-scoped /thumbnail blocks: YouTubeUrlForm, OfficialThumbGrid,
-    │   │                           # FrameCandidateStrip, ThumbnailComposer (Konva 1280x720)
+    │   ├── thumbnail/              # Route-scoped /thumbnail blocks (Paper order): ThumbnailStepper, StepUrlInput,
+    │   │                           # StepCustomFace, StepInstructions, StepAnalyzing, ThumbnailResultGrid, ThumbnailComposer
     │   ├── settings/               # Route-scoped /settings blocks: ModelCard, ThemeSwitcher, LanguageSwitcher, HardwareStatus
     │   └── <route-name>/           # Focused, reusable UI section blocks decomposed from src/routes/<route-name>/+page.svelte
     ├── hooks/                      # Reusable route UI hooks/composables (*.svelte.ts Runes; never inline in src/routes/)

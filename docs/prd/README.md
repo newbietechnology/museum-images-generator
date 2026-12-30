@@ -90,7 +90,7 @@
 
 1. **100% Local / Offline AI Inference**: Zero cloud AI providers or API keys. Internet access is strictly limited to (a) downloading open-weight AI models in the Model Manager and (b) fetching YouTube metadata/streams in the Thumbnail Generator.
 2. **Windows-First (v1.0)**: Windows 10/11 (x64) is the primary v1.0 target using ONNX Runtime (`ort`) with **DirectML GPU → CPU fallback**. macOS (CoreML) and Linux ship in v1.1.
-3. **Text-to-Image Deferred**: Prompt-based text-to-image generation is out of scope for v1.0 and scheduled on the post-v1.0 roadmap (`v2.0`).
+3. **Standalone Text-to-Image Deferred**: General-purpose text-to-image studio is deferred to `v2.0` (`/thumbnail` defaults to VLM-directed Rust/Konva compositing in v1.0, with an optional `P1` `FLUX.2-klein-4B` Apache-2.0 generative mode scoped to `/thumbnail` within `<= 6 GB` VRAM).
 4. **Bilingual Parity (`id` & `en`)**: Full localization in Bahasa Indonesia (`id`) and English (`en`) via Paraglide (`es` in `project.inlang/settings.json` will be replaced by `id`).
 5. **13-Week Delivery Plan**: Structured into milestones `M0`–`M5` tailored for a **3–5 person team** (Rust/AI, Svelte Frontend, Full-Stack, part-time UI/UX & QA).
 6. **Lightweight Installer**: Base installer stays **< 40 MB** by downloading AI model weights on demand with SHA-256 verification.

@@ -32,10 +32,19 @@
 
 ---
 
-## 2. `ThumbnailComposer` (`/thumbnail`)
+## 2. `ThumbnailComposer` (`/thumbnail` — Paper `Edit` Frame)
 
-- Fixed logical stage dimensions `1280×720` scaled visually to fit the viewport (`scaleX = scaleY`).
-- Supports background frame layer, optional cutout subject layer (via Remove BG), text/pill layers with stroke + shadow, and exports at `pixelRatio = 1280 / stageDisplayWidth` so output is always exact `1280×720`.
+- **Dual Aspect-Ratio Logical Stage**: Toggles cleanly via the `Edit` sidebar (`Aspect Ratio`):
+  - **`16:9` (Desktop / Standard YouTube, default)**: Fixed logical stage `1280×720`, exported at `pixelRatio = 1280 / stageDisplayWidth` so output is always exact `1280×720` (`< 2 MB`) regardless of viewport zoom or Windows `125%`/`150%` DPI.
+  - **`9:16` (Mobile / YouTube Shorts)**: Fixed logical stage `720×1280`, exported at `pixelRatio = 720 / stageDisplayWidth` so output is always exact `720×1280` (`< 2 MB`), auto-reflowing background cover-crop, harmonized face layer, and headline safe margins.
+- **Layer Stack**:
+  1. `BackgroundLayer`: Selected/rendered video frame (or optional `P1` `FLUX.2-klein-4B` generated background) with cover-crop framing and color-grade/contrast filter controls.
+  2. `SubjectLayer` (optional): 1-click subject cutout (`BiRefNet-lite`) aligned 1:1 over `BackgroundLayer` for text-behind-subject layouts.
+  3. `FaceLayer` (optional): Harmonized user face cutout (`BiRefNet-lite` + `RealPLKSR` upscale + Rust CIELAB color/lighting match) with drag/scale/flip/rim-light controls.
+  4. `TextLayer` (top or between background & subject): Editable headline text/pill layers with font, stroke/outline, and drop shadow.
+- **Re-Edit & Title Actions (`Edit` Frame)**:
+  - **`Edit With AI` + `Generate AI`**: Sends the active blueprint + current preview + refinement prompt to the local VLM (or optional `P1` `FLUX.2-klein-4B` generative pass) and pushes a new immutable snapshot onto the Undo/Redo stack (`Ctrl+Z`/`Ctrl+Y`).
+  - **Bottom Bar**: **`Save File`** (atomic `save_images` / `AutoRename`, `< 2 MB` JPG auto-optimization guard) and **`Generate Video Title`** (3–5 AI-suggested video titles matching the edited thumbnail + video context).
 
 ---
 

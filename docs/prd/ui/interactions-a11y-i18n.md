@@ -44,7 +44,7 @@
 - **Untranslated Technical Terms (Keep Identical in `en` & `id`)**:
   - Formats & standards: `PNG`, `JPEG`, `WebP`, `AVIF`, `BMP`, `TIFF`, `ICO`, `GIF`, `EXIF`, `GPS`, `sRGB`, `CMYK`, `SHA-256`.
   - Hardware & runtime: `DirectML`, `ONNX`, `CPU`, `GPU`, `VRAM`, `RAM`, `x86_64`, `AVX`, `AVX2`, `GGUF`, `llama.cpp`, `ROCm`, `Vulkan`, `CUDA`, `Explorer`, `YouTube`, `yt-dlp`, `FFmpeg`.
-  - Model IDs & units: `BiRefNet-lite`, `IS-Net`, `realesr-general-x4v3`, `RealESRGAN_x4plus`, `MI-GAN`, `LaMa`, `YuNet`, `SmolVLM-500M`, `Moondream2`, `Qwen2.5-VL-3B`; units `KB`, `MB`, `GB`, `px`, `2x`, `4x`, `6x`, `8x`, `10x`, `1280×720`; keyboard shortcuts (`Ctrl+O`, `Esc`, etc.).
+  - Model IDs & units: `BiRefNet-lite`, `IS-Net`, `realesr-general-x4v3`, `RealESRGAN_x4plus`, `RealPLKSR`, `MI-GAN`, `LaMa`, `YuNet`, `SmolVLM-500M`, `SmolVLM2-2.2B`, `Qwen3-VL-2B`, `Qwen3-VL-4B`, `FLUX.2-klein-4B`; units `KB`, `MB`, `GB`, `px`, `2x`, `4x`, `6x`, `8x`, `10x`, `1280×720`, `720×1280`, `16:9`, `9:16`; keyboard shortcuts (`Ctrl+O`, `Esc`, etc.).
 - **Punctuation & Numeric Formatting**:
   - Use a single ellipsis character (`…`) on active/in-progress labels (*"Processing…"* / *"Memproses…"*).
   - Format live metrics with `tabular-nums` (`4.2 MB → 380 KB (-91%)`, `3 / 20`, `Tile 4 / 16`). Never split a sentence into concatenated fragments across word-order differences (`id` places modifiers after nouns).
@@ -204,12 +204,23 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_erase_apply_continue_action` | Apply & Continue | Terapkan & Lanjut Edit |
 | | `tools_erase_large_mask_hint` | Tip: Switch to LaMa for cleaner results on large masked areas. | Tip: Gunakan model LaMa untuk hasil lebih rapi pada area objek yang besar. |
 | **YouTube Thumbnail** (`/thumbnail`) | `tools_thumbnail_url_label` | YouTube Video URL | URL Video YouTube |
-| | `tools_thumbnail_url_placeholder` | Paste a YouTube link… | Tempel tautan YouTube… |
-| | `tools_thumbnail_fetch_action` | Fetch Video | Ambil Video |
+| | `tools_thumbnail_url_placeholder` | Paste a public or unlisted YouTube link… | Tempel tautan YouTube publik atau tidak publik… |
 | | `tools_thumbnail_disclaimer_hint` | For your own creator content or permitted use only. Temporary video files are deleted automatically. | Hanya untuk konten kreator sendiri atau penggunaan yang diizinkan. File video sementara dihapus otomatis. |
 | | `tools_thumbnail_official_title` | Official Thumbnails | Thumbnail Resmi |
-| | `tools_thumbnail_frames_title` | Recommended Frames | Frame Rekomendasi |
-| | `tools_thumbnail_headlines_title` | AI Headline Suggestions | Saran Judul AI |
+| | `tools_thumbnail_face_title` | Add Your Custom Face (Optional) | Tambah Foto Wajah Kustom (Opsional) |
+| | `tools_thumbnail_face_hint` | Upload a face photo (JPEG, PNG, WebP) to blend into your thumbnails. | Unggah foto wajah (JPEG, PNG, WebP) untuk dipadukan ke thumbnail. |
+| | `tools_thumbnail_instructions_title` | Custom Instructions | Instruksi Kustom |
+| | `tools_thumbnail_instructions_placeholder` | Describe desired style, mood, hook, or layout… | Jelaskan gaya, suasana, teks hook, atau tata letak… |
+| | `tools_thumbnail_count_label` | How Many Thumbnails? | Berapa Banyak Thumbnail? |
+| | `tools_thumbnail_generate_action` | Generate Thumbnail | Buat Thumbnail |
+| | `tools_thumbnail_analyzing_title` | Analyzing Your Video | Menganalisis Video Anda |
+| | `tools_thumbnail_results_title` | Generated Thumbnails ({count}) | Hasil Thumbnail ({count}) |
+| | `tools_thumbnail_save_action` | Save File | Simpan File |
+| | `tools_thumbnail_edit_action` | Edit | Edit |
+| | `tools_thumbnail_edit_ai_label` | Edit With AI | Edit dengan AI |
+| | `tools_thumbnail_edit_ai_action` | Generate AI | Proses AI |
+| | `tools_thumbnail_aspect_ratio_label` | Aspect Ratio | Rasio Aspek |
+| | `tools_thumbnail_generate_title_action` | Generate Video Title | Buat Judul Video |
 | | `tools_thumbnail_cutout_action` | 1-Click Subject Cutout | Potong Subjek (1-Klik) |
 | | `tools_thumbnail_export_size_label` | Export Size ({size} / 2 MB max) | Ukuran Ekspor ({size} / maks 2 MB) |
 | | `tools_thumbnail_vlm_fallback_hint` | Local VLM not installed — using fast frame sharpness & face ranking. | VLM lokal belum terpasang — menggunakan penilaian ketajaman & wajah otomatis. |
