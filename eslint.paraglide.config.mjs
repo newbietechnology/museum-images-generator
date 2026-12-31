@@ -8,6 +8,7 @@ export default [
    "src/lib/paraglide/**",
    "node_modules/**",
    "src-tauri/target/**",
+   "src-tauri/binaries/**",
    "build/**",
    ".svelte-kit/**",
   ],

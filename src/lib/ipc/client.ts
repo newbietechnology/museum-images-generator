@@ -42,6 +42,7 @@ import type {
   PartialAppSettings,
   ThemeMode,
 } from "$lib/types/settings";
+import type { YtMetadata, YtThumbnailQuality } from "$lib/types/thumbnail";
 import { SUPPORTED_IMAGE_EXTENSIONS } from "$lib/types/workspace";
 
 /**
@@ -510,6 +511,30 @@ export async function submitSupportTicket(
 ): Promise<SupportTicketResponse> {
   return safeInvoke<SupportTicketResponse>("submit_support_ticket", {
     request,
+  });
+}
+
+/**
+ * Validates a YouTube URL and fetches video metadata (chapters, captions availability,
+ * and official thumbnail variants) via the Rust `yt-dlp` sidecar.
+ */
+export async function ytFetchMetadata(url: string): Promise<YtMetadata> {
+  return safeInvoke<YtMetadata>("yt_fetch_metadata", { url });
+}
+
+/**
+ * Downloads an official YouTube thumbnail (`maxres`, `sd`, `hq`, `mq`) without downloading
+ * the video and writes it atomically into `outputDir` with `AutoRename`.
+ */
+export async function ytDownloadOfficialThumbnail(
+  url: string,
+  quality: YtThumbnailQuality,
+  outputDir: string,
+): Promise<string> {
+  return safeInvoke<string>("yt_download_official_thumbnail", {
+    url,
+    quality,
+    outputDir,
   });
 }
 

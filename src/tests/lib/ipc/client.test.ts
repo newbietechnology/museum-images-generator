@@ -24,6 +24,8 @@ import {
   setActiveRuntime,
   setDefaultModel,
   submitSupportTicket,
+  ytDownloadOfficialThumbnail,
+  ytFetchMetadata,
 } from "$lib/ipc/client";
 import * as m from "$lib/paraglide/messages";
 import type {
@@ -38,6 +40,7 @@ import type {
   SupportTicketRequest,
   SupportTicketResponse,
 } from "$lib/types/ipc";
+import type { YtMetadata } from "$lib/types/thumbnail";
 import {
   mockInvoke,
   mockIsTauri,
@@ -659,6 +662,77 @@ describe("IPC client — model manager command wrappers", () => {
     await expect(checkRuntimeUpdates("beta")).resolves.toEqual(updates);
     expect(mockInvoke).toHaveBeenLastCalledWith("check_runtime_updates", {
       channel: "beta",
+    });
+  });
+
+  it("invokes yt_fetch_metadata and yt_download_official_thumbnail with typed payloads", async () => {
+    const metadata: YtMetadata = {
+      id: "dQw4w9WgXcQ",
+      title: "Museum Gallery Walkthrough",
+      description: "Restored wing overview",
+      duration_sec: 612,
+      chapters: [{ title: "Intro", start_time_sec: 0, end_time_sec: 45 }],
+      captions_available: true,
+      caption_languages: ["en", "id"],
+      thumbnails: [
+        {
+          quality: "maxres",
+          url: "https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg",
+          width: 1280,
+          height: 720,
+        },
+      ],
+    };
+
+    mockInvoke.mockResolvedValueOnce(metadata);
+    await expect(
+      ytFetchMetadata("https://youtu.be/dQw4w9WgXcQ"),
+    ).resolves.toEqual(metadata);
+    expect(mockInvoke).toHaveBeenLastCalledWith("yt_fetch_metadata", {
+      url: "https://youtu.be/dQw4w9WgXcQ",
+    });
+
+    mockInvoke.mockResolvedValueOnce("C:\\out\\dQw4w9WgXcQ_maxres.jpg");
+    await expect(
+      ytDownloadOfficialThumbnail(
+        "https://youtu.be/dQw4w9WgXcQ",
+        "maxres",
+        "C:\\out",
+      ),
+    ).resolves.toBe("C:\\out\\dQw4w9WgXcQ_maxres.jpg");
+    expect(mockInvoke).toHaveBeenLastCalledWith(
+      "yt_download_official_thumbnail",
+      {
+        url: "https://youtu.be/dQw4w9WgXcQ",
+        quality: "maxres",
+        outputDir: "C:\\out",
+      },
+    );
+
+    mockIsTauri.mockReturnValue(false);
+    mockInvoke.mockRejectedValueOnce({
+      code: "ErrYtUnavailable",
+      details: "YouTube video is private",
+    });
+    await expect(
+      ytFetchMetadata("https://youtu.be/dQw4w9WgXcQ"),
+    ).rejects.toMatchObject({
+      code: "ErrYtUnavailable",
+      message: m.errors_yt_unavailable_message(),
+    });
+
+    mockInvoke.mockRejectedValueOnce({
+      code: "ErrNetworkOffline",
+    });
+    await expect(
+      ytDownloadOfficialThumbnail(
+        "https://youtu.be/dQw4w9WgXcQ",
+        "hq",
+        "C:\\out",
+      ),
+    ).rejects.toMatchObject({
+      code: "ErrNetworkOffline",
+      message: m.errors_network_offline_message(),
     });
   });
 });

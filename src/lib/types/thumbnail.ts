@@ -99,6 +99,32 @@ export interface EditSelectionActionState {
 
 export type ThumbnailEditToolMode = MaskToolMode;
 
+export type YtThumbnailQuality = "maxres" | "sd" | "hq" | "mq";
+
+export interface YtChapter {
+  readonly title: string;
+  readonly start_time_sec: number;
+  readonly end_time_sec: number;
+}
+
+export interface YtThumbnailVariant {
+  readonly quality: YtThumbnailQuality;
+  readonly url: string;
+  readonly width: number | null;
+  readonly height: number | null;
+}
+
+export interface YtMetadata {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly duration_sec: number;
+  readonly chapters: YtChapter[];
+  readonly captions_available: boolean;
+  readonly caption_languages: string[];
+  readonly thumbnails: YtThumbnailVariant[];
+}
+
 export const THUMBNAIL_MIN_COUNT = 1;
 export const THUMBNAIL_MAX_COUNT = 10;
 export const THUMBNAIL_DEFAULT_COUNT = 5;

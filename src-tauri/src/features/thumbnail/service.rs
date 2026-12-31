@@ -1,0 +1,616 @@
+use crate::features::thumbnail::dto::{
+    ValidatedYoutubeUrl, YtChapter, YtMetadata, YtThumbnailQuality, YtThumbnailVariant,
+};
+use crate::model::error::AppError;
+use crate::model::settings::ConflictPolicy;
+use crate::services::file_ops::{
+    OutputNamingOptions, OutputPathResolution, commit_output_atomically, ensure_writable_dir,
+};
+use crate::services::sidecar_yt::{
+    YtSidecarRunner, build_metadata_args, map_ytdlp_stderr_to_error,
+};
+use image::ImageFormat;
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::time::Duration;
+
+/// Hard upper bound (`10 MiB`) on official YouTube thumbnail downloads.
+pub const MAX_OFFICIAL_THUMBNAIL_BYTES: usize = 10 * 1024 * 1024;
+
+const THUMBNAIL_HTTP_TIMEOUT_SECS: u64 = 20;
+
+const WATCH_HOSTS: &[&str] = &["youtube.com", "www.youtube.com", "m.youtube.com"];
+const SHORT_HOSTS: &[&str] = &["youtu.be", "www.youtu.be"];
+
+/// Returns `true` when `candidate` is a valid 11-character YouTube video ID (`[A-Za-z0-9_-]{11}`).
+pub fn is_valid_youtube_video_id(candidate: &str) -> bool {
+    candidate.len() == 11
+        && candidate
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// Validates and normalizes standard, mobile, `youtu.be`, and Shorts YouTube URLs.
+///
+/// Rejects non-HTTP(S) schemes, embedded credentials, non-YouTube hosts, flag-like prefixes,
+/// control characters, and malformed video IDs. Strips extra query parameters (such as
+/// playlists or timestamps) into a canonical single-video URL.
+pub fn validate_youtube_url(raw: &str) -> Result<ValidatedYoutubeUrl, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::ErrValidation(
+            "YouTube URL must not be empty".to_string(),
+        ));
+    }
+    if trimmed.starts_with('-')
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(AppError::ErrValidation(
+            "YouTube URL contains invalid characters".to_string(),
+        ));
+    }
+
+    let rest = if let Some(after) = strip_scheme_ignore_case(trimmed, "https://") {
+        after
+    } else if let Some(after) = strip_scheme_ignore_case(trimmed, "http://") {
+        after
+    } else {
+        return Err(AppError::ErrValidation(
+            "YouTube URL must start with https:// or http://".to_string(),
+        ));
+    };
+
+    if rest.contains('\\') {
+        return Err(AppError::ErrValidation(
+            "YouTube URL must not contain backslashes".to_string(),
+        ));
+    }
+
+    let without_fragment = rest.split('#').next().unwrap_or(rest);
+    let authority_end = without_fragment
+        .find(['/', '?'])
+        .unwrap_or(without_fragment.len());
+    let authority = &without_fragment[..authority_end];
+    let path_and_query = &without_fragment[authority_end..];
+
+    if authority.is_empty() || authority.contains('@') {
+        return Err(AppError::ErrValidation(
+            "YouTube URL has an invalid host authority".to_string(),
+        ));
+    }
+
+    let host_raw = match authority.split_once(':') {
+        Some((h, port)) if port == "443" || port == "80" => h,
+        Some(_) => {
+            return Err(AppError::ErrValidation(
+                "YouTube URL uses an unsupported port".to_string(),
+            ));
+        }
+        None => authority,
+    };
+    let host = host_raw.to_ascii_lowercase();
+
+    let (path, query) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path_and_query, None),
+    };
+    let segments: Vec<&str> = path.split('/').filter(|seg| !seg.is_empty()).collect();
+
+    if SHORT_HOSTS.contains(&host.as_str()) {
+        if segments.len() != 1 || !is_valid_youtube_video_id(segments[0]) {
+            return Err(AppError::ErrValidation(
+                "Missing or invalid YouTube video ID in youtu.be URL".to_string(),
+            ));
+        }
+        let video_id = segments[0].to_string();
+        return Ok(ValidatedYoutubeUrl {
+            normalized_url: format!("https://www.youtube.com/watch?v={video_id}"),
+            video_id,
+            is_shorts: false,
+        });
+    }
+
+    if !WATCH_HOSTS.contains(&host.as_str()) {
+        return Err(AppError::ErrValidation(
+            "URL must belong to youtube.com or youtu.be".to_string(),
+        ));
+    }
+
+    if segments.first().copied() == Some("shorts") {
+        let Some(video_id) = segments.get(1).copied() else {
+            return Err(AppError::ErrValidation(
+                "Missing YouTube Shorts video ID".to_string(),
+            ));
+        };
+        if segments.len() != 2 || !is_valid_youtube_video_id(video_id) {
+            return Err(AppError::ErrValidation(
+                "Invalid YouTube Shorts video ID".to_string(),
+            ));
+        }
+        return Ok(ValidatedYoutubeUrl {
+            normalized_url: format!("https://www.youtube.com/shorts/{video_id}"),
+            video_id: video_id.to_string(),
+            is_shorts: true,
+        });
+    }
+
+    if segments.is_empty() || (segments.len() == 1 && segments[0] == "watch") {
+        let video_id = query
+            .and_then(|q| extract_query_param(q, "v"))
+            .unwrap_or("");
+        if !is_valid_youtube_video_id(video_id) {
+            return Err(AppError::ErrValidation(
+                "Missing or invalid 'v' video ID parameter".to_string(),
+            ));
+        }
+        return Ok(ValidatedYoutubeUrl {
+            normalized_url: format!("https://www.youtube.com/watch?v={video_id}"),
+            video_id: video_id.to_string(),
+            is_shorts: false,
+        });
+    }
+
+    Err(AppError::ErrValidation(
+        "Unsupported YouTube URL path; use a video watch, Shorts, or youtu.be link".to_string(),
+    ))
+}
+
+fn strip_scheme_ignore_case<'a>(input: &'a str, scheme: &str) -> Option<&'a str> {
+    let prefix = input.get(..scheme.len())?;
+    if prefix.eq_ignore_ascii_case(scheme) {
+        Some(&input[scheme.len()..])
+    } else {
+        None
+    }
+}
+
+fn extract_query_param<'a>(query: &'a str, target_key: &str) -> Option<&'a str> {
+    for pair in query.split('&') {
+        if let Some((key, value)) = pair.split_once('=')
+            && key == target_key
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
+const ALLOWED_THUMBNAIL_HOSTS: &[&str] = &[
+    "i.ytimg.com",
+    "i1.ytimg.com",
+    "i2.ytimg.com",
+    "i3.ytimg.com",
+    "i4.ytimg.com",
+    "i9.ytimg.com",
+    "img.youtube.com",
+];
+
+/// Returns `true` strictly for HTTPS URLs hosted on official YouTube image CDN domains.
+pub fn is_allowed_youtube_thumbnail_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return false;
+    }
+
+    let Some(rest) = strip_scheme_ignore_case(trimmed, "https://") else {
+        return false;
+    };
+    if rest.contains('\\') {
+        return false;
+    }
+
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') || authority.contains(':') {
+        return false;
+    }
+
+    let host = authority.to_ascii_lowercase();
+    ALLOWED_THUMBNAIL_HOSTS.contains(&host.as_str())
+}
+
+/// Parses `yt-dlp --dump-single-json` stdout into a sanitized [`YtMetadata`] DTO.
+pub fn parse_ytdlp_metadata_json(
+    raw_json: &str,
+    fallback_video_id: &str,
+) -> Result<YtMetadata, AppError> {
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::ErrYtUnavailable(
+            "yt-dlp returned empty metadata response".to_string(),
+        ));
+    }
+
+    let root: Value = serde_json::from_str(trimmed).map_err(|err| {
+        AppError::ErrYtUnavailable(format!("Failed to parse yt-dlp metadata JSON: {err}"))
+    })?;
+
+    let id = root
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|candidate| is_valid_youtube_video_id(candidate))
+        .unwrap_or(fallback_video_id)
+        .to_string();
+
+    let title = root
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+
+    let description = root
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let duration_sec = root
+        .get("duration")
+        .and_then(Value::as_f64)
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .map(|d| d.round() as u64)
+        .unwrap_or(0);
+
+    let chapters = parse_chapters(root.get("chapters"));
+    let caption_languages = collect_caption_languages(&root);
+    let captions_available = !caption_languages.is_empty();
+    let thumbnails = build_sanitized_thumbnails(&id, root.get("thumbnails"));
+
+    Ok(YtMetadata {
+        id,
+        title,
+        description,
+        duration_sec,
+        chapters,
+        captions_available,
+        caption_languages,
+        thumbnails,
+    })
+}
+
+fn parse_chapters(value: Option<&Value>) -> Vec<YtChapter> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    items
+        .iter()
+        .filter_map(|item| {
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())?
+                .to_string();
+            let start_time_sec = item
+                .get("start_time")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v >= 0.0)?;
+            let end_time_sec = item
+                .get("end_time")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && *v >= start_time_sec)
+                .unwrap_or(start_time_sec);
+            Some(YtChapter {
+                title,
+                start_time_sec,
+                end_time_sec,
+            })
+        })
+        .collect()
+}
+
+fn collect_caption_languages(root: &Value) -> Vec<String> {
+    let mut langs = BTreeSet::new();
+    for field in ["subtitles", "automatic_captions"] {
+        if let Some(map) = root.get(field).and_then(Value::as_object) {
+            for (lang, tracks) in map {
+                let has_tracks = tracks.as_array().is_some_and(|arr| !arr.is_empty());
+                let trimmed_lang = lang.trim();
+                if has_tracks && !trimmed_lang.is_empty() {
+                    langs.insert(trimmed_lang.to_string());
+                }
+            }
+        }
+    }
+    langs.into_iter().collect()
+}
+
+fn classify_thumbnail_quality(url: &str) -> Option<YtThumbnailQuality> {
+    let path_only = url.split(['?', '#']).next().unwrap_or(url);
+    let file_name = path_only
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if file_name.starts_with("maxresdefault.") {
+        Some(YtThumbnailQuality::Maxres)
+    } else if file_name.starts_with("sddefault.") {
+        Some(YtThumbnailQuality::Sd)
+    } else if file_name.starts_with("hqdefault.") {
+        Some(YtThumbnailQuality::Hq)
+    } else if file_name.starts_with("mqdefault.") {
+        Some(YtThumbnailQuality::Mq)
+    } else {
+        None
+    }
+}
+
+fn build_sanitized_thumbnails(
+    video_id: &str,
+    raw_thumbnails: Option<&Value>,
+) -> Vec<YtThumbnailVariant> {
+    let mut matched: HashMap<YtThumbnailQuality, YtThumbnailVariant> = HashMap::new();
+
+    if let Some(items) = raw_thumbnails.and_then(Value::as_array) {
+        for item in items {
+            let Some(url) = item.get("url").and_then(Value::as_str) else {
+                continue;
+            };
+            if !is_allowed_youtube_thumbnail_url(url) {
+                continue;
+            }
+            let Some(quality) = classify_thumbnail_quality(url) else {
+                continue;
+            };
+
+            let width = item
+                .get("width")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
+            let height = item
+                .get("height")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok());
+            let is_jpg = url.to_ascii_lowercase().contains(".jpg");
+
+            let should_replace = match matched.get(&quality) {
+                None => true,
+                Some(existing) => is_jpg && !existing.url.to_ascii_lowercase().contains(".jpg"),
+            };
+
+            if should_replace {
+                matched.insert(
+                    quality,
+                    YtThumbnailVariant {
+                        quality,
+                        url: url.to_string(),
+                        width,
+                        height,
+                    },
+                );
+            }
+        }
+    }
+
+    YtThumbnailQuality::ALL_ORDERED
+        .into_iter()
+        .map(|quality| {
+            matched.remove(&quality).unwrap_or_else(|| {
+                let (default_w, default_h) = quality.default_dimensions();
+                YtThumbnailVariant {
+                    quality,
+                    url: format!(
+                        "https://i.ytimg.com/vi/{video_id}/{}",
+                        quality.ytimg_filename()
+                    ),
+                    width: Some(default_w),
+                    height: Some(default_h),
+                }
+            })
+        })
+        .collect()
+}
+
+/// Validates `raw_url` and fetches video metadata (including chapters, captions availability,
+/// and official thumbnail URLs) via the managed `yt-dlp` sidecar runner.
+pub async fn fetch_metadata(
+    runner: &dyn YtSidecarRunner,
+    raw_url: &str,
+) -> Result<YtMetadata, AppError> {
+    let validated = validate_youtube_url(raw_url)?;
+    let args = build_metadata_args(&validated.normalized_url);
+    let output = runner.run_ytdlp(&args).await?;
+
+    if output.exit_code != 0 {
+        return Err(map_ytdlp_stderr_to_error(&output.stderr));
+    }
+
+    parse_ytdlp_metadata_json(&output.stdout, &validated.video_id)
+}
+
+/// Raw image bytes downloaded for an official YouTube thumbnail.
+#[derive(Debug, Clone)]
+pub struct DownloadedThumbnail {
+    pub bytes: Vec<u8>,
+}
+
+/// Injectable async downloader for official YouTube thumbnail images so tests run 100% offline.
+pub trait OfficialThumbnailDownloader: Send + Sync {
+    fn fetch_bytes<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<DownloadedThumbnail, AppError>> + Send + 'a>>;
+}
+
+/// Production `reqwest`-backed official thumbnail downloader restricted strictly to YouTube CDN.
+pub struct ReqwestThumbnailDownloader {
+    client: reqwest::Client,
+}
+
+impl ReqwestThumbnailDownloader {
+    /// Builds a bounded HTTPS client for fetching official YouTube thumbnails.
+    ///
+    /// Re-validates every redirect target against [`is_allowed_youtube_thumbnail_url`]
+    /// to prevent SSRF via redirect to non-YouTube hosts.
+    pub fn new() -> Result<Self, AppError> {
+        let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 3 {
+                attempt.error("Too many redirects while fetching YouTube thumbnail")
+            } else if is_allowed_youtube_thumbnail_url(attempt.url().as_str()) {
+                attempt.follow()
+            } else {
+                attempt.error("Redirect to non-YouTube thumbnail host blocked")
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(THUMBNAIL_HTTP_TIMEOUT_SECS))
+            .redirect(redirect_policy)
+            .build()
+            .map_err(|err| {
+                AppError::ErrYtUnavailable(format!("Failed to initialize HTTP client: {err}"))
+            })?;
+        Ok(Self { client })
+    }
+}
+
+impl OfficialThumbnailDownloader for ReqwestThumbnailDownloader {
+    fn fetch_bytes<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<DownloadedThumbnail, AppError>> + Send + 'a>> {
+        let url_owned = url.to_string();
+        let client = self.client.clone();
+
+        Box::pin(async move {
+            if !is_allowed_youtube_thumbnail_url(&url_owned) {
+                return Err(AppError::ErrValidation(
+                    "Refusing to download thumbnail from non-YouTube host".to_string(),
+                ));
+            }
+
+            let mut response = client.get(&url_owned).send().await.map_err(|err| {
+                if err.is_redirect() {
+                    AppError::ErrValidation(
+                        "Refusing thumbnail redirect to non-YouTube host".to_string(),
+                    )
+                } else {
+                    AppError::ErrNetworkOffline
+                }
+            })?;
+
+            let status = response.status();
+            if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+                return Err(AppError::ErrYtUnavailable(
+                    "Requested official thumbnail quality is not available for this video"
+                        .to_string(),
+                ));
+            }
+            if !status.is_success() {
+                return Err(AppError::ErrYtUnavailable(format!(
+                    "YouTube thumbnail host returned HTTP {}",
+                    status.as_u16()
+                )));
+            }
+
+            if let Some(len) = response.content_length()
+                && len > MAX_OFFICIAL_THUMBNAIL_BYTES as u64
+            {
+                return Err(AppError::ErrValidation(
+                    "Official thumbnail exceeded maximum allowed size (10 MiB)".to_string(),
+                ));
+            }
+
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| AppError::ErrNetworkOffline)?
+            {
+                if bytes.len().saturating_add(chunk.len()) > MAX_OFFICIAL_THUMBNAIL_BYTES {
+                    return Err(AppError::ErrValidation(
+                        "Official thumbnail exceeded maximum allowed size (10 MiB)".to_string(),
+                    ));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+
+            Ok(DownloadedThumbnail { bytes })
+        })
+    }
+}
+
+/// Downloads an official YouTube thumbnail (`maxres`, `sd`, `hq`, `mq`) without downloading
+/// the video and saves it atomically into `output_dir` with `AutoRename` conflict protection.
+pub async fn download_official_thumbnail(
+    downloader: &dyn OfficialThumbnailDownloader,
+    raw_url: &str,
+    quality: &str,
+    output_dir: &Path,
+) -> Result<PathBuf, AppError> {
+    let validated = validate_youtube_url(raw_url)?;
+    let parsed_quality = YtThumbnailQuality::parse(quality).ok_or_else(|| {
+        AppError::ErrValidation(format!(
+            "Unsupported thumbnail quality '{quality}'. Use maxres, sd, hq, or mq"
+        ))
+    })?;
+
+    ensure_writable_dir(output_dir)?;
+
+    let thumb_url = format!(
+        "https://i.ytimg.com/vi/{}/{}",
+        validated.video_id,
+        parsed_quality.ytimg_filename()
+    );
+    let downloaded = downloader.fetch_bytes(&thumb_url).await?;
+
+    if downloaded.bytes.is_empty() {
+        return Err(AppError::ErrImageDecode(
+            "Downloaded official thumbnail was empty".to_string(),
+        ));
+    }
+    if downloaded.bytes.len() > MAX_OFFICIAL_THUMBNAIL_BYTES {
+        return Err(AppError::ErrValidation(
+            "Official thumbnail exceeded maximum allowed size (10 MiB)".to_string(),
+        ));
+    }
+
+    let extension = match image::guess_format(&downloaded.bytes) {
+        Ok(ImageFormat::Jpeg) => "jpg",
+        Ok(ImageFormat::Png) => "png",
+        Ok(ImageFormat::WebP) => "webp",
+        _ => {
+            return Err(AppError::ErrImageDecode(
+                "Downloaded official thumbnail is not a valid JPEG, PNG, or WebP image".to_string(),
+            ));
+        }
+    };
+
+    let virtual_source = output_dir.join(".yt-thumbnail-source").join(format!(
+        "{}_{}.{extension}",
+        validated.video_id,
+        parsed_quality.as_str()
+    ));
+    let output_dir_owned = output_dir.to_path_buf();
+    let bytes = downloaded.bytes;
+
+    let saved = tokio::task::spawn_blocking(move || {
+        let naming = OutputNamingOptions {
+            output_dir: Some(&output_dir_owned),
+            suffix_pattern: "",
+            target_extension: Some(extension),
+            conflict_policy: ConflictPolicy::AutoRename,
+        };
+        commit_output_atomically(&virtual_source, &naming, &bytes)
+    })
+    .await
+    .map_err(|err| {
+        AppError::ErrOutputNotWritable(format!("Thumbnail save task failed: {err}"))
+    })??;
+
+    match saved {
+        OutputPathResolution::Write(path) => Ok(path),
+        OutputPathResolution::Skip(path) => Ok(path),
+    }
+}

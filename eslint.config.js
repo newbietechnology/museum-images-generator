@@ -15,6 +15,7 @@ export default defineConfig(
       "build/**",
       "node_modules/**",
       "src-tauri/target/**",
+      "src-tauri/binaries/**",
       "src/lib/paraglide/**",
       "src/lib/components/ui",
       "package/**",

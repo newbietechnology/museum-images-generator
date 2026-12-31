@@ -33,6 +33,19 @@
         "$APPCONFIG",
         "$APPCONFIG/**"
       ]
+    },
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [
+        {
+          "name": "binaries/yt-dlp",
+          "sidecar": true
+        },
+        {
+          "name": "binaries/ffmpeg",
+          "sidecar": true
+        }
+      ]
     }
   ]
 }
