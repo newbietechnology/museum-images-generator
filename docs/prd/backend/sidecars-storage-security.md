@@ -12,7 +12,7 @@
 ## 1. Inference & VLM Runtimes (Backend Integration Overview)
 
 - **`ort_runtime.rs`**: Caches loaded `ort::Session` instances keyed by `(model_id, execution_provider)`. Selects **DirectML → CPU** automatically on Windows (`Auto` mode) and unloads idle sessions after a configurable timeout (default `120s`) or memory pressure.
-- **`vlm_runtime.rs`**: Runs quantized GGUF Vision-Language Models (`SmolVLM-500M`, `SmolVLM2-2.2B`, `Qwen3-VL-2B`, optional `Qwen3-VL-4B` — all Apache-2.0) via `llama.cpp` solely during `/thumbnail` analysis, `Edit With AI`, and `Generate Video Title`, then unloads the context immediately when done so peak VRAM stays within `<= 6 GB`.
+- **`vlm_runtime.rs`**: Runs quantized GGUF Vision-Language Models (`SmolVLM-500M`, `SmolVLM2-2.2B`, `Qwen3-VL-2B`, optional `Qwen3-VL-4B` — all Apache-2.0) via one-shot `llama.cpp` (`b13718` CLI flags: `--single-turn` + `--no-display-prompt` for text-only `llama-cli`, `--mmproj-offload`/`--no-mmproj-offload` for multimodal `llama-mtmd-cli`) solely during `/thumbnail` analysis, `Edit With AI`, and `Generate Video Title`, probing `--list-devices` to promote `0`-device GPU packs (e.g., ROCm on RDNA 4 / Windows) to an installed Vulkan GPU pack, scoping `ErrGpuExecution` strictly to real GPU failures, and unloading immediately when done so peak VRAM stays within `<= 6 GB`.
 - **`sd_runtime.rs` *(Optional `P1`)*:** Manages optional local `stable-diffusion.cpp` (`MIT`) packs to run Apache-2.0 `FLUX.2-klein-4B` (`Q4_K_M` GGUF + pruned `Qwen3-4B`, VAE tiling + layer offloading, `<= 6 GB` VRAM) only after `vlm_runtime` and `ort_runtime` unload, then unloads immediately post-render.
 - *Full model specs, pre/post-processing, tiling, and prompt templates are detailed in [Inference Pipelines](../model/inference-pipelines.md) and [Model Catalog & Licensing](../model/catalog-and-licensing.md).*
 
@@ -21,6 +21,7 @@
 ## 2. Sidecar Orchestration & Temp Hygiene (`services/sidecar_yt.rs`)
 
 - **Configuration**: Register `yt-dlp` and an **LGPL-compiled `ffmpeg`** (without `--enable-gpl` codecs) under `bundle.externalBin` in `tauri.conf.json` using `tauri-plugin-shell`.
+- **Decoupled Video vs. Caption Invocations**: `build_download_args` downloads the controlled `<= 720p` video stream without subtitle flags, while `build_caption_args` fetches at most **1** concrete language track via a separate best-effort `yt-dlp --skip-download` call (`20s` timeout) that logs `[WARN]` and degrades to `YtTranscript::empty()` on `HTTP 429` or subtitle errors instead of aborting video ingestion. `JobKind::YtAnalyze` sends single-item `inputs: [normalizedUrl]` with optional `face_path` in `options.face_path` so non-batch queue validation always passes.
 - **Temp Directory Hygiene**: Each `/thumbnail` session creates an isolated UUID directory under `app_cache_dir/yt_sessions/<uuid>/`. A `Drop` guard + session cleanup hook deletes the downloaded `<= 720p` video file immediately on completion, cancellation, error, or app shutdown.
 - **Sidecar Updating**: `update_ytdlp` runs `yt-dlp -U` (or fetches verified binary release into writable app data bin folder so updates work without admin elevation in `Program Files`).
 
