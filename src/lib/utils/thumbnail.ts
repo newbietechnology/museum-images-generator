@@ -1,3 +1,4 @@
+import type { JobPayload, JobProgressEvent } from "$lib/types/ipc";
 import {
   THUMBNAIL_DEFAULT_COUNT,
   THUMBNAIL_DIMENSIONS,
@@ -13,12 +14,18 @@ import {
   type ExportSizeEvaluation,
   type ExportSizeStatus,
   type RemoveBgDisabledReason,
+  type ThumbnailAnalyzeJobResult,
+  type ThumbnailAnalyzeOptions,
+  type ThumbnailAnalyzeStage,
   type ThumbnailAspectRatio,
   type ThumbnailDimensions,
+  type ThumbnailResultItem,
   type ThumbnailTemplateId,
   type ThumbnailTemplateSpec,
   type ThumbnailWizardStep,
   type YoutubeUrlValidationResult,
+  type YtThumbnailQuality,
+  type YtThumbnailVariant,
 } from "$lib/types/thumbnail";
 
 const YOUTUBE_VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
@@ -275,4 +282,206 @@ export function evaluateEditSelectionActions(
 /** Map a 4-step wizard state to its 0-based step index. */
 export function getThumbnailWizardStepIndex(step: ThumbnailWizardStep): number {
   return THUMBNAIL_WIZARD_STEPS.indexOf(step);
+}
+
+const OFFICIAL_QUALITY_PRIORITY: readonly YtThumbnailQuality[] = [
+  "maxres",
+  "sd",
+  "hq",
+  "mq",
+];
+
+const ANALYZE_STAGE_KEYS: Readonly<Record<string, ThumbnailAnalyzeStage>> = {
+  downloading_video: "downloading_video",
+  job_yt_downloading_video: "downloading_video",
+  scanning_frames: "scanning_frames",
+  job_yt_scanning_frames: "scanning_frames",
+  extracting_context: "extracting_context",
+  job_yt_extracting_context: "extracting_context",
+  scoring_frames: "scoring_frames",
+  job_yt_scoring_frames: "scoring_frames",
+  analyzing_vlm: "analyzing_vlm",
+  job_yt_analyzing_vlm: "analyzing_vlm",
+  harmonizing_face: "harmonizing_face",
+  job_yt_harmonizing_face: "harmonizing_face",
+  rendering_variants: "rendering_variants",
+  job_yt_rendering_variants: "rendering_variants",
+};
+
+/** Format video duration in seconds as `M:SS` or `H:MM:SS`. */
+export function formatVideoDuration(durationSec: number): string {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    return "0:00";
+  }
+  const total = Math.floor(durationSec);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const paddedSec = String(seconds).padStart(2, "0");
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${paddedSec}`;
+  }
+  return `${minutes}:${paddedSec}`;
+}
+
+/** Pick the highest-resolution official YouTube thumbnail variant available. */
+export function pickBestOfficialThumbnail(
+  thumbnails: readonly YtThumbnailVariant[],
+): YtThumbnailVariant | null {
+  for (const quality of OFFICIAL_QUALITY_PRIORITY) {
+    const match = thumbnails.find((entry) => entry.quality === quality);
+    if (match) {
+      return match;
+    }
+  }
+  return thumbnails[0] ?? null;
+}
+
+/** Build a typed `JobPayload` for `enqueueJob("yt_analyze", ...)`. */
+export function buildThumbnailAnalyzePayload(
+  options: ThumbnailAnalyzeOptions,
+): JobPayload {
+  const validated = validateYoutubeUrl(options.url);
+  const normalizedUrl = validated.valid
+    ? validated.normalizedUrl
+    : options.url.trim();
+  const facePath = options.face_path?.trim() || null;
+  const trimmedInstructions = options.instructions.trim();
+
+  return {
+    inputs: facePath ? [normalizedUrl, facePath] : [normalizedUrl],
+    options: {
+      url: normalizedUrl,
+      face_path: facePath,
+      instructions: trimmedInstructions,
+      output_count: clampThumbnailCount(options.output_count),
+      ...(options.metadata ? { video_id: options.metadata.id } : {}),
+    },
+  };
+}
+
+/** Extract a known `/thumbnail` analyzing stage from a `job://progress` event. */
+export function extractThumbnailStageKey(
+  job: JobProgressEvent | undefined,
+): ThumbnailAnalyzeStage | null {
+  if (!job) {
+    return null;
+  }
+  const key = job.message_key.trim().toLowerCase();
+  if (key in ANALYZE_STAGE_KEYS) {
+    return ANALYZE_STAGE_KEYS[key];
+  }
+  const paramStage = job.message_params?.stage;
+  if (typeof paramStage === "string") {
+    const normalized = paramStage.trim().toLowerCase();
+    if (normalized in ANALYZE_STAGE_KEYS) {
+      return ANALYZE_STAGE_KEYS[normalized];
+    }
+  }
+  return null;
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  if (typeof value === "string" && value.trim().length > 0) {
+    return value.trim();
+  }
+  return null;
+}
+
+function asNonNegativeNumber(value: unknown, fallback: number): number {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  return fallback;
+}
+
+function asAspectRatio(value: unknown): ThumbnailAspectRatio {
+  return value === "9:16" ? "9:16" : "16:9";
+}
+
+function asTemplateId(value: unknown): ThumbnailTemplateId | undefined {
+  if (
+    value === "classic_hook" ||
+    value === "face_reaction" ||
+    value === "minimal_bold" ||
+    value === "shorts_spotlight"
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+/** Parse a completed `yt_analyze` job `result` payload into typed thumbnail result cards. */
+export function parseThumbnailJobResult(
+  result: Record<string, unknown> | null | undefined,
+  fallbackTitle?: string,
+): ThumbnailAnalyzeJobResult | null {
+  if (!result || typeof result !== "object") {
+    return null;
+  }
+
+  const rawList: unknown[] | null = Array.isArray(result.items)
+    ? (result.items as unknown[])
+    : Array.isArray(result.variants)
+      ? (result.variants as unknown[])
+      : Array.isArray(result.outputs)
+        ? (result.outputs as unknown[])
+        : null;
+
+  if (!rawList) {
+    return null;
+  }
+
+  const items: ThumbnailResultItem[] = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const entry = rawList[i];
+    if (!entry || typeof entry !== "object") {
+      continue;
+    }
+    const record = entry as Record<string, unknown>;
+    const outputPath =
+      asNonEmptyString(record.output_path) ?? asNonEmptyString(record.path);
+    if (!outputPath) {
+      continue;
+    }
+    const aspectRatio = asAspectRatio(record.aspect_ratio);
+    const defaultDims = THUMBNAIL_DIMENSIONS[aspectRatio];
+    const width = asNonNegativeNumber(record.width, defaultDims.width);
+    const height = asNonNegativeNumber(record.height, defaultDims.height);
+    const sizeBytes = asNonNegativeNumber(record.size_bytes, 0);
+    const id = asNonEmptyString(record.id) ?? `thumb-${i + 1}`;
+    const title =
+      asNonEmptyString(record.title) ??
+      asNonEmptyString(record.headline) ??
+      (fallbackTitle?.trim()
+        ? `${fallbackTitle.trim()} #${i + 1}`
+        : `Concept #${i + 1}`);
+    const templateId = asTemplateId(record.template_id);
+
+    items.push({
+      id,
+      index: i,
+      title,
+      output_path: outputPath,
+      preview_src: outputPath,
+      width: width > 0 ? width : defaultDims.width,
+      height: height > 0 ? height : defaultDims.height,
+      size_bytes: sizeBytes,
+      aspect_ratio: aspectRatio,
+      ...(templateId ? { template_id: templateId } : {}),
+    });
+  }
+
+  const warnings = Array.isArray(result.warnings)
+    ? result.warnings.filter((w): w is string => typeof w === "string")
+    : [];
+
+  return {
+    session_id: asNonEmptyString(result.session_id),
+    items,
+    used_vlm_fallback:
+      result.used_vlm_fallback === true ||
+      warnings.includes("vlm_missing_heuristic_fallback"),
+    warnings,
+  };
 }

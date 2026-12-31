@@ -125,6 +125,52 @@ export interface YtMetadata {
   readonly thumbnails: YtThumbnailVariant[];
 }
 
+export type ThumbnailAnalyzeStage =
+  | "downloading_video"
+  | "scanning_frames"
+  | "extracting_context"
+  | "scoring_frames"
+  | "analyzing_vlm"
+  | "harmonizing_face"
+  | "rendering_variants";
+
+export interface ThumbnailFaceFile {
+  readonly path: string;
+  readonly name: string;
+  readonly previewSrc: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly sizeBytes?: number;
+}
+
+export interface ThumbnailAnalyzeOptions {
+  readonly url: string;
+  readonly face_path: string | null;
+  readonly instructions: string;
+  readonly output_count: number;
+  readonly metadata?: YtMetadata | null;
+}
+
+export interface ThumbnailResultItem {
+  readonly id: string;
+  readonly index: number;
+  readonly title: string;
+  readonly output_path: string;
+  readonly preview_src: string;
+  readonly width: number;
+  readonly height: number;
+  readonly size_bytes: number;
+  readonly aspect_ratio: ThumbnailAspectRatio;
+  readonly template_id?: ThumbnailTemplateId;
+}
+
+export interface ThumbnailAnalyzeJobResult {
+  readonly session_id: string | null;
+  readonly items: ThumbnailResultItem[];
+  readonly used_vlm_fallback: boolean;
+  readonly warnings: string[];
+}
+
 export const THUMBNAIL_MIN_COUNT = 1;
 export const THUMBNAIL_MAX_COUNT = 10;
 export const THUMBNAIL_DEFAULT_COUNT = 5;
