@@ -1,16 +1,28 @@
 use crate::features::thumbnail::captions::extract_best_transcript_from_dir;
 use crate::features::thumbnail::dto::{
-    ValidatedYoutubeUrl, YtChapter, YtExtractedFrame, YtFrameScanConfig, YtMetadata,
+    ValidatedYoutubeUrl, YtCanvasAspect, YtChapter, YtExtractedFrame, YtFaceHarmonizationConfig,
+    YtFacePlacement, YtFrameScanConfig, YtFrameScoringConfig, YtFrameScoringResult, YtMetadata,
     YtPrepareProgress, YtPrepareStage, YtThumbnailQuality, YtThumbnailVariant, YtTranscript,
     YtVideoDownloadConfig,
 };
+use crate::features::thumbnail::face_pipeline::{
+    HarmonizedFaceOutput, PreparedUserFace, ThumbnailFaceOrtSession, prepare_user_face,
+};
 use crate::features::thumbnail::frames::scan_video_frames;
+use crate::features::thumbnail::harmonize::{composite_harmonized_face_rgb, harmonize_face_rgba};
+use crate::features::thumbnail::scoring::score_and_rank_frames;
+use crate::features::thumbnail::yunet::YuNetFaceSession;
 use crate::model::error::AppError;
 use crate::model::settings::ConflictPolicy;
+use crate::services::config_store::ConfigStore;
 use crate::services::file_ops::{
     OutputNamingOptions, OutputPathResolution, commit_output_atomically, ensure_writable_dir,
 };
+use crate::services::image_ops::open_validated_reader;
+use crate::services::logger::{LogLevel, log_backend};
+use crate::services::model_manager::ModelManager;
 use crate::services::model_manager::download::{DiskSpaceChecker, check_disk_space};
+use crate::services::ort_runtime::{OrtRuntimeCore, OrtSessionFactory};
 use crate::services::sidecar_yt::{
     DOWNLOAD_TIMEOUT_SECS, MAX_DOWNLOAD_FILESIZE_MB, SidecarKind, SidecarRunOptions,
     YtSessionTempDir, YtSidecarRunner, build_download_args, build_metadata_args,
@@ -24,7 +36,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 /// Hard upper bound (`10 MiB`) on official YouTube thumbnail downloads.
@@ -954,4 +966,143 @@ fn find_downloaded_video_file(media_dir: &Path) -> Result<PathBuf, AppError> {
                 "yt-dlp completed without producing a playable video file".to_string(),
             )
         })
+}
+
+/// Shared backend services required by `M4-AI-01` local ONNX frame scoring and user face
+/// preparation (`FR-YT-03`, `FR-YT-06`).
+pub struct YtAiContext<'a, F: OrtSessionFactory> {
+    pub config_store: &'a ConfigStore,
+    pub model_manager: &'a ModelManager,
+    pub ort_runtime: &'a OrtRuntimeCore<F>,
+}
+
+/// Scores and ranks candidate frames extracted by `M4-BE-02` using local Laplacian sharpness,
+/// exposure/contrast balance, and optional `YuNet` ONNX face detection, immediately releasing
+/// `YuNet` from VRAM afterward (`FR-YT-03`).
+pub fn score_session_frames<F>(
+    ctx: &YtAiContext<'_, F>,
+    frames: &[YtExtractedFrame],
+    config: &YtFrameScoringConfig,
+    cancel: &CancellationToken,
+    on_progress: Option<&(dyn Fn(f32) + Send + Sync)>,
+) -> Result<YtFrameScoringResult, AppError>
+where
+    F: OrtSessionFactory,
+    F::Session: YuNetFaceSession,
+{
+    let started = Instant::now();
+    let result = score_and_rank_frames(
+        frames,
+        config,
+        ctx.config_store,
+        ctx.model_manager,
+        ctx.ort_runtime,
+        cancel,
+        on_progress,
+    )?;
+    log_backend(
+        LogLevel::Info,
+        "features::thumbnail::service",
+        Some("/thumbnail"),
+        &format!(
+            "score_session_frames evaluated={} kept={} filtered={} yunet_used={} warnings={} scoring_ms={}",
+            result.total_evaluated,
+            result.candidates.len(),
+            result.filtered_transition_count,
+            result.yunet_used,
+            result.warnings.len(),
+            started.elapsed().as_millis()
+        ),
+    );
+    Ok(result)
+}
+
+/// Prepares an optional user-uploaded face photo (`JPEG`/`PNG`/`WebP`) via local `BiRefNet-lite`
+/// cutout (or feathered oval fallback) and conditional `RealPLKSR`/`realesr-general-x4v3` upscale
+/// (`FR-YT-06`).
+pub fn prepare_user_face_cutout<F>(
+    ctx: &YtAiContext<'_, F>,
+    face_path: &Path,
+    target_aspect: YtCanvasAspect,
+    cancel: &CancellationToken,
+) -> Result<PreparedUserFace, AppError>
+where
+    F: OrtSessionFactory,
+    F::Session: ThumbnailFaceOrtSession,
+{
+    let started = Instant::now();
+    let prepared = prepare_user_face(
+        face_path,
+        target_aspect,
+        ctx.config_store,
+        ctx.model_manager,
+        ctx.ort_runtime,
+        cancel,
+    )?;
+    log_backend(
+        LogLevel::Info,
+        "features::thumbnail::service",
+        Some("/thumbnail"),
+        &format!(
+            "prepare_user_face_cutout src={}x{} out={}x{} oval_fallback={} upscaled_onnx={} warnings={} prepare_ms={}",
+            prepared.metadata.source_width,
+            prepared.metadata.source_height,
+            prepared.metadata.cutout_width,
+            prepared.metadata.cutout_height,
+            prepared.metadata.used_oval_fallback,
+            prepared.metadata.upscaled_via_onnx,
+            prepared.warnings.len(),
+            started.elapsed().as_millis()
+        ),
+    );
+    Ok(prepared)
+}
+
+/// Harmonizes a prepared user face cutout against a target video frame using deterministic
+/// `0 GB` VRAM Rust CIELAB color/exposure matching, directional rim-light, and edge-decontaminated
+/// alpha blending, returning both the standalone harmonized RGBA layer and composited canvas (`FR-YT-06`).
+pub fn harmonize_user_face_for_frame(
+    prepared: &PreparedUserFace,
+    frame_path: &Path,
+    aspect: YtCanvasAspect,
+    placement: YtFacePlacement,
+    config: &YtFaceHarmonizationConfig,
+) -> Result<HarmonizedFaceOutput, AppError> {
+    let started = Instant::now();
+    let bg_dynamic = open_validated_reader(frame_path)?.decode().map_err(|err| {
+        AppError::ErrImageDecode(format!(
+            "Failed to decode target frame '{}': {err}",
+            frame_path.display()
+        ))
+    })?;
+    let bg_rgb = bg_dynamic.to_rgb8();
+    let harmonized_rgba = harmonize_face_rgba(&prepared.cutout_rgba, &bg_rgb, placement, config)?;
+    let (composited_rgb, blend_rect) = composite_harmonized_face_rgb(
+        &bg_rgb,
+        &harmonized_rgba,
+        aspect,
+        placement,
+        config.height_fraction,
+    )?;
+    log_backend(
+        LogLevel::Info,
+        "features::thumbnail::service",
+        Some("/thumbnail"),
+        &format!(
+            "harmonize_user_face_for_frame canvas={}x{} rect={}x{}@{},{} harmonize_ms={}",
+            composited_rgb.width(),
+            composited_rgb.height(),
+            blend_rect.width,
+            blend_rect.height,
+            blend_rect.x,
+            blend_rect.y,
+            started.elapsed().as_millis()
+        ),
+    );
+    Ok(HarmonizedFaceOutput {
+        harmonized_rgba,
+        composited_rgb,
+        blend_rect,
+        warnings: prepared.warnings.clone(),
+    })
 }
