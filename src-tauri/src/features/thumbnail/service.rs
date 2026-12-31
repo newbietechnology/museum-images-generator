@@ -33,9 +33,9 @@ use crate::services::model_manager::ModelManager;
 use crate::services::model_manager::download::{DiskSpaceChecker, check_disk_space};
 use crate::services::ort_runtime::{OrtRuntimeCore, OrtSessionFactory};
 use crate::services::sidecar_yt::{
-    DOWNLOAD_TIMEOUT_SECS, MAX_DOWNLOAD_FILESIZE_MB, SidecarKind, SidecarRunOptions,
-    YtSessionTempDir, YtSidecarRunner, build_download_args, build_metadata_args,
-    map_ytdlp_stderr_to_error, parse_ytdlp_progress_line,
+    CAPTION_TIMEOUT_SECS, DOWNLOAD_TIMEOUT_SECS, MAX_DOWNLOAD_FILESIZE_MB, SidecarKind,
+    SidecarRunOptions, YtSessionTempDir, YtSidecarRunner, build_caption_args, build_download_args,
+    build_metadata_args, map_ytdlp_stderr_to_error, parse_ytdlp_progress_line,
 };
 use crate::services::vlm_runtime::{VlmProcessRunner, VlmRuntimeCore};
 use image::ImageFormat;
@@ -881,6 +881,55 @@ pub async fn prepare_video_session(
     let video_path = find_downloaded_video_file(&media_dir)?;
 
     emit_progress(YtPrepareStage::ExtractingContext, 0.0);
+    if metadata.captions_available
+        && let Some(sub_lang) = select_single_caption_language(
+            &metadata.caption_languages,
+            &download_cfg.preferred_languages,
+        )
+    {
+        let cap_args = build_caption_args(&validated.normalized_url, &media_dir, &sub_lang);
+        match runner
+            .run_sidecar(
+                SidecarKind::YtDlp,
+                &cap_args,
+                SidecarRunOptions {
+                    timeout: Duration::from_secs(CAPTION_TIMEOUT_SECS),
+                    cancel: cancel.clone(),
+                    on_line: None,
+                },
+            )
+            .await
+        {
+            Ok(out) if out.exit_code == 0 => {}
+            Ok(out) => {
+                let mapped = map_ytdlp_stderr_to_error(&out.stderr);
+                log_backend(
+                    LogLevel::Warn,
+                    "features::thumbnail::service",
+                    Some("/thumbnail"),
+                    &format!(
+                        "Caption fetch for lang='{sub_lang}' failed (exit={}); continuing without transcript: {mapped}",
+                        out.exit_code
+                    ),
+                );
+            }
+            Err(AppError::ErrCancelled) => return Err(AppError::ErrCancelled),
+            Err(err) => {
+                log_backend(
+                    LogLevel::Warn,
+                    "features::thumbnail::service",
+                    Some("/thumbnail"),
+                    &format!(
+                        "Caption fetch for lang='{sub_lang}' errored; continuing without transcript: {err}"
+                    ),
+                );
+            }
+        }
+        if cancel.is_cancelled() {
+            return Err(AppError::ErrCancelled);
+        }
+    }
+
     let media_dir_for_captions = media_dir.clone();
     let preferred_langs = download_cfg.preferred_languages.clone();
     let transcript = tokio::task::spawn_blocking(move || {
@@ -927,6 +976,47 @@ pub async fn prepare_video_session(
         transcript,
         frames,
     })
+}
+
+fn select_single_caption_language(available: &[String], preferred: &[String]) -> Option<String> {
+    let valid: Vec<&str> = available
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|lang| {
+            !lang.is_empty()
+                && !lang.starts_with('-')
+                && lang
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        .collect();
+    if valid.is_empty() {
+        return None;
+    }
+
+    for pref in preferred {
+        let pref_trimmed = pref.trim();
+        if pref_trimmed.is_empty() {
+            continue;
+        }
+        if let Some(&exact) = valid
+            .iter()
+            .find(|&&lang| lang.eq_ignore_ascii_case(pref_trimmed))
+        {
+            return Some(exact.to_string());
+        }
+        let pref_lower = pref_trimmed.to_ascii_lowercase();
+        if let Some(&prefixed) = valid.iter().find(|&&lang| {
+            let lower = lang.to_ascii_lowercase();
+            lower.starts_with(&format!("{pref_lower}-"))
+                || lower.starts_with(&format!("{pref_lower}_"))
+        }) {
+            return Some(prefixed.to_string());
+        }
+    }
+
+    Some(valid[0].to_string())
 }
 
 fn find_downloaded_video_file(media_dir: &Path) -> Result<PathBuf, AppError> {

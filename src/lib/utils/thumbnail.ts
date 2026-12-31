@@ -349,7 +349,8 @@ export function buildThumbnailAnalyzePayload(
   const trimmedInstructions = options.instructions.trim();
 
   return {
-    inputs: facePath ? [normalizedUrl, facePath] : [normalizedUrl],
+    // YtAnalyze is single-URL (non-batch); optional face_path travels in options.
+    inputs: [normalizedUrl],
     options: {
       url: normalizedUrl,
       face_path: facePath,

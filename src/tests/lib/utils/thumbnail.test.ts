@@ -340,10 +340,7 @@ describe("thumbnail utils", () => {
       });
 
       expect(payload).toEqual({
-        inputs: [
-          "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-          "C:\\faces\\creator.png",
-        ],
+        inputs: ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
         options: {
           url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
           face_path: "C:\\faces\\creator.png",

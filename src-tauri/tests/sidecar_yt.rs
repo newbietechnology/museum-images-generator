@@ -5,7 +5,7 @@ use museum_image_generator_lib::services::model_manager::download::{
 use museum_image_generator_lib::services::sidecar_yt::{
     MAX_DOWNLOAD_FILESIZE_MB, SidecarKind, SidecarOutput, SidecarRunOptions, StreamingLineCapture,
     YT_SESSIONS_SUBDIR, YtSessionTempDir, YtSidecarRunner, YtdlpReleaseClient, YtdlpReleaseInfo,
-    build_download_args, build_metadata_args, is_allowed_ytdlp_release_url,
+    build_caption_args, build_download_args, build_metadata_args, is_allowed_ytdlp_release_url,
     map_ytdlp_stderr_to_error, parse_sha256sums_for_asset, parse_ytdlp_progress_line,
     resolve_override_binary, run_binary_with_options, sweep_stale_yt_sessions, update_ytdlp_binary,
     verify_ffmpeg_lgpl_banner,
@@ -257,7 +257,7 @@ fn sweep_stale_yt_sessions_removes_orphan_dirs_and_handles_missing_root() {
 }
 
 #[test]
-fn build_download_args_enforces_720p_cap_subs_sections_and_option_terminator() {
+fn build_download_args_enforces_720p_cap_video_only_sections_and_option_terminator() {
     let url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
     let media_dir = Path::new("C:\\cache\\yt_sessions\\abc\\media");
     let ffmpeg_dir = Path::new("C:\\app\\binaries");
@@ -282,8 +282,12 @@ fn build_download_args_enforces_720p_cap_subs_sections_and_option_terminator() {
         args[fmt_idx + 1]
     );
     assert!(args.iter().any(|a| a == "--no-playlist"));
-    assert!(args.iter().any(|a| a == "--write-subs"));
-    assert!(args.iter().any(|a| a == "--write-auto-subs"));
+    assert!(
+        !args
+            .iter()
+            .any(|a| a == "--write-subs" || a == "--write-auto-subs"),
+        "video download args must not couple subtitle flags"
+    );
     assert!(args.iter().any(|a| a == "--newline"));
     assert!(args.iter().any(|a| a == "--max-filesize"));
     assert!(args.iter().any(|a| a == "512M"));
@@ -294,6 +298,31 @@ fn build_download_args_enforces_720p_cap_subs_sections_and_option_terminator() {
             .count(),
         2
     );
+
+    let sep_idx = args
+        .iter()
+        .position(|a| a == "--")
+        .expect("must include '--' option terminator");
+    assert_eq!(args.get(sep_idx + 1).map(String::as_str), Some(url));
+    assert_eq!(args.len(), sep_idx + 2);
+}
+
+#[test]
+fn build_caption_args_targets_single_language_without_downloading_video() {
+    let url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    let media_dir = Path::new("C:\\cache\\yt_sessions\\abc\\media");
+
+    let args = build_caption_args(url, media_dir, "id");
+
+    assert!(args.iter().any(|a| a == "--skip-download"));
+    assert!(args.iter().any(|a| a == "--no-playlist"));
+    assert!(args.iter().any(|a| a == "--write-subs"));
+    assert!(args.iter().any(|a| a == "--write-auto-subs"));
+    let lang_idx = args
+        .iter()
+        .position(|a| a == "--sub-langs")
+        .expect("must specify --sub-langs");
+    assert_eq!(args.get(lang_idx + 1).map(String::as_str), Some("id"));
 
     let sep_idx = args
         .iter()

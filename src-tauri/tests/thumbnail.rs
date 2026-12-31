@@ -652,6 +652,7 @@ impl DiskSpaceChecker for FixedDiskChecker {
 #[derive(Clone, Copy)]
 enum MockPipelineMode {
     Success,
+    CaptionRateLimited,
     ZeroFrames,
     GplFfmpeg,
 }
@@ -712,16 +713,26 @@ impl YtSidecarRunner for PipelineMockRunner {
                         .expect("download args must include --output");
                     let template_path = PathBuf::from(&args_owned[output_idx + 1]);
                     let media_dir = template_path.parent().expect("media dir parent");
-                    fs::write(media_dir.join("video.mp4"), vec![0u8; 4096]).expect("write mp4");
-                    fs::write(
-                        media_dir.join("video.en.vtt"),
-                        "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nMuseum restoration guide\n",
-                    )
-                    .expect("write vtt");
 
-                    if let Some(cb) = &options.on_line {
-                        cb("MIG_PROGRESS| 50.0%|2048|4096|4096");
-                        cb("MIG_PROGRESS|100.0%|4096|4096|4096");
+                    if args_owned.iter().any(|a| a == "--skip-download") {
+                        if matches!(mode, MockPipelineMode::CaptionRateLimited) {
+                            return Ok(SidecarOutput {
+                                stdout: String::new(),
+                                stderr: "ERROR: Unable to download video subtitles for 'id': HTTP Error 429: Too Many Requests".to_string(),
+                                exit_code: 1,
+                            });
+                        }
+                        fs::write(
+                            media_dir.join("video.en.vtt"),
+                            "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nMuseum restoration guide\n",
+                        )
+                        .expect("write vtt");
+                    } else {
+                        fs::write(media_dir.join("video.mp4"), vec![0u8; 4096]).expect("write mp4");
+                        if let Some(cb) = &options.on_line {
+                            cb("MIG_PROGRESS| 50.0%|2048|4096|4096");
+                            cb("MIG_PROGRESS|100.0%|4096|4096|4096");
+                        }
                     }
 
                     Ok(SidecarOutput {
@@ -745,7 +756,10 @@ impl YtSidecarRunner for PipelineMockRunner {
                         });
                     }
 
-                    if matches!(mode, MockPipelineMode::Success) {
+                    if matches!(
+                        mode,
+                        MockPipelineMode::Success | MockPipelineMode::CaptionRateLimited
+                    ) {
                         let out_pattern =
                             PathBuf::from(args_owned.last().expect("ffmpeg output pattern"));
                         let frames_dir = out_pattern.parent().expect("frames dir parent");
@@ -920,6 +934,75 @@ async fn prepare_video_session_orchestrates_download_captions_scan_deletes_video
         );
     }
 
+    let _ = fs::remove_dir_all(&cache_root);
+}
+
+#[tokio::test]
+async fn prepare_video_session_recovers_from_caption_http_429_rate_limit() {
+    let cache_root = make_temp_dir("mig-prepare-cap-429");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let runner = PipelineMockRunner {
+        mode: MockPipelineMode::CaptionRateLimited,
+        metadata_json: r#"{
+            "id": "dQw4w9WgXcQ",
+            "title": "Museum Gallery",
+            "description": "Gallery walkthrough",
+            "duration": 30,
+            "automatic_captions": {
+                "en": [{ "ext": "vtt" }],
+                "en-US": [{ "ext": "vtt" }],
+                "en-orig": [{ "ext": "vtt" }],
+                "id": [{ "ext": "vtt" }]
+            }
+        }"#
+        .to_string(),
+        calls: Arc::clone(&calls),
+    };
+    let disk = FixedDiskChecker {
+        available_bytes: 2 * 1024 * 1024 * 1024,
+    };
+
+    let prepared = prepare_video_session(
+        &runner,
+        &disk,
+        &cache_root,
+        "https://youtu.be/dQw4w9WgXcQ",
+        YtPrepareOptions::default(),
+    )
+    .await
+    .expect("HTTP 429 on optional captions must not abort video download/frame scan");
+
+    assert_eq!(prepared.transcript.source, YtTranscriptSource::None);
+    assert!(prepared.transcript.full_text.is_empty());
+    assert_eq!(prepared.frames.len(), 3);
+    assert!(
+        !prepared
+            .session_root_dir()
+            .join("media")
+            .join("video.mp4")
+            .exists(),
+        "raw video must still be deleted after frame scan"
+    );
+
+    let recorded = calls.lock().expect("lock calls");
+    let caption_call = recorded
+        .iter()
+        .find(|(kind, args)| {
+            *kind == SidecarKind::YtDlp && args.iter().any(|a| a == "--write-subs")
+        })
+        .expect("must invoke separate caption fetch");
+    let lang_idx = caption_call
+        .1
+        .iter()
+        .position(|a| a == "--sub-langs")
+        .expect("caption call must pass --sub-langs");
+    assert_eq!(
+        caption_call.1.get(lang_idx + 1).map(String::as_str),
+        Some("id"),
+        "caption fetch must target exactly 1 concrete language matching preferred_languages"
+    );
+
+    drop(prepared);
     let _ = fs::remove_dir_all(&cache_root);
 }
 
