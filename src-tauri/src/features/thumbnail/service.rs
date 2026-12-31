@@ -1,24 +1,33 @@
 use crate::features::thumbnail::captions::extract_best_transcript_from_dir;
 use crate::features::thumbnail::dto::{
-    ValidatedYoutubeUrl, YtCanvasAspect, YtChapter, YtExtractedFrame, YtFaceHarmonizationConfig,
-    YtFacePlacement, YtFrameScanConfig, YtFrameScoringConfig, YtFrameScoringResult, YtMetadata,
-    YtPrepareProgress, YtPrepareStage, YtThumbnailQuality, YtThumbnailVariant, YtTranscript,
-    YtVideoDownloadConfig,
+    ValidatedYoutubeUrl, YT_DEFAULT_BLUEPRINT_COUNT, YT_MAX_BLUEPRINT_COUNT,
+    YT_MIN_BLUEPRINT_COUNT, YtAiEditRequest, YtAiEditResult, YtBlueprintPlanRequest,
+    YtCanvasAspect, YtChapter, YtExtractedFrame, YtFaceHarmonizationConfig, YtFacePlacement,
+    YtFrameScanConfig, YtFrameScoringConfig, YtFrameScoringResult, YtMetadata, YtPrepareProgress,
+    YtPrepareStage, YtRenderedVariant, YtSessionContext, YtThumbnailBlueprint, YtThumbnailQuality,
+    YtThumbnailVariant, YtTranscript, YtVideoDownloadConfig, YtVlmLanguage,
 };
 use crate::features::thumbnail::face_pipeline::{
     HarmonizedFaceOutput, PreparedUserFace, ThumbnailFaceOrtSession, prepare_user_face,
 };
 use crate::features::thumbnail::frames::scan_video_frames;
 use crate::features::thumbnail::harmonize::{composite_harmonized_face_rgb, harmonize_face_rgba};
+use crate::features::thumbnail::render::render_blueprint_variant;
 use crate::features::thumbnail::scoring::score_and_rank_frames;
+use crate::features::thumbnail::vlm::{
+    MAX_CONTEXT_SNIPPET_CHARS, build_context_snippet, edit_thumbnail_blueprint_with_ai,
+    generate_video_titles_with_vlm, plan_thumbnail_blueprints,
+};
 use crate::features::thumbnail::yunet::YuNetFaceSession;
 use crate::model::error::AppError;
-use crate::model::settings::ConflictPolicy;
+use crate::model::job::JobPayload;
+use crate::model::settings::{ConflictPolicy, Locale};
 use crate::services::config_store::ConfigStore;
 use crate::services::file_ops::{
     OutputNamingOptions, OutputPathResolution, commit_output_atomically, ensure_writable_dir,
 };
 use crate::services::image_ops::open_validated_reader;
+use crate::services::job_queue::{JobContext, JobResultMap};
 use crate::services::logger::{LogLevel, log_backend};
 use crate::services::model_manager::ModelManager;
 use crate::services::model_manager::download::{DiskSpaceChecker, check_disk_space};
@@ -28,9 +37,10 @@ use crate::services::sidecar_yt::{
     YtSessionTempDir, YtSidecarRunner, build_download_args, build_metadata_args,
     map_ytdlp_stderr_to_error, parse_ytdlp_progress_line,
 };
+use crate::services::vlm_runtime::{VlmProcessRunner, VlmRuntimeCore};
 use image::ImageFormat;
-use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use serde_json::{Map, Value};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -38,6 +48,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 /// Hard upper bound (`10 MiB`) on official YouTube thumbnail downloads.
 pub const MAX_OFFICIAL_THUMBNAIL_BYTES: usize = 10 * 1024 * 1024;
@@ -1105,4 +1116,553 @@ pub fn harmonize_user_face_for_frame(
         blend_rect,
         warnings: prepared.warnings.clone(),
     })
+}
+
+/// Returns `true` when `session_id` is a safe single path segment (alphanumeric, `-`, `_`).
+pub fn is_safe_session_id(session_id: &str) -> bool {
+    let trimmed = session_id.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Default cap on retained in-memory thumbnail session metadata entries (FIFO eviction).
+pub const DEFAULT_YT_SESSION_CAPACITY: usize = 16;
+
+/// Subdirectory under `$APPCACHE` storing rendered thumbnail variant previews for `result` & `Edit`.
+pub const YT_RENDERED_PREVIEWS_SUBDIR: &str = "yt_previews";
+
+struct YtSessionStoreInner {
+    capacity: usize,
+    order: VecDeque<String>,
+    sessions: HashMap<String, YtSessionContext>,
+}
+
+/// Bounded in-memory registry of active `/thumbnail` session metadata & blueprints (zero temp
+/// videos retained) serving `yt_generate_video_titles` and `Edit With AI`.
+#[derive(Clone)]
+pub struct YtSessionStore {
+    inner: Arc<Mutex<YtSessionStoreInner>>,
+}
+
+impl Default for YtSessionStore {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_YT_SESSION_CAPACITY)
+    }
+}
+
+impl YtSessionStore {
+    /// Creates a bounded session store retaining at most `capacity` recent sessions.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(YtSessionStoreInner {
+                capacity: capacity.max(1),
+                order: VecDeque::new(),
+                sessions: HashMap::new(),
+            })),
+        }
+    }
+
+    /// Inserts or updates a lightweight [`YtSessionContext`], evicting the oldest entry if full.
+    pub fn insert_context(
+        &self,
+        session_id: impl Into<String>,
+        metadata: YtMetadata,
+        context_snippet: String,
+        language: YtVlmLanguage,
+        has_custom_face: bool,
+    ) {
+        self.insert_full(YtSessionContext {
+            session_id: session_id.into(),
+            metadata,
+            context_snippet,
+            language,
+            has_custom_face,
+            blueprints: Vec::new(),
+        });
+    }
+
+    /// Inserts a complete [`YtSessionContext`] including generated blueprints.
+    pub fn insert_full(&self, ctx: YtSessionContext) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let id = ctx.session_id.clone();
+        if guard.sessions.contains_key(&id) {
+            guard.order.retain(|existing| existing != &id);
+        } else {
+            while guard.sessions.len() >= guard.capacity {
+                if let Some(evicted) = guard.order.pop_front() {
+                    guard.sessions.remove(&evicted);
+                } else {
+                    break;
+                }
+            }
+        }
+        guard.order.push_back(id.clone());
+        guard.sessions.insert(id, ctx);
+    }
+
+    /// Looks up a stored session context by `session_id`.
+    pub fn get(&self, session_id: &str) -> Option<YtSessionContext> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.sessions.get(session_id.trim()).cloned()
+    }
+}
+
+/// Generates 3–5 YouTube video title candidates for a tracked `/thumbnail` session (`FR-YT-07`).
+pub async fn generate_video_titles_for_session<R: VlmProcessRunner>(
+    store: &YtSessionStore,
+    vlm: &VlmRuntimeCore<R>,
+    session_id: &str,
+    thumbnail_headline: &str,
+    language: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<String>, AppError> {
+    let trimmed_id = session_id.trim();
+    if trimmed_id.is_empty() {
+        return Err(AppError::ErrValidation(
+            "session_id must not be empty".to_string(),
+        ));
+    }
+
+    let ctx = store.get(trimmed_id).ok_or_else(|| {
+        AppError::ErrValidation(format!(
+            "Thumbnail session '{trimmed_id}' was not found or has expired"
+        ))
+    })?;
+
+    let lang = if language.trim().is_empty() {
+        ctx.language
+    } else {
+        YtVlmLanguage::parse(language)
+    };
+
+    generate_video_titles_with_vlm(
+        vlm,
+        &ctx.metadata.title,
+        &ctx.context_snippet,
+        thumbnail_headline,
+        lang,
+        None,
+        cancel,
+    )
+    .await
+}
+
+/// Runtime dependencies bundled for executing `JobKind::YtAnalyze` (full pipeline + `Edit With AI`).
+pub struct YtJobDeps<S, F, R, D>
+where
+    S: YtSidecarRunner,
+    F: OrtSessionFactory,
+    R: VlmProcessRunner,
+    D: DiskSpaceChecker,
+{
+    pub cache_dir: PathBuf,
+    pub sidecar_runner: Arc<S>,
+    pub disk_checker: Arc<D>,
+    pub config_store: ConfigStore,
+    pub model_manager: ModelManager,
+    pub ort_runtime: OrtRuntimeCore<F>,
+    pub vlm_runtime: VlmRuntimeCore<R>,
+    pub session_store: YtSessionStore,
+}
+
+/// Executes a `JobKind::YtAnalyze` background job (either full video analysis + VLM planning +
+/// rendering, or `options.mode == "ai_edit"` blueprint refinement) on the shared job queue.
+pub fn run_yt_analyze_job<S, F, R, D>(
+    ctx: JobContext,
+    payload: JobPayload,
+    deps: YtJobDeps<S, F, R, D>,
+) -> Result<JobResultMap, AppError>
+where
+    S: YtSidecarRunner + 'static,
+    F: OrtSessionFactory + 'static,
+    F::Session: YuNetFaceSession + ThumbnailFaceOrtSession,
+    R: VlmProcessRunner + 'static,
+    D: DiskSpaceChecker + 'static,
+{
+    let mode = payload
+        .options
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or("analyze");
+
+    let handle = tokio::runtime::Handle::try_current().map_err(|err| {
+        AppError::ErrValidation(format!("Missing Tokio runtime for yt_analyze job: {err}"))
+    })?;
+
+    if mode == "ai_edit" {
+        return handle.block_on(run_yt_ai_edit_async(ctx, payload, deps));
+    }
+
+    handle.block_on(run_yt_full_analyze_async(ctx, payload, deps))
+}
+
+async fn run_yt_ai_edit_async<S, F, R, D>(
+    ctx: JobContext,
+    payload: JobPayload,
+    deps: YtJobDeps<S, F, R, D>,
+) -> Result<JobResultMap, AppError>
+where
+    S: YtSidecarRunner,
+    F: OrtSessionFactory,
+    F::Session: ThumbnailFaceOrtSession,
+    R: VlmProcessRunner,
+    D: DiskSpaceChecker,
+{
+    let cancel = ctx.token();
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    ctx.report_progress(0.15, "ai_editing", None, 0, 1);
+
+    let session_id = payload
+        .options
+        .get("session_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !session_id.is_empty() && !is_safe_session_id(&session_id) {
+        return Err(AppError::ErrValidation(
+            "Edit With AI session_id contains invalid path characters".to_string(),
+        ));
+    }
+    let instruction = payload
+        .options
+        .get("instruction")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let blueprint_val = payload.options.get("blueprint").cloned().ok_or_else(|| {
+        AppError::ErrValidation("ai_edit mode requires a 'blueprint' object".to_string())
+    })?;
+    let blueprint: YtThumbnailBlueprint = serde_json::from_value(blueprint_val).map_err(|err| {
+        AppError::ErrValidation(format!("Invalid 'blueprint' payload for ai_edit: {err}"))
+    })?;
+
+    let aspect_ratio = match payload.options.get("aspect_ratio").and_then(Value::as_str) {
+        Some("9:16") => YtCanvasAspect::Portrait9x16,
+        _ => YtCanvasAspect::Landscape16x9,
+    };
+    let preview_path = payload
+        .options
+        .get("preview_path")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
+    let source_frame_path = payload
+        .options
+        .get("source_frame_path")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .or_else(|| preview_path.clone());
+    let has_custom_face = payload
+        .options
+        .get("has_custom_face")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let settings = deps.config_store.get().unwrap_or_default();
+    let language = payload
+        .options
+        .get("language")
+        .and_then(Value::as_str)
+        .map(YtVlmLanguage::parse)
+        .unwrap_or_else(|| match settings.locale {
+            Locale::Id => YtVlmLanguage::Id,
+            Locale::En => YtVlmLanguage::En,
+        });
+
+    let session_ctx = if session_id.is_empty() {
+        None
+    } else {
+        deps.session_store.get(&session_id)
+    };
+    let context_snippet = session_ctx.as_ref().map(|s| s.context_snippet.as_str());
+
+    let mut edit_res: YtAiEditResult = edit_thumbnail_blueprint_with_ai(
+        &deps.vlm_runtime,
+        &YtAiEditRequest {
+            session_id: session_id.clone(),
+            blueprint,
+            preview_path,
+            instruction,
+            aspect_ratio,
+            language,
+            has_custom_face,
+            model_id: payload
+                .options
+                .get("model_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        },
+        context_snippet,
+        &cancel,
+    )
+    .await?;
+
+    ctx.report_progress(0.75, "rendering_variants", None, 0, 1);
+
+    if let Some(frame_path) = source_frame_path.filter(|p| p.is_file()) {
+        let preview_dir =
+            deps.cache_dir
+                .join(YT_RENDERED_PREVIEWS_SUBDIR)
+                .join(if session_id.is_empty() {
+                    Uuid::new_v4().to_string()
+                } else {
+                    session_id.clone()
+                });
+        fs::create_dir_all(&preview_dir).map_err(|err| {
+            AppError::ErrOutputNotWritable(format!(
+                "Failed to create thumbnail preview dir '{}': {err}",
+                preview_dir.display()
+            ))
+        })?;
+        let out_path = preview_dir.join(format!("ai_edit_{}.jpg", Uuid::new_v4()));
+        let rendered = render_blueprint_variant(
+            &frame_path,
+            &edit_res.blueprint,
+            aspect_ratio,
+            None,
+            &YtFaceHarmonizationConfig::default(),
+            &out_path,
+            0,
+        )?;
+        edit_res.output_path = Some(out_path);
+        edit_res.size_bytes = rendered.size_bytes;
+    }
+
+    let mut result_map = Map::new();
+    result_map.insert(
+        "blueprint".to_string(),
+        serde_json::to_value(&edit_res.blueprint).unwrap_or(Value::Null),
+    );
+    if let Some(ref p) = edit_res.output_path {
+        result_map.insert(
+            "output_path".to_string(),
+            Value::String(p.to_string_lossy().into_owned()),
+        );
+    }
+    result_map.insert("width".to_string(), Value::from(edit_res.width));
+    result_map.insert("height".to_string(), Value::from(edit_res.height));
+    result_map.insert("size_bytes".to_string(), Value::from(edit_res.size_bytes));
+    result_map.insert("model_id".to_string(), Value::String(edit_res.model_id));
+    result_map.insert(
+        "used_cpu_fallback".to_string(),
+        Value::Bool(edit_res.used_cpu_fallback),
+    );
+
+    Ok(Some(result_map))
+}
+
+async fn run_yt_full_analyze_async<S, F, R, D>(
+    ctx: JobContext,
+    payload: JobPayload,
+    deps: YtJobDeps<S, F, R, D>,
+) -> Result<JobResultMap, AppError>
+where
+    S: YtSidecarRunner,
+    F: OrtSessionFactory,
+    F::Session: YuNetFaceSession + ThumbnailFaceOrtSession,
+    R: VlmProcessRunner,
+    D: DiskSpaceChecker,
+{
+    let cancel = ctx.token();
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    let raw_url = payload
+        .options
+        .get("url")
+        .and_then(Value::as_str)
+        .or_else(|| payload.inputs.first().map(String::as_str))
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let _validated = validate_youtube_url(&raw_url)?;
+
+    let face_path = payload
+        .options
+        .get("face_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let custom_instructions = payload
+        .options
+        .get("instructions")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let output_count = payload
+        .options
+        .get("output_count")
+        .and_then(Value::as_u64)
+        .map(|n| (n as usize).clamp(YT_MIN_BLUEPRINT_COUNT, YT_MAX_BLUEPRINT_COUNT))
+        .unwrap_or(YT_DEFAULT_BLUEPRINT_COUNT);
+    let settings = deps.config_store.get().unwrap_or_default();
+    let language = payload
+        .options
+        .get("language")
+        .and_then(Value::as_str)
+        .map(YtVlmLanguage::parse)
+        .unwrap_or_else(|| match settings.locale {
+            Locale::Id => YtVlmLanguage::Id,
+            Locale::En => YtVlmLanguage::En,
+        });
+
+    let ctx_for_prepare = ctx.clone();
+    let on_prepare: YtPrepareProgressCallback = Arc::new(move |progress: YtPrepareProgress| {
+        let scaled = (progress.progress * 0.45).clamp(0.0, 0.45);
+        ctx_for_prepare.report_progress(scaled, progress.stage.stage_key(), None, 0, output_count);
+    });
+
+    let prepared = prepare_video_session(
+        deps.sidecar_runner.as_ref(),
+        deps.disk_checker.as_ref(),
+        &deps.cache_dir,
+        &raw_url,
+        YtPrepareOptions {
+            cancel: cancel.clone(),
+            on_progress: Some(on_prepare),
+            ..YtPrepareOptions::default()
+        },
+    )
+    .await?;
+
+    let session_id = prepared.session_id().to_string();
+    let mut warnings: Vec<String> = Vec::new();
+
+    // Stage 1: Local heuristic + YuNet ONNX frame scoring (immediately unloads YuNet).
+    ctx.report_progress(0.48, "scoring_frames", None, 0, output_count);
+    let ai_ctx = YtAiContext {
+        config_store: &deps.config_store,
+        model_manager: &deps.model_manager,
+        ort_runtime: &deps.ort_runtime,
+    };
+    let scoring = score_session_frames(
+        &ai_ctx,
+        &prepared.frames,
+        &YtFrameScoringConfig::default(),
+        &cancel,
+        None,
+    )?;
+
+    // Stage 2: Local llama.cpp VLM multi-output blueprint planning (immediately unloads VLM).
+    ctx.report_progress(0.60, "analyzing_vlm", None, 0, output_count);
+    let plan = plan_thumbnail_blueprints(
+        &deps.vlm_runtime,
+        &YtBlueprintPlanRequest {
+            metadata: prepared.metadata.clone(),
+            transcript: prepared.transcript.clone(),
+            candidates: scoring.candidates.clone(),
+            custom_instructions,
+            output_count,
+            language,
+            has_custom_face: face_path.is_some(),
+            model_id: payload
+                .options
+                .get("model_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        },
+        &cancel,
+    )
+    .await?;
+    warnings.extend(plan.warnings.clone());
+
+    // Stage 3: Optional user face cutout + upscale (after VLM has unloaded).
+    let prepared_face = if let Some(ref face) = face_path {
+        ctx.report_progress(0.75, "harmonizing_face", None, 0, output_count);
+        Some(prepare_user_face_cutout(
+            &ai_ctx,
+            face,
+            YtCanvasAspect::Landscape16x9,
+            &cancel,
+        )?)
+    } else {
+        None
+    };
+
+    // Stage 4: Deterministic Rust CIELAB harmonization & < 2 MB 16:9 variant rendering.
+    let preview_dir = deps
+        .cache_dir
+        .join(YT_RENDERED_PREVIEWS_SUBDIR)
+        .join(&session_id);
+    fs::create_dir_all(&preview_dir).map_err(|err| {
+        AppError::ErrOutputNotWritable(format!(
+            "Failed to create rendered preview dir '{}': {err}",
+            preview_dir.display()
+        ))
+    })?;
+
+    let harmonization_cfg = YtFaceHarmonizationConfig::default();
+    let mut rendered_items: Vec<YtRenderedVariant> = Vec::with_capacity(plan.concepts.len());
+    for (idx, blueprint) in plan.concepts.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(AppError::ErrCancelled);
+        }
+        let frac = 0.80 + 0.19 * ((idx as f32) / (plan.concepts.len().max(1) as f32));
+        ctx.report_progress(frac, "rendering_variants", None, idx, plan.concepts.len());
+
+        let frame = scoring
+            .candidates
+            .get(blueprint.frame_index)
+            .or_else(|| scoring.candidates.first())
+            .ok_or_else(|| {
+                AppError::ErrYtUnavailable(
+                    "No candidate frames available for rendering".to_string(),
+                )
+            })?;
+        let out_path = preview_dir.join(format!("variant_{:02}.jpg", idx + 1));
+        let variant = render_blueprint_variant(
+            &frame.path,
+            blueprint,
+            YtCanvasAspect::Landscape16x9,
+            prepared_face.as_ref(),
+            &harmonization_cfg,
+            &out_path,
+            idx,
+        )?;
+        rendered_items.push(variant);
+    }
+
+    let snippet = build_context_snippet(
+        &prepared.metadata,
+        &prepared.transcript,
+        MAX_CONTEXT_SNIPPET_CHARS,
+    );
+    deps.session_store.insert_full(YtSessionContext {
+        session_id: session_id.clone(),
+        metadata: prepared.metadata.clone(),
+        context_snippet: snippet,
+        language,
+        has_custom_face: face_path.is_some(),
+        blueprints: plan.concepts.clone(),
+    });
+
+    // Drop/clean up temp video & extracted frames immediately now that variants are rendered.
+    let _ = prepared.cleanup();
+
+    let mut result_map = Map::new();
+    result_map.insert("session_id".to_string(), Value::String(session_id));
+    result_map.insert(
+        "items".to_string(),
+        serde_json::to_value(&rendered_items).unwrap_or(Value::Array(Vec::new())),
+    );
+    result_map.insert("used_vlm_fallback".to_string(), Value::Bool(!plan.used_vlm));
+    result_map.insert(
+        "warnings".to_string(),
+        Value::Array(warnings.into_iter().map(Value::String).collect()),
+    );
+    Ok(Some(result_map))
 }

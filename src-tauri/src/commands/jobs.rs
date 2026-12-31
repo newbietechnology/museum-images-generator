@@ -1,14 +1,18 @@
 use crate::commands::ai_ops::{enqueue_inpaint_job, enqueue_remove_bg_job, enqueue_upscale_job};
+use crate::commands::thumbnail::{YtAnalyzeEnqueueContext, enqueue_yt_analyze_job};
 use crate::features::compress::service::run_compress_job;
 use crate::features::convert::service::run_convert_job;
+use crate::features::thumbnail::service::YtSessionStore;
 use crate::model::error::AppError;
 use crate::model::job::{JobHandle, JobKind, JobPayload, JobSummary};
 use crate::services::config_store::ConfigStore;
+use crate::services::file_ops::AppCacheDir;
 use crate::services::job_queue::{JobQueue, ProgressEmitter, TauriProgressEmitter};
 use crate::services::model_manager::ModelManager;
 use crate::services::ort_runtime::OrtRuntime;
+use crate::services::vlm_runtime::VlmRuntime;
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 /// Enqueues a background job onto the shared Tokio/Rayon job queue.
 #[tauri::command]
@@ -21,7 +25,7 @@ pub async fn enqueue_job(
     kind: JobKind,
     payload: JobPayload,
 ) -> Result<JobHandle, AppError> {
-    let emitter: Arc<dyn ProgressEmitter> = Arc::new(TauriProgressEmitter::new(app));
+    let emitter: Arc<dyn ProgressEmitter> = Arc::new(TauriProgressEmitter::new(app.clone()));
 
     let is_mock_job = payload.options.contains_key("mock_step_delay_ms");
     let result = match (kind, is_mock_job) {
@@ -67,6 +71,25 @@ pub async fn enqueue_job(
             payload,
             emitter,
         ),
+        (JobKind::YtAnalyze, false) => {
+            let cache_dir = app.state::<AppCacheDir>().path().to_path_buf();
+            let vlm_runtime = app.state::<VlmRuntime>();
+            let session_store = app.state::<YtSessionStore>();
+            enqueue_yt_analyze_job(
+                YtAnalyzeEnqueueContext {
+                    app: app.clone(),
+                    queue: queue.inner(),
+                    cache_dir,
+                    config: config.inner(),
+                    model_manager: model_manager.inner(),
+                    ort_runtime: ort_runtime.inner(),
+                    vlm_runtime: vlm_runtime.inner(),
+                    session_store: session_store.inner(),
+                },
+                payload,
+                emitter,
+            )
+        }
         _ => queue.enqueue(kind, payload, emitter),
     };
 

@@ -4,6 +4,7 @@ pub mod model;
 pub mod services;
 pub mod utils;
 
+use crate::features::thumbnail::service::YtSessionStore;
 use crate::services::config_store::{ConfigStore, SETTINGS_FILENAME};
 use crate::services::file_ops::AppCacheDir;
 use crate::services::image_ops::{PREVIEW_CACHE_SUBDIR, PreviewCache};
@@ -16,6 +17,7 @@ use crate::services::runtime_manager::{
     DEFAULT_RUNTIMES_SUBDIR, RuntimeManager, TauriRuntimeDownloadEmitter,
 };
 use crate::services::sidecar_yt::sweep_stale_yt_sessions;
+use crate::services::vlm_runtime::VlmRuntime;
 use std::sync::Arc;
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
@@ -68,7 +70,12 @@ pub fn run() {
             let default_runtimes_dir = app.path().app_data_dir()?.join(DEFAULT_RUNTIMES_SUBDIR);
             let runtime_emitter = Arc::new(TauriRuntimeDownloadEmitter::new(app.handle().clone()));
             let runtime_manager = RuntimeManager::new(default_runtimes_dir, runtime_emitter);
-            app.manage(runtime_manager);
+            app.manage(runtime_manager.clone());
+
+            let vlm_runtime =
+                VlmRuntime::new(store.clone(), model_manager.clone(), runtime_manager);
+            app.manage(vlm_runtime);
+            app.manage(YtSessionStore::default());
 
             let ort_runtime = OrtRuntime::new(store, model_manager.clone());
             app.manage(ort_runtime.clone());
@@ -141,6 +148,7 @@ pub fn run() {
             commands::support::submit_support_ticket,
             commands::thumbnail::yt_fetch_metadata,
             commands::thumbnail::yt_download_official_thumbnail,
+            commands::thumbnail::yt_generate_video_titles,
             commands::thumbnail::update_ytdlp
         ])
         .run(tauri::generate_context!())

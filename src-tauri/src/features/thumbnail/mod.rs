@@ -3,6 +3,8 @@ pub mod dto;
 pub mod face_pipeline;
 pub mod frames;
 pub mod harmonize;
+pub mod render;
 pub mod scoring;
 pub mod service;
+pub mod vlm;
 pub mod yunet;

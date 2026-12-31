@@ -539,6 +539,22 @@ export async function ytDownloadOfficialThumbnail(
 }
 
 /**
+ * Generates 3–5 YouTube video title suggestions for an active `/thumbnail` session using
+ * the local `llama.cpp` VLM runtime (`FR-YT-07`).
+ */
+export async function ytGenerateVideoTitles(
+  sessionId: string,
+  thumbnailHeadline: string,
+  language: string,
+): Promise<string[]> {
+  return safeInvoke<string[]>("yt_generate_video_titles", {
+    sessionId,
+    thumbnailHeadline,
+    language,
+  });
+}
+
+/**
  * Updates the local `yt-dlp` sidecar override under `$APPDATA/bin/` with SHA-256 verification
  * against official GitHub releases and returns the verified version string.
  */

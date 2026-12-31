@@ -36,6 +36,7 @@ export {
   updateYtdlp,
   ytDownloadOfficialThumbnail,
   ytFetchMetadata,
+  ytGenerateVideoTitles,
   type FileDropHandlers,
   type PickFilesDialogOptions,
   type PickSaveFileDialogOptions,
