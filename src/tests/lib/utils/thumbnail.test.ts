@@ -7,9 +7,12 @@ import {
   THUMBNAIL_MIN_COUNT,
 } from "$lib/types/thumbnail";
 import {
+  buildThumbnailAnalyzePayload,
   clampThumbnailCount,
   evaluateEditSelectionActions,
   evaluateExportSizeStatus,
+  extractThumbnailStageKey,
+  formatVideoDuration,
   getDefaultTemplateForRatio,
   getThumbnailDimensions,
   getThumbnailExportPixelRatio,
@@ -17,6 +20,8 @@ import {
   getThumbnailTemplates,
   getThumbnailWizardStepIndex,
   isSupportedFaceFile,
+  parseThumbnailJobResult,
+  pickBestOfficialThumbnail,
   validateYoutubeUrl,
 } from "$lib/utils/thumbnail";
 
@@ -301,6 +306,144 @@ describe("thumbnail utils", () => {
       expect(getThumbnailWizardStepIndex("face")).toBe(1);
       expect(getThumbnailWizardStepIndex("instructions")).toBe(2);
       expect(getThumbnailWizardStepIndex("analyzing")).toBe(3);
+    });
+  });
+
+  describe("formatVideoDuration", () => {
+    it("formats seconds, minutes, hours, and non-positive values cleanly", () => {
+      expect(formatVideoDuration(0)).toBe("0:00");
+      expect(formatVideoDuration(-12)).toBe("0:00");
+      expect(formatVideoDuration(65)).toBe("1:05");
+      expect(formatVideoDuration(3725)).toBe("1:02:05");
+    });
+  });
+
+  describe("pickBestOfficialThumbnail", () => {
+    it("prefers maxres over sd, hq, and mq", () => {
+      const best = pickBestOfficialThumbnail([
+        { quality: "mq", url: "https://i.ytimg.com/mq.jpg", width: 320, height: 180 },
+        { quality: "hq", url: "https://i.ytimg.com/hq.jpg", width: 480, height: 360 },
+        { quality: "maxres", url: "https://i.ytimg.com/max.jpg", width: 1280, height: 720 },
+      ]);
+      expect(best?.quality).toBe("maxres");
+      expect(pickBestOfficialThumbnail([])).toBeNull();
+    });
+  });
+
+  describe("buildThumbnailAnalyzePayload", () => {
+    it("normalizes YouTube URL, clamps output_count to 1..10, and includes optional face", () => {
+      const payload = buildThumbnailAnalyzePayload({
+        url: "https://youtu.be/dQw4w9WgXcQ?t=10",
+        face_path: "  C:\\faces\\creator.png  ",
+        instructions: "  Bold yellow hook text  ",
+        output_count: 99,
+      });
+
+      expect(payload).toEqual({
+        inputs: [
+          "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          "C:\\faces\\creator.png",
+        ],
+        options: {
+          url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          face_path: "C:\\faces\\creator.png",
+          instructions: "Bold yellow hook text",
+          output_count: 10,
+        },
+      });
+    });
+  });
+
+  describe("extractThumbnailStageKey", () => {
+    it("extracts stage keys from message_key or message_params.stage", () => {
+      expect(
+        extractThumbnailStageKey({
+          job_id: "j1",
+          kind: "yt_analyze",
+          status: "running",
+          progress: 0.2,
+          message_key: "job_yt_downloading_video",
+          item_index: 0,
+          item_total: 1,
+        }),
+      ).toBe("downloading_video");
+
+      expect(
+        extractThumbnailStageKey({
+          job_id: "j1",
+          kind: "yt_analyze",
+          status: "running",
+          progress: 0.7,
+          message_key: "common_job_running",
+          message_params: { stage: "harmonizing_face" },
+          item_index: 0,
+          item_total: 1,
+        }),
+      ).toBe("harmonizing_face");
+
+      expect(extractThumbnailStageKey(undefined)).toBeNull();
+    });
+  });
+
+  describe("parseThumbnailJobResult", () => {
+    it("parses rendered thumbnail items and VLM fallback flag", () => {
+      const parsed = parseThumbnailJobResult(
+        {
+          session_id: "sess-1",
+          used_vlm_fallback: true,
+          items: [
+            {
+              id: "v1",
+              title: "Museum Secret Revealed",
+              output_path: "C:\\cache\\thumb-1.jpg",
+              width: 1280,
+              height: 720,
+              size_bytes: 512_000,
+              aspect_ratio: "16:9",
+              template_id: "classic_hook",
+            },
+            {
+              output_path: "C:\\cache\\thumb-2.jpg",
+              size_bytes: 420_000,
+            },
+          ],
+        },
+        "Fallback Video",
+      );
+
+      expect(parsed).toEqual({
+        session_id: "sess-1",
+        used_vlm_fallback: true,
+        warnings: [],
+        items: [
+          {
+            id: "v1",
+            index: 0,
+            title: "Museum Secret Revealed",
+            output_path: "C:\\cache\\thumb-1.jpg",
+            preview_src: "C:\\cache\\thumb-1.jpg",
+            width: 1280,
+            height: 720,
+            size_bytes: 512_000,
+            aspect_ratio: "16:9",
+            template_id: "classic_hook",
+          },
+          {
+            id: "thumb-2",
+            index: 1,
+            title: "Fallback Video #2",
+            output_path: "C:\\cache\\thumb-2.jpg",
+            preview_src: "C:\\cache\\thumb-2.jpg",
+            width: 1280,
+            height: 720,
+            size_bytes: 420_000,
+            aspect_ratio: "16:9",
+          },
+        ],
+      });
+
+      expect(parseThumbnailJobResult(null)).toBeNull();
+      expect(parseThumbnailJobResult({})).toBeNull();
     });
   });
 });
