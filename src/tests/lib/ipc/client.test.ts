@@ -27,6 +27,7 @@ import {
   updateYtdlp,
   ytDownloadOfficialThumbnail,
   ytFetchMetadata,
+  ytGenerateVideoTitles,
 } from "$lib/ipc/client";
 import * as m from "$lib/paraglide/messages";
 import type {
@@ -747,6 +748,24 @@ describe("IPC client — model manager command wrappers", () => {
     await expect(updateYtdlp()).rejects.toMatchObject({
       code: "ErrModelChecksum",
       message: m.errors_model_checksum_message(),
+    });
+
+    mockInvoke.mockResolvedValueOnce([
+      "Kamera 5 Juta Terbaik 2026!",
+      "Jangan Beli Kamera Sebelum Nonton Ini",
+      "Tes Low Light Kamera Murah",
+    ]);
+    await expect(
+      ytGenerateVideoTitles("sess-1", "WAJIB TONTON!", "id"),
+    ).resolves.toEqual([
+      "Kamera 5 Juta Terbaik 2026!",
+      "Jangan Beli Kamera Sebelum Nonton Ini",
+      "Tes Low Light Kamera Murah",
+    ]);
+    expect(mockInvoke).toHaveBeenLastCalledWith("yt_generate_video_titles", {
+      sessionId: "sess-1",
+      thumbnailHeadline: "WAJIB TONTON!",
+      language: "id",
     });
   });
 });

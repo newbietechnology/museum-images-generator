@@ -422,3 +422,250 @@ pub struct YtFaceCutoutMetadata {
     pub upscale_model_id: Option<String>,
     pub upscale_provider: Option<ExecutionProvider>,
 }
+
+/// Minimum number of thumbnail concepts generated per `/thumbnail` run (`FR-YT-04`).
+pub const YT_MIN_BLUEPRINT_COUNT: usize = 1;
+
+/// Maximum number of thumbnail concepts generated per `/thumbnail` run (`FR-YT-04`).
+pub const YT_MAX_BLUEPRINT_COUNT: usize = 10;
+
+/// Default number of thumbnail concepts generated per `/thumbnail` run (`FR-YT-04`).
+pub const YT_DEFAULT_BLUEPRINT_COUNT: usize = 5;
+
+/// Strict YouTube thumbnail file size ceiling (`2 MiB = 2,097,152` bytes, `FR-YT-07`).
+pub const YT_MAX_EXPORT_BYTES: usize = 2 * 1024 * 1024;
+
+/// Supported bilingual headline & video-title output languages (`FR-YT-04`, `FR-YT-07`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YtVlmLanguage {
+    Id,
+    #[default]
+    En,
+}
+
+impl YtVlmLanguage {
+    /// Parses `"id"` / `"en"` (or locale prefixes like `"id-ID"` / `"en-US"`), defaulting to `En`.
+    pub fn parse(raw: &str) -> Self {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower == "id"
+            || lower.starts_with("id-")
+            || lower.starts_with("id_")
+            || lower == "indonesian"
+        {
+            Self::Id
+        } else {
+            Self::En
+        }
+    }
+
+    /// Returns the canonical ISO 639-1 code (`"id"` or `"en"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Id => "id",
+            Self::En => "en",
+        }
+    }
+
+    /// Returns the natural language name for VLM prompts.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Id => "Indonesian",
+            Self::En => "English",
+        }
+    }
+}
+
+/// Blueprint layout template identifier emitted by VLM prompts (`inference-pipelines.md` §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YtBlueprintTemplateId {
+    #[default]
+    BoldLeft,
+    BoldRight,
+    SplitReaction,
+    CenterDrama,
+}
+
+impl YtBlueprintTemplateId {
+    pub const ALL: [Self; 4] = [
+        Self::BoldLeft,
+        Self::BoldRight,
+        Self::SplitReaction,
+        Self::CenterDrama,
+    ];
+
+    /// Parses a VLM or frontend template ID string with tolerant normalization.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "bold_left" | "classic_hook" => Some(Self::BoldLeft),
+            "bold_right" | "minimal_bold" => Some(Self::BoldRight),
+            "split_reaction" | "face_reaction" => Some(Self::SplitReaction),
+            "center_drama" | "shorts_spotlight" => Some(Self::CenterDrama),
+            _ => None,
+        }
+    }
+
+    /// Maps the VLM blueprint template to the canonical frontend `ThumbnailTemplateId`.
+    pub fn frontend_template_id(self, aspect: YtCanvasAspect) -> &'static str {
+        if aspect == YtCanvasAspect::Portrait9x16 {
+            return "shorts_spotlight";
+        }
+        match self {
+            Self::BoldLeft => "classic_hook",
+            Self::BoldRight => "minimal_bold",
+            Self::SplitReaction => "face_reaction",
+            Self::CenterDrama => "classic_hook",
+        }
+    }
+}
+
+/// Color grade preset applied deterministically during Rust thumbnail rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YtColorGrade {
+    #[default]
+    Vibrant,
+    CinematicWarm,
+    HighContrast,
+    CoolTech,
+}
+
+impl YtColorGrade {
+    pub const ALL: [Self; 4] = [
+        Self::Vibrant,
+        Self::CinematicWarm,
+        Self::HighContrast,
+        Self::CoolTech,
+    ];
+
+    /// Parses a color grade string with tolerant normalization.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "vibrant" => Some(Self::Vibrant),
+            "cinematic_warm" | "warm" | "cinematic" => Some(Self::CinematicWarm),
+            "high_contrast" | "contrast" | "dramatic" => Some(Self::HighContrast),
+            "cool_tech" | "cool" | "tech" => Some(Self::CoolTech),
+            _ => None,
+        }
+    }
+}
+
+/// Optional face placement emitted by the VLM blueprint (`left | right | none`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YtBlueprintFacePlacement {
+    Left,
+    Right,
+    #[default]
+    None,
+}
+
+impl YtBlueprintFacePlacement {
+    /// Parses `"left"`, `"right"`, `"center"`, or `"none"`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            "none" | "" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    /// Converts to [`YtFacePlacement`] when a user face should be composited.
+    pub fn to_face_placement(self) -> Option<YtFacePlacement> {
+        match self {
+            Self::Left => Some(YtFacePlacement::Left),
+            Self::Right => Some(YtFacePlacement::Right),
+            Self::None => None,
+        }
+    }
+}
+
+/// Structured Thumbnail Blueprint produced by the local GGUF VLM (`FR-YT-04`, `FR-YT-07`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YtThumbnailBlueprint {
+    pub frame_index: usize,
+    pub headline: String,
+    pub template_id: YtBlueprintTemplateId,
+    pub face_placement: YtBlueprintFacePlacement,
+    pub color_grade: YtColorGrade,
+    pub accent_hex: String,
+}
+
+/// Request payload for multi-output (`1`–`10`) VLM Thumbnail Blueprint planning (`FR-YT-04`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct YtBlueprintPlanRequest {
+    pub metadata: YtMetadata,
+    pub transcript: YtTranscript,
+    pub candidates: Vec<YtScoredFrame>,
+    pub custom_instructions: String,
+    pub output_count: usize,
+    pub language: YtVlmLanguage,
+    pub has_custom_face: bool,
+    pub model_id: Option<String>,
+}
+
+/// Output produced by [`plan_thumbnail_blueprints`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YtBlueprintPlanResult {
+    pub concepts: Vec<YtThumbnailBlueprint>,
+    pub model_id: Option<String>,
+    pub used_vlm: bool,
+    pub used_cpu_fallback: bool,
+    pub warnings: Vec<String>,
+}
+
+/// Request payload for `Edit With AI` blueprint refinement (`FR-YT-07`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YtAiEditRequest {
+    pub session_id: String,
+    pub blueprint: YtThumbnailBlueprint,
+    pub preview_path: Option<PathBuf>,
+    pub instruction: String,
+    pub aspect_ratio: YtCanvasAspect,
+    pub language: YtVlmLanguage,
+    pub has_custom_face: bool,
+    pub model_id: Option<String>,
+}
+
+/// Result produced by `Edit With AI` (`FR-YT-07`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YtAiEditResult {
+    pub blueprint: YtThumbnailBlueprint,
+    pub output_path: Option<PathBuf>,
+    pub width: u32,
+    pub height: u32,
+    pub size_bytes: u64,
+    pub model_id: String,
+    pub used_cpu_fallback: bool,
+}
+
+/// Rendered thumbnail variant serialized into `JobKind::YtAnalyze` completion results
+/// (matching frontend `parseThumbnailJobResult` in `src/lib/utils/thumbnail.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YtRenderedVariant {
+    pub id: String,
+    pub index: usize,
+    pub title: String,
+    pub headline: String,
+    pub output_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub size_bytes: u64,
+    pub aspect_ratio: String,
+    pub template_id: String,
+    pub blueprint: YtThumbnailBlueprint,
+}
+
+/// Lightweight in-memory context retained per `/thumbnail` session (zero temp videos stored)
+/// to serve `Edit With AI` and `yt_generate_video_titles` after temp video cleanup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct YtSessionContext {
+    pub session_id: String,
+    pub metadata: YtMetadata,
+    pub context_snippet: String,
+    pub language: YtVlmLanguage,
+    pub has_custom_face: bool,
+    pub blueprints: Vec<YtThumbnailBlueprint>,
+}

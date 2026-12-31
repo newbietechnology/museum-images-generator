@@ -9,3 +9,4 @@ pub mod ort_runtime;
 pub mod runtime_manager;
 pub mod sidecar_yt;
 pub mod support;
+pub mod vlm_runtime;
