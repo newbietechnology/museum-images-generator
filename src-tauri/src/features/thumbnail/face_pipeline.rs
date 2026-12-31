@@ -574,26 +574,45 @@ where
 
     let mut cutout_rgba = if let Some(ref model_id) = cutout_model_id {
         let use_isnet = model_id.to_ascii_lowercase().contains("isnet");
-        let outcome = ort_runtime.run_session(model_id, |session| {
+        match ort_runtime.run_session(model_id, |session| {
             session.run_face_cutout(&source, use_isnet)
-        })?;
-        cutout_provider = Some(outcome.active_provider.as_execution_provider());
-        if outcome.fallback_to_cpu {
-            warnings.push(YtFaceWarning::CutoutCpuFallback);
-        }
+        }) {
+            Ok(outcome) => {
+                cutout_provider = Some(outcome.active_provider.as_execution_provider());
+                if outcome.fallback_to_cpu {
+                    warnings.push(YtFaceWarning::CutoutCpuFallback);
+                }
 
-        let rgb = source.to_rgb8();
-        let mut combined = RgbaImage::new(source_width, source_height);
-        for (idx, (dst, src)) in combined.pixels_mut().zip(rgb.pixels()).enumerate() {
-            let alpha = outcome.output.get(idx).copied().unwrap_or(0);
-            *dst = Rgba([src[0], src[1], src[2], alpha]);
-        }
+                let rgb = source.to_rgb8();
+                let mut combined = RgbaImage::new(source_width, source_height);
+                for (idx, (dst, src)) in combined.pixels_mut().zip(rgb.pixels()).enumerate() {
+                    let alpha = outcome.output.get(idx).copied().unwrap_or(0);
+                    *dst = Rgba([src[0], src[1], src[2], alpha]);
+                }
 
-        match crop_tight_foreground(&combined) {
-            Some(cropped) => cropped,
-            None => {
+                match crop_tight_foreground(&combined) {
+                    Some(cropped) => cropped,
+                    None => {
+                        used_oval_fallback = true;
+                        warnings.push(YtFaceWarning::EmptyCutoutMaskFallback);
+                        create_feathered_oval_cutout(&source)
+                    }
+                }
+            }
+            Err(AppError::ErrCancelled) => return Err(AppError::ErrCancelled),
+            Err(err) => {
+                log_backend(
+                    LogLevel::Warn,
+                    "features::thumbnail::face_pipeline",
+                    Some("/thumbnail"),
+                    &format!(
+                        "Face ONNX cutout '{}' failed ({}); falling back to feathered oval",
+                        model_id,
+                        err.code()
+                    ),
+                );
                 used_oval_fallback = true;
-                warnings.push(YtFaceWarning::EmptyCutoutMaskFallback);
+                warnings.push(YtFaceWarning::CutoutModelMissingFallback);
                 create_feathered_oval_cutout(&source)
             }
         }
