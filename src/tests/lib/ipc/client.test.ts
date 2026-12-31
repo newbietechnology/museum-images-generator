@@ -24,6 +24,7 @@ import {
   setActiveRuntime,
   setDefaultModel,
   submitSupportTicket,
+  updateYtdlp,
   ytDownloadOfficialThumbnail,
   ytFetchMetadata,
 } from "$lib/ipc/client";
@@ -733,6 +734,19 @@ describe("IPC client — model manager command wrappers", () => {
     ).rejects.toMatchObject({
       code: "ErrNetworkOffline",
       message: m.errors_network_offline_message(),
+    });
+
+    mockInvoke.mockResolvedValueOnce("2026.12.31");
+    await expect(updateYtdlp()).resolves.toBe("2026.12.31");
+    expect(mockInvoke).toHaveBeenLastCalledWith("update_ytdlp");
+
+    mockInvoke.mockRejectedValueOnce({
+      code: "ErrModelChecksum",
+      details: "yt-dlp.exe",
+    });
+    await expect(updateYtdlp()).rejects.toMatchObject({
+      code: "ErrModelChecksum",
+      message: m.errors_model_checksum_message(),
     });
   });
 });

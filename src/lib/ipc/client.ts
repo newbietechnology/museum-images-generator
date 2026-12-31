@@ -538,6 +538,14 @@ export async function ytDownloadOfficialThumbnail(
   });
 }
 
+/**
+ * Updates the local `yt-dlp` sidecar override under `$APPDATA/bin/` with SHA-256 verification
+ * against official GitHub releases and returns the verified version string.
+ */
+export async function updateYtdlp(): Promise<string> {
+  return safeInvoke<string>("update_ytdlp");
+}
+
 function normalizeRevealTarget(rawPath: string): string {
   const trimmed = rawPath.trim();
   if (trimmed.length === 0) {
