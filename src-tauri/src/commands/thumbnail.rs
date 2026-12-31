@@ -3,7 +3,10 @@ use crate::features::thumbnail::service::{
     ReqwestThumbnailDownloader, download_official_thumbnail, fetch_metadata,
 };
 use crate::model::error::AppError;
-use crate::services::sidecar_yt::TauriShellSidecarRunner;
+use crate::services::model_manager::download::SystemDiskSpaceChecker;
+use crate::services::sidecar_yt::{
+    ReqwestYtdlpReleaseClient, TauriShellSidecarRunner, update_ytdlp_binary,
+};
 use std::path::Path;
 use tauri::{AppHandle, Manager};
 
@@ -56,4 +59,22 @@ pub async fn yt_download_official_thumbnail(
             })?;
 
     Ok(saved_path.to_string_lossy().into_owned())
+}
+
+/// Downloads and verifies the latest official `yt-dlp` binary into `$APPDATA/bin/`
+/// (requiring no admin elevation) and returns the verified version string (`FR-YT-08`).
+#[tauri::command]
+pub async fn update_ytdlp(app: AppHandle) -> Result<String, AppError> {
+    let app_data_dir = app.path().app_data_dir().map_err(|err| {
+        AppError::ErrOutputNotWritable(format!("Failed to resolve app data directory: {err}"))
+            .logged_at("commands::thumbnail::update_ytdlp", "/settings")
+    })?;
+    let client = ReqwestYtdlpReleaseClient::new()
+        .map_err(|err| err.logged_at("commands::thumbnail::update_ytdlp", "/settings"))?;
+    let runner = TauriShellSidecarRunner::new(app, Some(app_data_dir.clone()));
+    let disk_checker = SystemDiskSpaceChecker;
+
+    update_ytdlp_binary(&app_data_dir, &client, &runner, &disk_checker)
+        .await
+        .map_err(|err| err.logged_at("commands::thumbnail::update_ytdlp", "/settings"))
 }

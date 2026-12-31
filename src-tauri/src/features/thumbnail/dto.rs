@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// Canonicalized YouTube URL parsed and validated by the backend URL validator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,4 +93,131 @@ pub struct YtMetadata {
     pub captions_available: bool,
     pub caption_languages: Vec<String>,
     pub thumbnails: Vec<YtThumbnailVariant>,
+}
+
+/// Source of the extracted video transcript (`FR-YT-01`, `FR-YT-02`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YtTranscriptSource {
+    Captions,
+    None,
+}
+
+/// Single timestamped caption cue extracted from WebVTT or SRT subtitles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct YtTranscriptCue {
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub text: String,
+}
+
+/// Clean, bounded transcript extracted from downloaded YouTube captions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct YtTranscript {
+    pub language: Option<String>,
+    pub source: YtTranscriptSource,
+    pub cues: Vec<YtTranscriptCue>,
+    pub full_text: String,
+}
+
+impl YtTranscript {
+    /// Returns an empty transcript for videos without available captions.
+    pub fn empty() -> Self {
+        Self {
+            language: None,
+            source: YtTranscriptSource::None,
+            cues: Vec::new(),
+            full_text: String::new(),
+        }
+    }
+}
+
+/// Progress stages emitted during `M4-BE-02` media preparation (`job://progress` aligned).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YtPrepareStage {
+    DownloadingVideo,
+    ExtractingContext,
+    ScanningFrames,
+}
+
+impl YtPrepareStage {
+    /// Returns the PRD stage key matching `docs/prd/backend/ipc-commands-and-events.md`.
+    pub fn stage_key(self) -> &'static str {
+        match self {
+            Self::DownloadingVideo => "downloading_video",
+            Self::ExtractingContext => "extracting_context",
+            Self::ScanningFrames => "scanning_frames",
+        }
+    }
+}
+
+/// Live progress update emitted while downloading media, extracting captions, and scanning frames.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct YtPrepareProgress {
+    pub stage: YtPrepareStage,
+    pub progress: f32,
+    pub stage_progress: f32,
+}
+
+/// Candidate video frame extracted by LGPL `ffmpeg` into the isolated UUID temp session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct YtExtractedFrame {
+    pub index: usize,
+    pub path: PathBuf,
+    pub timestamp_sec: f64,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Configuration for controlled `<= 720p` video & captions download (`FR-YT-02`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YtVideoDownloadConfig {
+    pub max_height: u32,
+    pub max_filesize_mb: u64,
+    pub delete_video_after_scan: bool,
+    pub preferred_languages: Vec<String>,
+}
+
+impl Default for YtVideoDownloadConfig {
+    fn default() -> Self {
+        Self {
+            max_height: 720,
+            max_filesize_mb: 512,
+            delete_video_after_scan: true,
+            preferred_languages: vec!["id".to_string(), "en".to_string()],
+        }
+    }
+}
+
+/// Configuration for LGPL `ffmpeg` scene-change + interval candidate frame scanning.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct YtFrameScanConfig {
+    pub target_min_frames: usize,
+    pub target_max_frames: usize,
+    pub scene_threshold: f32,
+    pub min_scene_gap_sec: f64,
+    pub max_frame_width: u32,
+}
+
+impl Default for YtFrameScanConfig {
+    fn default() -> Self {
+        Self {
+            target_min_frames: 20,
+            target_max_frames: 40,
+            scene_threshold: 0.30,
+            min_scene_gap_sec: 1.0,
+            max_frame_width: 1280,
+        }
+    }
+}
+
+/// Concrete adaptive sampling parameters fed into the LGPL `ffmpeg` filtergraph.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct YtFrameScanPlan {
+    pub interval_sec: f64,
+    pub max_frames: usize,
+    pub scene_threshold: f32,
+    pub min_scene_gap_sec: f64,
+    pub max_frame_width: u32,
 }

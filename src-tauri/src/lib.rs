@@ -15,6 +15,7 @@ use crate::services::ort_runtime::{DEFAULT_IDLE_SWEEP_INTERVAL, OrtRuntime};
 use crate::services::runtime_manager::{
     DEFAULT_RUNTIMES_SUBDIR, RuntimeManager, TauriRuntimeDownloadEmitter,
 };
+use crate::services::sidecar_yt::sweep_stale_yt_sessions;
 use std::sync::Arc;
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
@@ -95,6 +96,17 @@ pub fn run() {
             });
 
             let cache_dir = app.path().app_cache_dir()?;
+            if let Err(err) = sweep_stale_yt_sessions(&cache_dir) {
+                log_backend(
+                    LogLevel::Warn,
+                    "services::sidecar_yt",
+                    None,
+                    &format!(
+                        "Failed to sweep stale YouTube temp sessions ({}): {err}",
+                        err.code()
+                    ),
+                );
+            }
             let preview_cache_dir = cache_dir.join(PREVIEW_CACHE_SUBDIR);
             app.manage(AppCacheDir::new(cache_dir));
             app.manage(PreviewCache::new(preview_cache_dir));
@@ -128,7 +140,8 @@ pub fn run() {
             commands::support::log_frontend_error,
             commands::support::submit_support_ticket,
             commands::thumbnail::yt_fetch_metadata,
-            commands::thumbnail::yt_download_official_thumbnail
+            commands::thumbnail::yt_download_official_thumbnail,
+            commands::thumbnail::update_ytdlp
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

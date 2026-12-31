@@ -1,19 +1,34 @@
 use image::{ImageFormat, Rgb, RgbImage};
+use museum_image_generator_lib::features::thumbnail::captions::{
+    MAX_TRANSCRIPT_CHARS, extract_best_transcript_from_dir, parse_srt_cues, parse_vtt_cues,
+};
 use museum_image_generator_lib::features::thumbnail::dto::{
-    YtThumbnailQuality, YtThumbnailVariant,
+    YtChapter, YtFrameScanConfig, YtPrepareProgress, YtPrepareStage, YtThumbnailQuality,
+    YtThumbnailVariant, YtTranscriptSource,
+};
+use museum_image_generator_lib::features::thumbnail::frames::{
+    build_ffmpeg_scan_args, compute_frame_scan_plan, parse_ffmpeg_progress_out_time_sec,
+    parse_ffmpeg_showinfo_pts_time, scan_video_frames,
 };
 use museum_image_generator_lib::features::thumbnail::service::{
-    DownloadedThumbnail, OfficialThumbnailDownloader, download_official_thumbnail, fetch_metadata,
-    is_allowed_youtube_thumbnail_url, parse_ytdlp_metadata_json, validate_youtube_url,
+    DownloadedThumbnail, LONG_VIDEO_THRESHOLD_SECS, OfficialThumbnailDownloader, YtPrepareOptions,
+    compute_long_video_segments, download_official_thumbnail, fetch_metadata,
+    is_allowed_youtube_thumbnail_url, parse_ytdlp_metadata_json, prepare_video_session,
+    validate_youtube_url,
 };
 use museum_image_generator_lib::model::error::AppError;
-use museum_image_generator_lib::services::sidecar_yt::{SidecarOutput, YtSidecarRunner};
+use museum_image_generator_lib::services::model_manager::download::DiskSpaceChecker;
+use museum_image_generator_lib::services::sidecar_yt::{
+    SidecarKind, SidecarOutput, SidecarRunOptions, YT_SESSIONS_SUBDIR, YtSidecarRunner,
+    run_binary_with_options,
+};
 use std::fs;
 use std::future::Future;
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 struct MockSidecarRunner {
@@ -63,6 +78,15 @@ impl YtSidecarRunner for MockSidecarRunner {
             recorded.lock().expect("lock args").push(args_vec);
             result
         })
+    }
+
+    fn run_sidecar<'a>(
+        &'a self,
+        _kind: SidecarKind,
+        args: &'a [String],
+        _options: SidecarRunOptions,
+    ) -> Pin<Box<dyn Future<Output = Result<SidecarOutput, AppError>> + Send + 'a>> {
+        self.run_ytdlp(args)
     }
 }
 
@@ -478,4 +502,609 @@ fn allowed_youtube_thumbnail_url_strictly_pins_official_cdn_hosts() {
             "expected disallowed thumbnail URL '{bad}' to be rejected"
         );
     }
+}
+
+#[test]
+fn parse_vtt_cues_strips_tags_headers_notes_and_deduplicates_rolling_lines() {
+    let raw = "\u{feff}WEBVTT
+Kind: captions
+Language: en
+
+NOTE this comment block should be ignored
+still ignored
+
+00:00:00.500 --> 00:00:02.000 align:start position:0%
+Welcome <00:00:01.000><c>to</c> the &amp; museum&nbsp;tour
+
+00:00:02.000 --> 00:00:04.250
+Welcome to the & museum tour
+Today we restore an ancient painting
+
+00:00:04.250 --> 00:00:06.000
+Today we restore an ancient painting
+";
+
+    let cues = parse_vtt_cues(raw);
+    assert_eq!(
+        cues.len(),
+        2,
+        "rolling duplicate lines must collapse into 2 cues, got {cues:?}"
+    );
+    assert!((cues[0].start_sec - 0.5).abs() < 1e-3);
+    assert!((cues[0].end_sec - 2.0).abs() < 1e-3);
+    assert_eq!(cues[0].text, "Welcome to the & museum tour");
+    assert_eq!(cues[1].text, "Today we restore an ancient painting");
+}
+
+#[test]
+fn parse_srt_cues_parses_comma_timestamps_and_multiline_blocks() {
+    let raw = "1
+00:01:02,500 --> 00:01:05,000
+<i>First</i> line
+Second &quot;line&quot;
+
+2
+00:01:06,000 --> 00:01:08,250
+Final beat
+";
+
+    let cues = parse_srt_cues(raw);
+    assert_eq!(cues.len(), 2);
+    assert!((cues[0].start_sec - 62.5).abs() < 1e-3);
+    assert!((cues[0].end_sec - 65.0).abs() < 1e-3);
+    assert_eq!(cues[0].text, "First line Second \"line\"");
+    assert_eq!(cues[1].text, "Final beat");
+}
+
+#[test]
+fn extract_best_transcript_prefers_language_and_handles_missing_files() {
+    let empty_dir = make_temp_dir("mig-captions-empty");
+    let empty = extract_best_transcript_from_dir(&empty_dir, &["id".to_string(), "en".to_string()])
+        .expect("missing captions must succeed cleanly");
+    assert_eq!(empty.source, YtTranscriptSource::None);
+    assert!(empty.cues.is_empty());
+    assert!(empty.full_text.is_empty());
+    let _ = fs::remove_dir_all(&empty_dir);
+
+    let dir = make_temp_dir("mig-captions-pref");
+    fs::write(
+        dir.join("video.en.vtt"),
+        "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nEnglish caption\n",
+    )
+    .expect("write en vtt");
+    fs::write(
+        dir.join("video.id.vtt"),
+        format!(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n{}\n",
+            "Halo museum ".repeat(2000)
+        ),
+    )
+    .expect("write id vtt");
+
+    let transcript = extract_best_transcript_from_dir(&dir, &["id".to_string(), "en".to_string()])
+        .expect("extract preferred id transcript");
+    assert_eq!(transcript.language.as_deref(), Some("id"));
+    assert_eq!(transcript.source, YtTranscriptSource::Captions);
+    assert!(!transcript.cues.is_empty());
+    assert!(
+        transcript.full_text.chars().count() <= MAX_TRANSCRIPT_CHARS,
+        "transcript full_text must stay bounded to <= {MAX_TRANSCRIPT_CHARS} chars"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn compute_long_video_segments_caps_videos_over_two_hours() {
+    assert!(compute_long_video_segments(LONG_VIDEO_THRESHOLD_SECS, &[]).is_empty());
+    assert!(compute_long_video_segments(600, &[]).is_empty());
+
+    let chapters = vec![
+        YtChapter {
+            title: "Intro".into(),
+            start_time_sec: 0.0,
+            end_time_sec: 1200.0,
+        },
+        YtChapter {
+            title: "Act 1".into(),
+            start_time_sec: 1200.0,
+            end_time_sec: 3600.0,
+        },
+        YtChapter {
+            title: "Act 2".into(),
+            start_time_sec: 3600.0,
+            end_time_sec: 7200.0,
+        },
+        YtChapter {
+            title: "Finale".into(),
+            start_time_sec: 7200.0,
+            end_time_sec: 10800.0,
+        },
+    ];
+    let chapter_segments = compute_long_video_segments(10_800, &chapters);
+    assert_eq!(chapter_segments.len(), 4);
+    assert_eq!(chapter_segments[0], "*0-60");
+    assert_eq!(chapter_segments[1], "*1200-1260");
+    assert_eq!(chapter_segments[3], "*7200-7260");
+
+    let uniform_segments = compute_long_video_segments(10_800, &[]);
+    assert!((4..=8).contains(&uniform_segments.len()));
+    for seg in &uniform_segments {
+        let stripped = seg.strip_prefix('*').expect("segment must start with '*'");
+        let (start_s, end_s) = stripped
+            .split_once('-')
+            .expect("segment must be *start-end");
+        let start: u64 = start_s.parse().expect("parse start");
+        let end: u64 = end_s.parse().expect("parse end");
+        assert!(end > start && end - start <= 60 && end <= 10_800);
+    }
+}
+
+struct FixedDiskChecker {
+    available_bytes: u64,
+}
+
+impl DiskSpaceChecker for FixedDiskChecker {
+    fn available_bytes(&self, _path: &Path) -> Result<u64, AppError> {
+        Ok(self.available_bytes)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MockPipelineMode {
+    Success,
+    ZeroFrames,
+    GplFfmpeg,
+}
+
+type RecordedSidecarCalls = Arc<Mutex<Vec<(SidecarKind, Vec<String>)>>>;
+
+struct PipelineMockRunner {
+    mode: MockPipelineMode,
+    metadata_json: String,
+    calls: RecordedSidecarCalls,
+}
+
+impl YtSidecarRunner for PipelineMockRunner {
+    fn run_ytdlp<'a>(
+        &'a self,
+        args: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Result<SidecarOutput, AppError>> + Send + 'a>> {
+        let args_owned = args.to_vec();
+        let calls = Arc::clone(&self.calls);
+        let json = self.metadata_json.clone();
+        Box::pin(async move {
+            calls
+                .lock()
+                .expect("lock calls")
+                .push((SidecarKind::YtDlp, args_owned));
+            Ok(SidecarOutput {
+                stdout: json,
+                stderr: String::new(),
+                exit_code: 0,
+            })
+        })
+    }
+
+    fn run_sidecar<'a>(
+        &'a self,
+        kind: SidecarKind,
+        args: &'a [String],
+        options: SidecarRunOptions,
+    ) -> Pin<Box<dyn Future<Output = Result<SidecarOutput, AppError>> + Send + 'a>> {
+        let args_owned = args.to_vec();
+        let calls = Arc::clone(&self.calls);
+        let mode = self.mode;
+
+        Box::pin(async move {
+            if options.cancel.is_cancelled() {
+                return Err(AppError::ErrCancelled);
+            }
+            calls
+                .lock()
+                .expect("lock calls")
+                .push((kind, args_owned.clone()));
+
+            match kind {
+                SidecarKind::YtDlp => {
+                    let output_idx = args_owned
+                        .iter()
+                        .position(|a| a == "--output")
+                        .expect("download args must include --output");
+                    let template_path = PathBuf::from(&args_owned[output_idx + 1]);
+                    let media_dir = template_path.parent().expect("media dir parent");
+                    fs::write(media_dir.join("video.mp4"), vec![0u8; 4096]).expect("write mp4");
+                    fs::write(
+                        media_dir.join("video.en.vtt"),
+                        "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nMuseum restoration guide\n",
+                    )
+                    .expect("write vtt");
+
+                    if let Some(cb) = &options.on_line {
+                        cb("MIG_PROGRESS| 50.0%|2048|4096|4096");
+                        cb("MIG_PROGRESS|100.0%|4096|4096|4096");
+                    }
+
+                    Ok(SidecarOutput {
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        exit_code: 0,
+                    })
+                }
+                SidecarKind::Ffmpeg => {
+                    if args_owned.iter().any(|a| a == "-version") {
+                        let banner = match mode {
+                            MockPipelineMode::GplFfmpeg => {
+                                "ffmpeg version n8.1.3-gpl\nconfiguration: --enable-gpl"
+                            }
+                            _ => "ffmpeg version n8.1.3-lgpl\nconfiguration: --disable-gpl",
+                        };
+                        return Ok(SidecarOutput {
+                            stdout: banner.to_string(),
+                            stderr: String::new(),
+                            exit_code: 0,
+                        });
+                    }
+
+                    if matches!(mode, MockPipelineMode::Success) {
+                        let out_pattern =
+                            PathBuf::from(args_owned.last().expect("ffmpeg output pattern"));
+                        let frames_dir = out_pattern.parent().expect("frames dir parent");
+                        let jpeg = encode_test_jpeg();
+                        for idx in 1..=3 {
+                            fs::write(frames_dir.join(format!("frame_{idx:04}.jpg")), &jpeg)
+                                .expect("write scanned frame");
+                        }
+                        if let Some(cb) = &options.on_line {
+                            cb("out_time_us=15000000");
+                            cb("[Parsed_showinfo_2 @ 000] n:   0 pts:  1000 pts_time:1.000");
+                            cb("[Parsed_showinfo_2 @ 000] n:   1 pts: 12000 pts_time:12.500");
+                            cb("[Parsed_showinfo_2 @ 000] n:   2 pts: 25000 pts_time:25.250");
+                            cb("out_time_us=30000000");
+                        }
+                    }
+
+                    Ok(SidecarOutput {
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        exit_code: 0,
+                    })
+                }
+            }
+        })
+    }
+}
+
+#[test]
+fn compute_frame_scan_plan_scales_interval_across_short_standard_and_long_videos() {
+    let cfg = YtFrameScanConfig::default();
+
+    let short = compute_frame_scan_plan(10, &cfg);
+    assert!(short.interval_sec >= 1.0);
+    assert!(short.max_frames <= 40);
+
+    let standard = compute_frame_scan_plan(600, &cfg);
+    assert!(standard.interval_sec > 10.0 && standard.interval_sec <= 30.0);
+    assert_eq!(standard.max_frames, 40);
+
+    let long = compute_frame_scan_plan(10_800, &cfg);
+    assert!(long.interval_sec >= 15.0);
+    assert_eq!(long.max_frames, 40);
+
+    let unknown = compute_frame_scan_plan(0, &cfg);
+    assert!(unknown.interval_sec >= 1.0);
+    assert_eq!(unknown.max_frames, 40);
+}
+
+#[test]
+fn build_ffmpeg_scan_args_and_parsers_handle_showinfo_and_progress() {
+    let plan = compute_frame_scan_plan(120, &YtFrameScanConfig::default());
+    let args = build_ffmpeg_scan_args(
+        Path::new("C:\\cache\\video.mp4"),
+        Path::new("C:\\cache\\frames"),
+        &plan,
+    );
+
+    let vf_idx = args
+        .iter()
+        .position(|a| a == "-vf")
+        .expect("ffmpeg scan must specify -vf filtergraph");
+    assert!(args[vf_idx + 1].contains("select="));
+    assert!(args[vf_idx + 1].contains("isnan(prev_selected_t)"));
+    assert!(args[vf_idx + 1].contains("showinfo"));
+    assert!(args.iter().any(|a| a == "-fps_mode"));
+    assert!(args.iter().any(|a| a == "-frames:v"));
+    assert!(args.iter().any(|a| a == "-progress"));
+
+    assert_eq!(
+        parse_ffmpeg_showinfo_pts_time(
+            "[Parsed_showinfo_2 @ 0x1] n: 4 pts: 1234 pts_time:12.345 pos: 100"
+        ),
+        Some(12.345)
+    );
+    assert_eq!(parse_ffmpeg_showinfo_pts_time("unrelated line"), None);
+
+    assert_eq!(
+        parse_ffmpeg_progress_out_time_sec("out_time_us=5000000"),
+        Some(5.0)
+    );
+    assert_eq!(
+        parse_ffmpeg_progress_out_time_sec("out_time_ms=2500000"),
+        Some(2.5)
+    );
+    assert_eq!(parse_ffmpeg_progress_out_time_sec("out_time_us=N/A"), None);
+}
+
+#[tokio::test]
+async fn prepare_video_session_orchestrates_download_captions_scan_deletes_video_and_cleans_on_drop()
+ {
+    let cache_root = make_temp_dir("mig-prepare-ok");
+    let runner = PipelineMockRunner {
+        mode: MockPipelineMode::Success,
+        metadata_json: r#"{
+            "id": "dQw4w9WgXcQ",
+            "title": "Museum Restoration",
+            "description": "How we clean artifacts",
+            "duration": 30,
+            "subtitles": { "en": [{ "ext": "vtt" }] }
+        }"#
+        .to_string(),
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let disk = FixedDiskChecker {
+        available_bytes: 2 * 1024 * 1024 * 1024,
+    };
+    let events = Arc::new(Mutex::new(Vec::<YtPrepareProgress>::new()));
+    let events_cb = Arc::clone(&events);
+
+    let session_root;
+    {
+        let prepared = prepare_video_session(
+            &runner,
+            &disk,
+            &cache_root,
+            "https://youtu.be/dQw4w9WgXcQ",
+            YtPrepareOptions {
+                on_progress: Some(Arc::new(move |ev| {
+                    events_cb.lock().expect("lock events").push(ev);
+                })),
+                ..YtPrepareOptions::default()
+            },
+        )
+        .await
+        .expect("prepare_video_session must succeed");
+
+        session_root = prepared.session_root_dir().to_path_buf();
+        assert_eq!(prepared.metadata.id, "dQw4w9WgXcQ");
+        assert_eq!(prepared.transcript.source, YtTranscriptSource::Captions);
+        assert_eq!(prepared.transcript.full_text, "Museum restoration guide");
+        assert_eq!(prepared.frames.len(), 3);
+        assert!((prepared.frames[0].timestamp_sec - 1.0).abs() < 1e-3);
+        assert!((prepared.frames[1].timestamp_sec - 12.5).abs() < 1e-3);
+        assert_eq!(
+            (prepared.frames[0].width, prepared.frames[0].height),
+            (16, 9)
+        );
+        assert!(
+            !session_root.join("media").join("video.mp4").exists(),
+            "downloaded raw video file must be deleted immediately after frame scanning"
+        );
+        assert!(prepared.frames[0].path.exists());
+    }
+
+    assert!(
+        !session_root.exists(),
+        "dropping YtPreparedSession must delete the entire UUID temp session directory"
+    );
+
+    let recorded = events.lock().expect("lock events");
+    assert!(
+        recorded
+            .iter()
+            .any(|e| e.stage == YtPrepareStage::DownloadingVideo)
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|e| e.stage == YtPrepareStage::ExtractingContext)
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|e| e.stage == YtPrepareStage::ScanningFrames)
+    );
+    for pair in recorded.windows(2) {
+        assert!(
+            pair[1].progress + 1e-5 >= pair[0].progress,
+            "overall prepare progress must be monotonic: {:?}",
+            *recorded
+        );
+    }
+
+    let _ = fs::remove_dir_all(&cache_root);
+}
+
+#[tokio::test]
+async fn prepare_video_session_cleans_session_on_cancel_zero_frames_or_disk_error() {
+    let cache_root = make_temp_dir("mig-prepare-errors");
+    let metadata_json = r#"{"id":"dQw4w9WgXcQ","title":"Test","duration":30}"#.to_string();
+    let ok_disk = FixedDiskChecker {
+        available_bytes: 2 * 1024 * 1024 * 1024,
+    };
+
+    // 1. Pre-cancelled token
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let ok_runner = PipelineMockRunner {
+        mode: MockPipelineMode::Success,
+        metadata_json: metadata_json.clone(),
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let err = prepare_video_session(
+        &ok_runner,
+        &ok_disk,
+        &cache_root,
+        "https://youtu.be/dQw4w9WgXcQ",
+        YtPrepareOptions {
+            cancel,
+            ..YtPrepareOptions::default()
+        },
+    )
+    .await
+    .expect_err("cancelled job must return ErrCancelled");
+    assert_eq!(err, AppError::ErrCancelled);
+
+    // 2. Insufficient disk space
+    let low_disk = FixedDiskChecker {
+        available_bytes: 10 * 1024 * 1024,
+    };
+    let disk_err = prepare_video_session(
+        &ok_runner,
+        &low_disk,
+        &cache_root,
+        "https://youtu.be/dQw4w9WgXcQ",
+        YtPrepareOptions::default(),
+    )
+    .await
+    .expect_err("low disk space must return ErrDiskSpace");
+    assert!(matches!(disk_err, AppError::ErrDiskSpace { .. }));
+
+    // 3. Zero frames emitted by ffmpeg
+    let zero_runner = PipelineMockRunner {
+        mode: MockPipelineMode::ZeroFrames,
+        metadata_json: metadata_json.clone(),
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let zero_err = prepare_video_session(
+        &zero_runner,
+        &ok_disk,
+        &cache_root,
+        "https://youtu.be/dQw4w9WgXcQ",
+        YtPrepareOptions::default(),
+    )
+    .await
+    .expect_err("0-frame scan must fail with typed error");
+    assert!(matches!(zero_err, AppError::ErrImageDecode(_)));
+
+    // 4. Non-LGPL GPL ffmpeg banner rejected
+    let gpl_runner = PipelineMockRunner {
+        mode: MockPipelineMode::GplFfmpeg,
+        metadata_json,
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let gpl_err = prepare_video_session(
+        &gpl_runner,
+        &ok_disk,
+        &cache_root,
+        "https://youtu.be/dQw4w9WgXcQ",
+        YtPrepareOptions::default(),
+    )
+    .await
+    .expect_err("GPL ffmpeg must be refused");
+    assert!(matches!(gpl_err, AppError::ErrValidation(_)));
+
+    let sessions_dir = cache_root.join(YT_SESSIONS_SUBDIR);
+    if sessions_dir.exists() {
+        let remaining: Vec<_> = fs::read_dir(&sessions_dir)
+            .expect("read yt_sessions")
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "zero leftover session dirs may remain after cancel/error, found {}",
+            remaining.len()
+        );
+    }
+
+    let _ = fs::remove_dir_all(&cache_root);
+}
+
+struct DirectFfmpegRunner {
+    ffmpeg_path: PathBuf,
+}
+
+impl YtSidecarRunner for DirectFfmpegRunner {
+    fn run_ytdlp<'a>(
+        &'a self,
+        _args: &'a [String],
+    ) -> Pin<Box<dyn Future<Output = Result<SidecarOutput, AppError>> + Send + 'a>> {
+        Box::pin(async { Err(AppError::ErrValidation("not used".to_string())) })
+    }
+
+    fn run_sidecar<'a>(
+        &'a self,
+        kind: SidecarKind,
+        args: &'a [String],
+        options: SidecarRunOptions,
+    ) -> Pin<Box<dyn Future<Output = Result<SidecarOutput, AppError>> + Send + 'a>> {
+        let ffmpeg_path = self.ffmpeg_path.clone();
+        let args_owned = args.to_vec();
+        Box::pin(async move {
+            if kind != SidecarKind::Ffmpeg {
+                return Err(AppError::ErrValidation("only ffmpeg supported".to_string()));
+            }
+            tokio::task::spawn_blocking(move || {
+                run_binary_with_options(&ffmpeg_path, &args_owned, options)
+            })
+            .await
+            .map_err(|err| AppError::ErrYtUnavailable(format!("join error: {err}")))?
+        })
+    }
+}
+
+#[tokio::test]
+async fn real_bundled_lgpl_ffmpeg_scans_synthetic_video_offline() {
+    let ffmpeg_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("binaries")
+        .join("ffmpeg-x86_64-pc-windows-msvc.exe");
+    if !ffmpeg_path.is_file() {
+        return;
+    }
+
+    let temp_dir = make_temp_dir("mig-real-ffmpeg-scan");
+    let video_path = temp_dir.join("synthetic.mp4");
+    let frames_dir = temp_dir.join("frames");
+    fs::create_dir_all(&frames_dir).expect("create frames dir");
+
+    // Generate a tiny 3-second static+moving test video 100% offline using LGPL lavfi + mpeg4.
+    let gen_args = vec![
+        "-y".to_string(),
+        "-f".to_string(),
+        "lavfi".to_string(),
+        "-i".to_string(),
+        "testsrc2=size=320x180:rate=10:duration=3".to_string(),
+        "-c:v".to_string(),
+        "mpeg4".to_string(),
+        "-q:v".to_string(),
+        "5".to_string(),
+        video_path.to_string_lossy().into_owned(),
+    ];
+    let gen_out = run_binary_with_options(&ffmpeg_path, &gen_args, SidecarRunOptions::default())
+        .expect("generate synthetic video");
+    assert_eq!(
+        gen_out.exit_code, 0,
+        "ffmpeg synthetic video gen failed: {}",
+        gen_out.stderr
+    );
+
+    let runner = DirectFfmpegRunner { ffmpeg_path };
+    let frames = scan_video_frames(
+        &runner,
+        &video_path,
+        &frames_dir,
+        3,
+        &YtFrameScanConfig::default(),
+        CancellationToken::new(),
+        None,
+    )
+    .await
+    .expect("real bundled LGPL ffmpeg scan must succeed");
+
+    assert!(
+        !frames.is_empty() && frames.len() <= 40,
+        "expected 1..=40 scanned frames, got {}",
+        frames.len()
+    );
+    assert_eq!((frames[0].width, frames[0].height), (320, 180));
+    assert!(frames[0].path.exists());
+
+    let _ = fs::remove_dir_all(&temp_dir);
 }

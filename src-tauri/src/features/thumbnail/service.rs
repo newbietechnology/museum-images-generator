@@ -1,24 +1,41 @@
+use crate::features::thumbnail::captions::extract_best_transcript_from_dir;
 use crate::features::thumbnail::dto::{
-    ValidatedYoutubeUrl, YtChapter, YtMetadata, YtThumbnailQuality, YtThumbnailVariant,
+    ValidatedYoutubeUrl, YtChapter, YtExtractedFrame, YtFrameScanConfig, YtMetadata,
+    YtPrepareProgress, YtPrepareStage, YtThumbnailQuality, YtThumbnailVariant, YtTranscript,
+    YtVideoDownloadConfig,
 };
+use crate::features::thumbnail::frames::scan_video_frames;
 use crate::model::error::AppError;
 use crate::model::settings::ConflictPolicy;
 use crate::services::file_ops::{
     OutputNamingOptions, OutputPathResolution, commit_output_atomically, ensure_writable_dir,
 };
+use crate::services::model_manager::download::{DiskSpaceChecker, check_disk_space};
 use crate::services::sidecar_yt::{
-    YtSidecarRunner, build_metadata_args, map_ytdlp_stderr_to_error,
+    DOWNLOAD_TIMEOUT_SECS, MAX_DOWNLOAD_FILESIZE_MB, SidecarKind, SidecarRunOptions,
+    YtSessionTempDir, YtSidecarRunner, build_download_args, build_metadata_args,
+    map_ytdlp_stderr_to_error, parse_ytdlp_progress_line,
 };
 use image::ImageFormat;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
+use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 /// Hard upper bound (`10 MiB`) on official YouTube thumbnail downloads.
 pub const MAX_OFFICIAL_THUMBNAIL_BYTES: usize = 10 * 1024 * 1024;
+
+/// Duration threshold (`2 hours`) above which video downloads switch to bounded segment sampling.
+pub const LONG_VIDEO_THRESHOLD_SECS: u64 = 7_200;
+
+const LONG_VIDEO_MAX_SEGMENTS: usize = 8;
+const LONG_VIDEO_UNIFORM_SEGMENTS: usize = 6;
+const LONG_VIDEO_SEGMENT_WINDOW_SECS: u64 = 60;
 
 const THUMBNAIL_HTTP_TIMEOUT_SECS: u64 = 20;
 
@@ -613,4 +630,328 @@ pub async fn download_official_thumbnail(
         OutputPathResolution::Write(path) => Ok(path),
         OutputPathResolution::Skip(path) => Ok(path),
     }
+}
+
+/// Computes bounded `yt-dlp --download-sections` windows for very long videos (`> 2h`)
+/// so disk usage and LGPL `ffmpeg` frame extraction stay predictable (`FR-YT-02`).
+///
+/// Returns an empty vector for videos `<= 2h` (full controlled `<= 720p` download).
+pub fn compute_long_video_segments(duration_sec: u64, chapters: &[YtChapter]) -> Vec<String> {
+    if duration_sec <= LONG_VIDEO_THRESHOLD_SECS {
+        return Vec::new();
+    }
+
+    let mut anchors: Vec<u64> = Vec::new();
+    if !chapters.is_empty() {
+        let mut sorted_starts: Vec<u64> = chapters
+            .iter()
+            .map(|c| (c.start_time_sec.max(0.0).floor() as u64).min(duration_sec.saturating_sub(1)))
+            .collect();
+        sorted_starts.sort_unstable();
+        sorted_starts.dedup();
+        let count = sorted_starts.len().min(LONG_VIDEO_MAX_SEGMENTS);
+        for idx in 0..count {
+            let chapter_idx = if count == 1 {
+                0
+            } else {
+                idx * (sorted_starts.len() - 1) / (count - 1)
+            };
+            let start = sorted_starts[chapter_idx];
+            if anchors
+                .last()
+                .is_none_or(|&prev| start >= prev.saturating_add(LONG_VIDEO_SEGMENT_WINDOW_SECS))
+            {
+                anchors.push(start);
+            }
+        }
+    } else {
+        let usable_start = duration_sec / 20;
+        let usable_end = duration_sec
+            .saturating_sub(duration_sec / 10)
+            .max(usable_start + 1);
+        let span = usable_end.saturating_sub(usable_start);
+        for idx in 0..LONG_VIDEO_UNIFORM_SEGMENTS {
+            let offset = if LONG_VIDEO_UNIFORM_SEGMENTS <= 1 {
+                0
+            } else {
+                span * (idx as u64) / ((LONG_VIDEO_UNIFORM_SEGMENTS - 1) as u64)
+            };
+            let start = usable_start
+                .saturating_add(offset)
+                .min(duration_sec.saturating_sub(1));
+            if anchors
+                .last()
+                .is_none_or(|&prev| start >= prev.saturating_add(LONG_VIDEO_SEGMENT_WINDOW_SECS))
+            {
+                anchors.push(start);
+            }
+        }
+    }
+
+    anchors
+        .into_iter()
+        .filter_map(|start| {
+            let end = start
+                .saturating_add(LONG_VIDEO_SEGMENT_WINDOW_SECS)
+                .min(duration_sec);
+            (end > start).then(|| format!("*{start}-{end}"))
+        })
+        .collect()
+}
+
+/// Prepared YouTube media session owning the RAII [`YtSessionTempDir`] cleanup guard.
+///
+/// Dropping this handle automatically deletes `$APPCACHE/yt_sessions/<uuid>/` and all
+/// extracted frames and temporary files.
+#[derive(Debug)]
+pub struct YtPreparedSession {
+    session: YtSessionTempDir,
+    pub metadata: YtMetadata,
+    pub transcript: YtTranscript,
+    pub frames: Vec<YtExtractedFrame>,
+}
+
+impl YtPreparedSession {
+    /// Returns the UUID v4 session identifier.
+    pub fn session_id(&self) -> &str {
+        self.session.session_id()
+    }
+
+    /// Returns the isolated temp session root directory (`$APPCACHE/yt_sessions/<uuid>`).
+    pub fn session_root_dir(&self) -> &Path {
+        self.session.root_dir()
+    }
+
+    /// Returns the directory containing the extracted candidate JPEG frames.
+    pub fn frames_dir(&self) -> PathBuf {
+        self.session.frames_dir()
+    }
+
+    /// Explicitly cleans up the session directory immediately, returning bytes freed.
+    pub fn cleanup(self) -> Result<u64, AppError> {
+        self.session.cleanup()
+    }
+}
+
+/// Callback receiving monotonic preparation progress updates across `downloading_video`,
+/// `extracting_context`, and `scanning_frames`.
+pub type YtPrepareProgressCallback = Arc<dyn Fn(YtPrepareProgress) + Send + Sync>;
+
+/// Options controlling video download, frame scanning, cancellation, and progress reporting
+/// for [`prepare_video_session`].
+#[derive(Clone, Default)]
+pub struct YtPrepareOptions {
+    pub download: YtVideoDownloadConfig,
+    pub scan: YtFrameScanConfig,
+    pub cancel: CancellationToken,
+    pub on_progress: Option<YtPrepareProgressCallback>,
+}
+
+/// Orchestrates `M4-BE-02` media ingestion inside an isolated RAII UUID temp session:
+/// 1. Validates URL, cancellation state, and free disk space under `cache_root`.
+/// 2. Fetches video metadata (`yt-dlp --dump-single-json`) and computes `> 2h` segments if needed.
+/// 3. Downloads `<= 720p` video + captions into `$APPCACHE/yt_sessions/<uuid>/media/`.
+/// 4. Parses clean VTT/SRT captions (falling back gracefully to empty transcript if absent).
+/// 5. Scans candidate frames with LGPL-verified `ffmpeg` into `frames/`.
+/// 6. Deletes the downloaded raw video file immediately when `delete_video_after_scan` is set.
+pub async fn prepare_video_session(
+    runner: &dyn YtSidecarRunner,
+    disk_checker: &dyn DiskSpaceChecker,
+    cache_root: &Path,
+    raw_url: &str,
+    options: YtPrepareOptions,
+) -> Result<YtPreparedSession, AppError> {
+    let YtPrepareOptions {
+        download: download_cfg,
+        scan: scan_cfg,
+        cancel,
+        on_progress,
+    } = options;
+    let validated = validate_youtube_url(raw_url)?;
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    let required_bytes = download_cfg
+        .max_filesize_mb
+        .clamp(32, MAX_DOWNLOAD_FILESIZE_MB)
+        .saturating_mul(1024 * 1024);
+    check_disk_space(disk_checker, cache_root, required_bytes)?;
+
+    let metadata = fetch_metadata(runner, &validated.normalized_url).await?;
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    // RAII guard: any early `?`, cancel, error, or panic unwind cleans the UUID dir automatically.
+    let session = YtSessionTempDir::create(cache_root)?;
+    let media_dir = session.media_dir();
+    let frames_dir = session.frames_dir();
+
+    let last_overall = Arc::new(Mutex::new(0.0f32));
+    let emit_progress = {
+        let on_progress = on_progress.clone();
+        let last_overall = Arc::clone(&last_overall);
+        Arc::new(move |stage: YtPrepareStage, stage_progress: f32| {
+            let clamped_stage = stage_progress.clamp(0.0, 1.0);
+            let mapped = match stage {
+                YtPrepareStage::DownloadingVideo => clamped_stage * 0.55,
+                YtPrepareStage::ExtractingContext => 0.55 + clamped_stage * 0.10,
+                YtPrepareStage::ScanningFrames => 0.65 + clamped_stage * 0.35,
+            };
+            let monotonic = if let Ok(mut guard) = last_overall.lock() {
+                if mapped > *guard {
+                    *guard = mapped;
+                }
+                *guard
+            } else {
+                mapped
+            };
+            if let Some(cb) = &on_progress {
+                cb(YtPrepareProgress {
+                    stage,
+                    progress: monotonic,
+                    stage_progress: clamped_stage,
+                });
+            }
+        })
+    };
+
+    emit_progress(YtPrepareStage::DownloadingVideo, 0.0);
+
+    let segments = compute_long_video_segments(metadata.duration_sec, &metadata.chapters);
+    let ffmpeg_dir = runner.ffmpeg_binary_dir();
+    let dl_args = build_download_args(
+        &validated.normalized_url,
+        &media_dir,
+        &segments,
+        download_cfg.max_height,
+        download_cfg.max_filesize_mb,
+        ffmpeg_dir.as_deref(),
+    );
+
+    let emit_dl = Arc::clone(&emit_progress);
+    let dl_out = runner
+        .run_sidecar(
+            SidecarKind::YtDlp,
+            &dl_args,
+            SidecarRunOptions {
+                timeout: Duration::from_secs(DOWNLOAD_TIMEOUT_SECS),
+                cancel: cancel.clone(),
+                on_line: Some(Arc::new(move |line: &str| {
+                    if let Some(frac) = parse_ytdlp_progress_line(line) {
+                        emit_dl(YtPrepareStage::DownloadingVideo, frac);
+                    }
+                })),
+            },
+        )
+        .await?;
+
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+    if dl_out.exit_code != 0 {
+        return Err(map_ytdlp_stderr_to_error(&dl_out.stderr));
+    }
+    emit_progress(YtPrepareStage::DownloadingVideo, 1.0);
+
+    let video_path = find_downloaded_video_file(&media_dir)?;
+
+    emit_progress(YtPrepareStage::ExtractingContext, 0.0);
+    let media_dir_for_captions = media_dir.clone();
+    let preferred_langs = download_cfg.preferred_languages.clone();
+    let transcript = tokio::task::spawn_blocking(move || {
+        extract_best_transcript_from_dir(&media_dir_for_captions, &preferred_langs)
+    })
+    .await
+    .map_err(|err| {
+        AppError::ErrYtUnavailable(format!("Caption extraction task failed: {err}"))
+    })??;
+    emit_progress(YtPrepareStage::ExtractingContext, 1.0);
+
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    emit_progress(YtPrepareStage::ScanningFrames, 0.0);
+    let effective_duration_sec = if segments.is_empty() {
+        metadata.duration_sec
+    } else {
+        (segments.len() as u64).saturating_mul(LONG_VIDEO_SEGMENT_WINDOW_SECS)
+    };
+    let emit_scan = Arc::clone(&emit_progress);
+    let frames = scan_video_frames(
+        runner,
+        &video_path,
+        &frames_dir,
+        effective_duration_sec,
+        &scan_cfg,
+        cancel.clone(),
+        Some(Arc::new(move |frac: f32| {
+            emit_scan(YtPrepareStage::ScanningFrames, frac.min(0.95));
+        })),
+    )
+    .await?;
+
+    if download_cfg.delete_video_after_scan {
+        let _ = session.delete_video_files()?;
+    }
+    emit_progress(YtPrepareStage::ScanningFrames, 1.0);
+
+    Ok(YtPreparedSession {
+        session,
+        metadata,
+        transcript,
+        frames,
+    })
+}
+
+fn find_downloaded_video_file(media_dir: &Path) -> Result<PathBuf, AppError> {
+    let entries = fs::read_dir(media_dir).map_err(|err| {
+        AppError::ErrYtUnavailable(format!("Failed reading downloaded media directory: {err}"))
+    })?;
+
+    let mut candidates: Vec<(u8, PathBuf)> = Vec::new();
+    for entry_res in entries {
+        let entry = entry_res.map_err(|err| {
+            AppError::ErrYtUnavailable(format!("Failed inspecting downloaded media entry: {err}"))
+        })?;
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() == 0 {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(
+            ext.as_str(),
+            "vtt" | "srt" | "part" | "ytdl" | "json" | "txt" | "jpg" | "webp" | "png"
+        ) {
+            continue;
+        }
+        let priority = match ext.as_str() {
+            "mp4" => 0,
+            "mkv" => 1,
+            "webm" => 2,
+            "mov" | "m4v" | "avi" => 3,
+            _ => 4,
+        };
+        candidates.push((priority, path));
+    }
+
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    candidates
+        .into_iter()
+        .next()
+        .map(|(_, path)| path)
+        .ok_or_else(|| {
+            AppError::ErrYtUnavailable(
+                "yt-dlp completed without producing a playable video file".to_string(),
+            )
+        })
 }
