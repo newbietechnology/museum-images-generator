@@ -16,6 +16,7 @@ pub enum ModelFeature {
     YtFaceScoring,
     YtContextVlm,
     YtTranscript,
+    YtGenerative,
 }
 
 impl ModelFeature {
@@ -28,6 +29,7 @@ impl ModelFeature {
             Self::YtFaceScoring => "yt_face_scoring",
             Self::YtContextVlm => "yt_context_vlm",
             Self::YtTranscript => "yt_transcript",
+            Self::YtGenerative => "yt_generative",
         }
     }
 
@@ -40,6 +42,7 @@ impl ModelFeature {
             "yt_face_scoring" => Some(Self::YtFaceScoring),
             "yt_context_vlm" => Some(Self::YtContextVlm),
             "yt_transcript" => Some(Self::YtTranscript),
+            "yt_generative" => Some(Self::YtGenerative),
             _ => None,
         }
     }

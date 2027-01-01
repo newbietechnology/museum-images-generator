@@ -147,6 +147,7 @@ describe("model utility helpers", () => {
 
     expect(matchesModelCategory("yt_face_scoring", "thumbnail")).toBe(true);
     expect(matchesModelCategory("yt_context_vlm", "thumbnail")).toBe(true);
+    expect(matchesModelCategory("yt_generative", "thumbnail")).toBe(true);
     expect(matchesModelCategory("remove_bg", "thumbnail")).toBe(false);
 
     expect(filterModels(models, "all", "")).toHaveLength(3);
@@ -169,9 +170,18 @@ describe("model utility helpers", () => {
     expect(getExpectedImportExtension("yt_face_scoring")).toBe("onnx");
     expect(getExpectedImportExtension("yt_context_vlm")).toBe("gguf");
     expect(getExpectedImportExtension("yt_transcript")).toBe("gguf");
+    expect(getExpectedImportExtension("yt_generative")).toBe("gguf");
   });
 
   it("recommends GPU VRAM or CPU-only cores based on model feature and size", () => {
+    expect(
+      getModelHardwareRecommendation({
+        feature: "yt_generative",
+        size_bytes: 3_800_000_000,
+        min_ram_mb: 4096,
+      }),
+    ).toEqual({ device: "gpu", minVramGb: 6, minCpuCores: 6 });
+
     expect(
       getModelHardwareRecommendation({
         feature: "yt_face_scoring",

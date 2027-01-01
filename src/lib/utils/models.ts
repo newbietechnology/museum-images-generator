@@ -15,6 +15,7 @@ export const MODEL_FEATURE_ORDER: readonly ModelFeature[] = [
   "yt_face_scoring",
   "yt_context_vlm",
   "yt_transcript",
+  "yt_generative",
 ];
 
 export type ModelFilterCategory =
@@ -55,6 +56,8 @@ export function getModelHardwareRecommendation(
       return { device: "cpu", minVramGb: null, minCpuCores: 2 };
     case "yt_transcript":
       return { device: "cpu", minVramGb: null, minCpuCores: 4 };
+    case "yt_generative":
+      return { device: "gpu", minVramGb: 6, minCpuCores: 6 };
     case "yt_context_vlm":
       if (model.size_bytes < 250_000_000) {
         return { device: "cpu", minVramGb: null, minCpuCores: 4 };
@@ -98,7 +101,8 @@ export function matchesModelCategory(
     return (
       feature === "yt_face_scoring" ||
       feature === "yt_context_vlm" ||
-      feature === "yt_transcript"
+      feature === "yt_transcript" ||
+      feature === "yt_generative"
     );
   }
   return feature === category;
@@ -141,7 +145,11 @@ export function filterModels(
 export function getExpectedImportExtension(
   feature: ModelFeature,
 ): "onnx" | "gguf" {
-  if (feature === "yt_context_vlm" || feature === "yt_transcript") {
+  if (
+    feature === "yt_context_vlm" ||
+    feature === "yt_transcript" ||
+    feature === "yt_generative"
+  ) {
     return "gguf";
   }
   return "onnx";

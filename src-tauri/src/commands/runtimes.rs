@@ -22,13 +22,9 @@ pub fn list_runtimes(
         .get()
         .map_err(|err| err.logged("commands::runtimes::list_runtimes"))?;
     let target_channel = channel.unwrap_or(settings.runtime_update_channel);
-    let active_id = settings
-        .active_runtimes
-        .get(RuntimeFormat::Gguf.as_str())
-        .map(String::as_str);
 
     manager
-        .list_runtimes(Some(target_channel), active_id)
+        .list_runtimes_with_active_map(Some(target_channel), &settings.active_runtimes)
         .map_err(|err| err.logged("commands::runtimes::list_runtimes"))
 }
 
@@ -91,14 +87,12 @@ pub fn set_active_runtime_in_store(
     runtime_format: &str,
     runtime_id: &str,
 ) -> Result<AppSettings, AppError> {
-    let format = match runtime_format.trim().to_ascii_lowercase().as_str() {
-        "gguf" => RuntimeFormat::Gguf,
-        other => {
-            return Err(AppError::ErrValidation(format!(
-                "Unsupported runtime format '{other}'"
-            )));
-        }
-    };
+    let format = RuntimeFormat::parse(runtime_format).ok_or_else(|| {
+        AppError::ErrValidation(format!(
+            "Unsupported runtime format '{}'",
+            runtime_format.trim()
+        ))
+    })?;
 
     let trimmed_id = runtime_id.trim();
     if trimmed_id.is_empty() {

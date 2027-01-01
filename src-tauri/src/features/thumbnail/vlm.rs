@@ -1,9 +1,11 @@
 use crate::features::thumbnail::dto::{
-    YT_MAX_BLUEPRINT_COUNT, YT_MIN_BLUEPRINT_COUNT, YtAiEditRequest, YtAiEditResult,
-    YtBlueprintFacePlacement, YtBlueprintPlanRequest, YtBlueprintPlanResult, YtBlueprintTemplateId,
-    YtCanvasAspect, YtColorGrade, YtMetadata, YtThumbnailBlueprint, YtTranscript, YtVlmLanguage,
+    WARNING_VLM_MISSING_HEURISTIC_FALLBACK, YT_MAX_BLUEPRINT_COUNT, YT_MIN_BLUEPRINT_COUNT,
+    YtAiEditRequest, YtAiEditResult, YtBlueprintFacePlacement, YtBlueprintPlanRequest,
+    YtBlueprintPlanResult, YtBlueprintTemplateId, YtCanvasAspect, YtColorGrade, YtMetadata,
+    YtThumbnailBlueprint, YtTranscript, YtVlmLanguage,
 };
 use crate::model::error::AppError;
+use crate::services::logger::{LogLevel, log_backend};
 use crate::services::vlm_runtime::{
     DEFAULT_VLM_TIMEOUT_SECS, VlmInferenceRequest, VlmProcessRunner, VlmRuntimeCore,
 };
@@ -415,24 +417,152 @@ pub fn parse_and_normalize_video_titles(
     Ok(titles)
 }
 
+/// Deterministically plans `1`–`10` Thumbnail Blueprints without a local VLM using ranked
+/// heuristic/YuNet candidate frames, chapter/title/transcript hooks, and custom instruction cues (`FR-YT-04`).
+pub fn plan_heuristic_blueprints(
+    req: &YtBlueprintPlanRequest,
+) -> Result<YtBlueprintPlanResult, AppError> {
+    if req.candidates.is_empty() {
+        return Err(AppError::ErrValidation(
+            "At least one candidate video frame is required for blueprint planning".to_string(),
+        ));
+    }
+
+    let target = req
+        .output_count
+        .clamp(YT_MIN_BLUEPRINT_COUNT, YT_MAX_BLUEPRINT_COUNT);
+    let headline_pool = build_heuristic_headline_pool(req, target);
+    let preferred_grade = infer_color_grade_cue(&req.custom_instructions);
+    let preferred_face = if req.has_custom_face {
+        infer_face_placement_cue(&req.custom_instructions)
+    } else {
+        None
+    };
+
+    let mut concepts = Vec::with_capacity(target);
+    for slot in 0..target {
+        let frame_index = slot % req.candidates.len();
+        let headline = headline_pool
+            .get(slot)
+            .cloned()
+            .unwrap_or_else(|| fallback_headline(&req.metadata.title, slot, req.language));
+        let template_id = if req.has_custom_face && slot == 0 {
+            YtBlueprintTemplateId::SplitReaction
+        } else {
+            YtBlueprintTemplateId::ALL[slot % YtBlueprintTemplateId::ALL.len()]
+        };
+        let face_placement = if req.has_custom_face {
+            if slot == 0 {
+                preferred_face.unwrap_or(YtBlueprintFacePlacement::Right)
+            } else if slot.is_multiple_of(2) {
+                YtBlueprintFacePlacement::Right
+            } else {
+                YtBlueprintFacePlacement::Left
+            }
+        } else {
+            YtBlueprintFacePlacement::None
+        };
+        let color_grade = if slot == 0 {
+            preferred_grade.unwrap_or(YtColorGrade::Vibrant)
+        } else {
+            let offset = preferred_grade
+                .and_then(|g| YtColorGrade::ALL.iter().position(|&c| c == g))
+                .unwrap_or(0);
+            YtColorGrade::ALL[(offset + slot) % YtColorGrade::ALL.len()]
+        };
+        let accent_hex = FALLBACK_ACCENTS
+            .get(slot % FALLBACK_ACCENTS.len())
+            .copied()
+            .unwrap_or(DEFAULT_ACCENT_HEX)
+            .to_string();
+
+        concepts.push(YtThumbnailBlueprint {
+            frame_index,
+            headline,
+            template_id,
+            face_placement,
+            color_grade,
+            accent_hex,
+        });
+    }
+
+    Ok(YtBlueprintPlanResult {
+        concepts,
+        model_id: None,
+        used_vlm: false,
+        used_cpu_fallback: false,
+        warnings: vec![WARNING_VLM_MISSING_HEURISTIC_FALLBACK.to_string()],
+    })
+}
+
+/// Builds 3–5 deduplicated, bounded (`<= 100` char) fallback video titles in `id` or `en`
+/// from video metadata, chapter headings, and active thumbnail headline when no VLM is installed.
+pub fn build_heuristic_video_titles(
+    metadata: &YtMetadata,
+    thumbnail_headline: &str,
+    language: YtVlmLanguage,
+) -> Vec<String> {
+    let mut raw_candidates = build_fallback_titles(&metadata.title, thumbnail_headline, language);
+    for chapter in metadata.chapters.iter().take(3) {
+        let ch = collapse_whitespace(&chapter.title);
+        if ch.is_empty() {
+            continue;
+        }
+        let base = collapse_whitespace(&metadata.title);
+        let title = match language {
+            YtVlmLanguage::Id => truncate_chars(&format!("{ch}: {base}"), 95),
+            YtVlmLanguage::En => truncate_chars(&format!("{ch} — {base}"), 95),
+        };
+        raw_candidates.push(title);
+    }
+
+    let mut seen = HashSet::new();
+    let mut titles = Vec::new();
+    for candidate in raw_candidates {
+        let cleaned = truncate_chars(collapse_whitespace(&candidate).trim(), 100);
+        let key = cleaned.to_ascii_lowercase();
+        if !cleaned.is_empty() && seen.insert(key) {
+            titles.push(cleaned);
+            if titles.len() == 5 {
+                break;
+            }
+        }
+    }
+    titles
+}
+
 /// Runs the local `llama.cpp` VLM to produce `1`–`10` structured Thumbnail Blueprints
 /// and releases the VLM context immediately upon return or cancellation (`FR-YT-04`).
+/// Falls back deterministically to [`plan_heuristic_blueprints`] when no VLM model or runtime is installed.
 pub async fn plan_thumbnail_blueprints<R: VlmProcessRunner>(
     vlm: &VlmRuntimeCore<R>,
     req: &YtBlueprintPlanRequest,
     cancel: &CancellationToken,
 ) -> Result<YtBlueprintPlanResult, AppError> {
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
     if req.candidates.is_empty() {
         return Err(AppError::ErrValidation(
             "At least one candidate video frame is required for VLM blueprint planning".to_string(),
         ));
     }
 
+    if !vlm.is_available(req.model_id.as_deref()) {
+        log_backend(
+            LogLevel::Info,
+            "features::thumbnail::vlm",
+            Some("/thumbnail"),
+            "No local VLM model/runtime installed; using deterministic heuristic blueprint fallback",
+        );
+        return plan_heuristic_blueprints(req);
+    }
+
     let (system_prompt, user_prompt) = build_blueprint_prompts(req);
     let image_paths: Vec<PathBuf> = req.candidates.iter().map(|c| c.path.clone()).collect();
     let max_tokens = (200 + (req.output_count.clamp(1, 10) as u32) * 95).min(1536);
 
-    let output = vlm
+    let output = match vlm
         .infer(
             &VlmInferenceRequest {
                 model_id: req.model_id.clone(),
@@ -445,7 +575,20 @@ pub async fn plan_thumbnail_blueprints<R: VlmProcessRunner>(
             },
             cancel,
         )
-        .await?;
+        .await
+    {
+        Ok(out) => out,
+        Err(AppError::ErrModelMissing(_)) => {
+            log_backend(
+                LogLevel::Info,
+                "features::thumbnail::vlm",
+                Some("/thumbnail"),
+                "VLM model/runtime unavailable at inference time; falling back to heuristic blueprints",
+            );
+            return plan_heuristic_blueprints(req);
+        }
+        Err(err) => return Err(err),
+    };
 
     let mut warnings = Vec::new();
     if output.used_cpu_fallback {
@@ -548,7 +691,8 @@ pub async fn edit_thumbnail_blueprint_with_ai<R: VlmProcessRunner>(
     })
 }
 
-/// Generates 3–5 high-CTR YouTube video titles via local `llama.cpp` VLM (`FR-YT-07`).
+/// Generates 3–5 high-CTR YouTube video titles via local `llama.cpp` VLM (`FR-YT-07`),
+/// falling back deterministically when no local VLM model/runtime is installed.
 pub async fn generate_video_titles_with_vlm<R: VlmProcessRunner>(
     vlm: &VlmRuntimeCore<R>,
     video_title: &str,
@@ -558,10 +702,21 @@ pub async fn generate_video_titles_with_vlm<R: VlmProcessRunner>(
     model_id: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<Vec<String>, AppError> {
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+    if !vlm.is_available(model_id) {
+        return Ok(build_fallback_titles(
+            video_title,
+            thumbnail_headline,
+            language,
+        ));
+    }
+
     let (system_prompt, user_prompt) =
         build_video_titles_prompts(video_title, context_snippet, thumbnail_headline, language);
 
-    let output = vlm
+    let output = match vlm
         .infer(
             &VlmInferenceRequest {
                 model_id: model_id.map(str::to_string),
@@ -574,7 +729,18 @@ pub async fn generate_video_titles_with_vlm<R: VlmProcessRunner>(
             },
             cancel,
         )
-        .await?;
+        .await
+    {
+        Ok(out) => out,
+        Err(AppError::ErrModelMissing(_)) => {
+            return Ok(build_fallback_titles(
+                video_title,
+                thumbnail_headline,
+                language,
+            ));
+        }
+        Err(err) => return Err(err),
+    };
 
     parse_and_normalize_video_titles(&output.text, video_title, thumbnail_headline, language)
 }
@@ -668,6 +834,116 @@ fn synthesize_fallback_blueprint(
             .unwrap_or(DEFAULT_ACCENT_HEX)
             .to_string(),
     }
+}
+
+fn push_unique_hook(raw: &str, seen: &mut HashSet<String>, pool: &mut Vec<String>) {
+    let words: Vec<&str> = raw
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .take(4)
+        .collect();
+    if words.is_empty() {
+        return;
+    }
+    let hook = truncate_chars(&words.join(" ").to_uppercase(), 42);
+    let key = hook.to_ascii_lowercase();
+    if !hook.is_empty() && seen.insert(key) {
+        pool.push(hook);
+    }
+}
+
+fn build_heuristic_headline_pool(req: &YtBlueprintPlanRequest, target: usize) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut pool = Vec::with_capacity(target);
+
+    for chapter in &req.metadata.chapters {
+        push_unique_hook(&chapter.title, &mut seen, &mut pool);
+    }
+
+    let title_words: Vec<&str> = req
+        .metadata
+        .title
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| w.len() >= 2)
+        .collect();
+    if !title_words.is_empty() {
+        for start in (0..title_words.len()).step_by(2) {
+            let chunk: Vec<&str> = title_words.iter().skip(start).take(4).copied().collect();
+            if !chunk.is_empty() {
+                push_unique_hook(&chunk.join(" "), &mut seen, &mut pool);
+            }
+        }
+    }
+
+    if pool.len() < target && !req.transcript.full_text.trim().is_empty() {
+        for sentence in req
+            .transcript
+            .full_text
+            .split(['.', '!', '?'])
+            .filter(|s| !s.trim().is_empty())
+            .take(target)
+        {
+            push_unique_hook(sentence, &mut seen, &mut pool);
+        }
+    }
+
+    let mut slot = 0;
+    while pool.len() < target {
+        let candidate = fallback_headline(&req.metadata.title, slot, req.language);
+        let key = candidate.to_ascii_lowercase();
+        if seen.insert(key) {
+            pool.push(candidate);
+        } else {
+            pool.push(match req.language {
+                YtVlmLanguage::Id => format!("SOROTAN #{}", pool.len() + 1),
+                YtVlmLanguage::En => format!("TOP PICK #{}", pool.len() + 1),
+            });
+        }
+        slot += 1;
+    }
+
+    pool
+}
+
+fn instruction_tokens(instructions: &str) -> Vec<String> {
+    instructions
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn infer_color_grade_cue(instructions: &str) -> Option<YtColorGrade> {
+    let tokens = instruction_tokens(instructions);
+    let has = |word: &str| tokens.iter().any(|t| t == word);
+    if has("warm") || has("cinematic") || has("hangat") {
+        return Some(YtColorGrade::CinematicWarm);
+    }
+    if has("cool") || has("tech") || has("blue") || has("biru") {
+        return Some(YtColorGrade::CoolTech);
+    }
+    if has("contrast") || has("kontras") || has("dramatic") || has("dark") || has("gelap") {
+        return Some(YtColorGrade::HighContrast);
+    }
+    if has("vibrant") || has("cerah") || has("pop") {
+        return Some(YtColorGrade::Vibrant);
+    }
+    None
+}
+
+fn infer_face_placement_cue(instructions: &str) -> Option<YtBlueprintFacePlacement> {
+    let tokens = instruction_tokens(instructions);
+    let has = |word: &str| tokens.iter().any(|t| t == word);
+    if has("left") || has("kiri") {
+        return Some(YtBlueprintFacePlacement::Left);
+    }
+    if has("right") || has("kanan") {
+        return Some(YtBlueprintFacePlacement::Right);
+    }
+    None
 }
 
 fn fallback_headline(video_title: &str, slot: usize, language: YtVlmLanguage) -> String {

@@ -829,7 +829,14 @@ async fn enqueue_yt_analyze_ai_edit_job_updates_blueprint_and_emits_ai_editing_s
         &queue,
         payload,
         emitter,
-        YtJobDeps {
+        YtJobDeps::<
+            _,
+            _,
+            _,
+            _,
+            museum_image_generator_lib::services::whisper_runtime::LocalWhisperProcessRunner,
+            museum_image_generator_lib::services::sd_runtime::LocalSdProcessRunner,
+        > {
             cache_dir: dir.path().join("cache"),
             sidecar_runner: Arc::new(UnusedSidecarRunner),
             disk_checker: Arc::new(SystemDiskSpaceChecker),
@@ -837,6 +844,8 @@ async fn enqueue_yt_analyze_ai_edit_job_updates_blueprint_and_emits_ai_editing_s
             model_manager,
             ort_runtime,
             vlm_runtime: vlm,
+            whisper_runtime: None,
+            sd_runtime: None,
             session_store: store,
         },
     )

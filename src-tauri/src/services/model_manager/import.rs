@@ -137,7 +137,9 @@ pub fn expected_format_for_feature(feature: ModelFeature) -> ModelFormat {
         | ModelFeature::Upscale
         | ModelFeature::EraseObject
         | ModelFeature::YtFaceScoring => ModelFormat::Onnx,
-        ModelFeature::YtContextVlm | ModelFeature::YtTranscript => ModelFormat::Gguf,
+        ModelFeature::YtContextVlm | ModelFeature::YtTranscript | ModelFeature::YtGenerative => {
+            ModelFormat::Gguf
+        }
     }
 }
 

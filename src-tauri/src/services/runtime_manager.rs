@@ -238,6 +238,8 @@ struct RuntimeManagerInner {
     active_downloads: Arc<Mutex<HashMap<String, ActiveRuntimeDownload>>>,
     active_leases: Arc<Mutex<HashMap<String, usize>>>,
     registry_lock: Arc<Mutex<()>>,
+    // Single shared GPU gate serializing VLM, Whisper, and SD subprocesses within <= 6 GB VRAM.
+    vram_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Shared platform service managing downloadable third-party `llama.cpp` runtime extension packs,
@@ -288,8 +290,15 @@ impl RuntimeManager {
                 active_downloads: Arc::new(Mutex::new(HashMap::new())),
                 active_leases: Arc::new(Mutex::new(HashMap::new())),
                 registry_lock: Arc::new(Mutex::new(())),
+                vram_gate: Arc::new(tokio::sync::Mutex::new(())),
             }),
         }
+    }
+
+    /// Returns the shared GPU VRAM serialization gate shared by `vlm_runtime`, `whisper_runtime`,
+    /// and `sd_runtime` so concurrent jobs never stack GPU runtimes above `6 GB` VRAM.
+    pub fn vram_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.inner.vram_gate)
     }
 
     /// Returns the root directory storing runtime extension packs (`$APPDATA/runtimes/`).
@@ -324,6 +333,20 @@ impl RuntimeManager {
         channel: Option<RuntimeChannel>,
         active_runtime_id: Option<&str>,
     ) -> Result<Vec<RuntimePackInfo>, AppError> {
+        let mut active_map = std::collections::BTreeMap::new();
+        if let Some(id) = active_runtime_id {
+            active_map.insert(RuntimeFormat::Gguf.as_str().to_string(), id.to_string());
+        }
+        self.list_runtimes_with_active_map(channel, &active_map)
+    }
+
+    /// Lists all runtime packs for `channel` (defaults to `Stable`), resolving each pack's
+    /// `is_active` flag against its own `format` key in `active_runtimes`.
+    pub fn list_runtimes_with_active_map(
+        &self,
+        channel: Option<RuntimeChannel>,
+        active_runtimes: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Vec<RuntimePackInfo>, AppError> {
         let target_channel = channel.unwrap_or(RuntimeChannel::Stable);
         let resolved = self.load_effective_manifest()?;
         let survey = self.hardware_survey();
@@ -342,12 +365,15 @@ impl RuntimeManager {
             .iter()
             .filter(|item| item.channel == target_channel)
         {
+            let active_for_format = active_runtimes
+                .get(entry.format.as_str())
+                .map(String::as_str);
             results.push(build_runtime_pack_info(
                 entry,
                 &survey,
                 installed.runtimes.get(&entry.id),
                 active_downloads.get(&entry.id).map(|dl| dl.phase),
-                active_runtime_id,
+                active_for_format,
             ));
         }
 
@@ -364,11 +390,10 @@ impl RuntimeManager {
     ) -> Result<ResolvedRuntimeSelection, AppError> {
         let survey = self.hardware_survey();
         let recommended_backend = recommend_runtime_backend(&survey, settings.execution_provider);
-        let active_id = settings
-            .active_runtimes
-            .get(format.as_str())
-            .map(String::as_str);
-        let packs = self.list_runtimes(Some(settings.runtime_update_channel), active_id)?;
+        let packs = self.list_runtimes_with_active_map(
+            Some(settings.runtime_update_channel),
+            &settings.active_runtimes,
+        )?;
 
         let installed_compatible: Vec<RuntimePackInfo> = packs
             .into_iter()

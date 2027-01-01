@@ -159,6 +159,89 @@ pub fn render_blueprint_variant(
     })
 }
 
+/// Builds a clean scene prompt for optional `P1` `FLUX.2-klein-4B` generative rendering.
+/// Explicitly suppresses baked-in text so Konva vector headlines stay crisp in `Edit`.
+pub fn build_generative_prompt(
+    blueprint: &YtThumbnailBlueprint,
+    video_title: &str,
+    custom_instructions: &str,
+    aspect: YtCanvasAspect,
+) -> String {
+    let mood = match blueprint.color_grade {
+        YtColorGrade::Vibrant => "vibrant punchy studio lighting, saturated clean colors",
+        YtColorGrade::CinematicWarm => "cinematic warm golden key light, filmic depth of field",
+        YtColorGrade::HighContrast => {
+            "dramatic high contrast rim lighting, crisp subject separation"
+        }
+        YtColorGrade::CoolTech => "modern cool cyan-blue tech studio lighting, crisp bokeh",
+    };
+    let framing = match aspect {
+        YtCanvasAspect::Landscape16x9 => "widescreen 16:9 YouTube thumbnail background composition",
+        YtCanvasAspect::Portrait9x16 => "vertical 9:16 YouTube Shorts cover background composition",
+    };
+    let extra = custom_instructions.trim();
+    if extra.is_empty() {
+        format!(
+            "{framing} inspired by '{}', {mood}, ultra sharp focal subject, clean negative space, no text, no letters, no watermark",
+            video_title.trim()
+        )
+    } else {
+        format!(
+            "{framing} inspired by '{}', {mood}, {extra}, clean negative space, no text, no letters, no watermark",
+            video_title.trim()
+        )
+    }
+}
+
+/// Post-processes a raw image produced by `stable-diffusion.cpp` into exact `1280×720` (`16:9`)
+/// or `720×1280` (`9:16`) `< 2 MiB` mozjpeg output saved atomically (`FR-YT-05`, `FR-YT-07`).
+pub fn finalize_generated_variant(
+    generated_path: &Path,
+    blueprint: &YtThumbnailBlueprint,
+    aspect: YtCanvasAspect,
+    output_path: &Path,
+    index: usize,
+) -> Result<YtRenderedVariant, AppError> {
+    let rgb = open_validated_reader(generated_path)?
+        .decode()
+        .map_err(|err| {
+            AppError::ErrImageDecode(format!(
+                "Failed to decode generated thumbnail '{}': {err}",
+                generated_path.display()
+            ))
+        })?
+        .to_rgb8();
+
+    let (target_w, target_h) = aspect.dimensions();
+    let mut canvas = cover_resize_rgb(&rgb, target_w, target_h);
+    apply_accent_bar(&mut canvas, &blueprint.accent_hex);
+
+    let encoded = encode_thumbnail_under_2mb(&canvas)?;
+    write_bytes_atomically(output_path, &encoded)?;
+
+    let aspect_ratio = match aspect {
+        YtCanvasAspect::Landscape16x9 => "16:9".to_string(),
+        YtCanvasAspect::Portrait9x16 => "9:16".to_string(),
+    };
+
+    Ok(YtRenderedVariant {
+        id: format!("thumb-{}", index + 1),
+        index,
+        title: blueprint.headline.clone(),
+        headline: blueprint.headline.clone(),
+        output_path: output_path.to_string_lossy().into_owned(),
+        width: target_w,
+        height: target_h,
+        size_bytes: encoded.len() as u64,
+        aspect_ratio,
+        template_id: blueprint
+            .template_id
+            .frontend_template_id(aspect)
+            .to_string(),
+        blueprint: blueprint.clone(),
+    })
+}
+
 fn apply_accent_bar(canvas: &mut RgbImage, accent_hex: &str) {
     let Some((r, g, b)) = parse_hex_rgb(accent_hex) else {
         return;
@@ -174,7 +257,7 @@ fn apply_accent_bar(canvas: &mut RgbImage, accent_hex: &str) {
 
 fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
     let stripped = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
-    if stripped.len() != 6 {
+    if stripped.len() != 6 || !stripped.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&stripped[0..2], 16).ok()?;

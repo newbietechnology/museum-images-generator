@@ -13,10 +13,12 @@ use crate::services::job_queue::{JobQueue, ProgressEmitter};
 use crate::services::model_manager::ModelManager;
 use crate::services::model_manager::download::{DiskSpaceChecker, SystemDiskSpaceChecker};
 use crate::services::ort_runtime::{OrtRuntime, OrtSessionFactory};
+use crate::services::sd_runtime::{SdProcessRunner, SdRuntime};
 use crate::services::sidecar_yt::{
     ReqwestYtdlpReleaseClient, TauriShellSidecarRunner, YtSidecarRunner, update_ytdlp_binary,
 };
 use crate::services::vlm_runtime::{VlmProcessRunner, VlmRuntime};
+use crate::services::whisper_runtime::{WhisperProcessRunner, WhisperRuntime};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -86,6 +88,8 @@ pub struct YtAnalyzeEnqueueContext<'a> {
     pub model_manager: &'a ModelManager,
     pub ort_runtime: &'a OrtRuntime,
     pub vlm_runtime: &'a VlmRuntime,
+    pub whisper_runtime: &'a WhisperRuntime,
+    pub sd_runtime: &'a SdRuntime,
     pub session_store: &'a YtSessionStore,
 }
 
@@ -109,17 +113,19 @@ pub fn enqueue_yt_analyze_job(
             model_manager: ctx.model_manager.clone(),
             ort_runtime: ctx.ort_runtime.clone(),
             vlm_runtime: ctx.vlm_runtime.clone(),
+            whisper_runtime: Some(ctx.whisper_runtime.clone()),
+            sd_runtime: Some(ctx.sd_runtime.clone()),
             session_store: ctx.session_store.clone(),
         },
     )
 }
 
 /// Generic `JobKind::YtAnalyze` enqueue helper decoupled from `AppHandle` for offline integration tests.
-pub fn enqueue_yt_analyze_job_with_deps<S, F, R, D>(
+pub fn enqueue_yt_analyze_job_with_deps<S, F, R, D, W, G>(
     queue: &JobQueue,
     payload: JobPayload,
     emitter: Arc<dyn ProgressEmitter>,
-    deps: YtJobDeps<S, F, R, D>,
+    deps: YtJobDeps<S, F, R, D, W, G>,
 ) -> Result<JobHandle, AppError>
 where
     S: YtSidecarRunner + 'static,
@@ -127,6 +133,8 @@ where
     F::Session: YuNetFaceSession + ThumbnailFaceOrtSession,
     R: VlmProcessRunner + 'static,
     D: DiskSpaceChecker + 'static,
+    W: WhisperProcessRunner + 'static,
+    G: SdProcessRunner + 'static,
 {
     validate_yt_analyze_payload(&payload)?;
     queue.enqueue_with_runner(
