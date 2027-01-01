@@ -1197,7 +1197,6 @@ fn is_model_graph_error(reason: &str) -> bool {
         || lower.contains("unsupported model ir version")
         || lower.contains("no opset import")
         || lower.contains("unknown domain")
-        || lower.contains("failed to load model")
 }
 
 fn log_model_graph_error(model_id: &str, provider: ActiveExecutionProvider, reason: &str) {

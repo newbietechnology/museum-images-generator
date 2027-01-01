@@ -18,8 +18,8 @@ use museum_image_generator_lib::services::runtime_manager::{
 };
 use museum_image_generator_lib::services::vlm_runtime::{
     MAX_VLM_IMAGE_WIDTH, MAX_VLM_VRAM_BUDGET_MB, VlmInferenceRequest, VlmModelTier,
-    VlmProcessInvocation, VlmProcessOutput, VlmProcessRunner, VlmRuntimeCore, compute_vlm_budget,
-    resolve_mmproj_path,
+    VlmProcessInvocation, VlmProcessOutput, VlmProcessRunner, VlmRuntimeCore, build_llama_cli_args,
+    compute_vlm_budget, parse_llama_list_devices_has_gpu, resolve_mmproj_path,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -698,4 +698,315 @@ async fn infer_honors_cancellation_and_releases_active_session_immediately() {
     let err = handle.await.expect("join").expect_err("must cancel");
     assert!(matches!(err, AppError::ErrCancelled), "got {err:?}");
     assert_eq!(vlm.active_sessions(), 0);
+}
+
+#[test]
+fn build_llama_cli_args_uses_single_turn_for_text_and_mmproj_offload_for_multimodal() {
+    let model = Path::new("C:\\models\\smolvlm2-2-2b-instruct-gguf.gguf");
+    let mmproj = Path::new("C:\\models\\mmproj-smolvlm2-2-2b.gguf");
+    let img = vec![PathBuf::from("C:\\tmp\\frame.jpg")];
+    let gpu_budget = compute_vlm_budget(
+        VlmModelTier::SmolVlm2_2_2B,
+        RuntimeBackendType::Vulkan,
+        ExecutionProvider::Auto,
+        PerformanceProfile::Balanced,
+        16_384,
+        8,
+        512,
+    );
+    let cpu_budget = compute_vlm_budget(
+        VlmModelTier::SmolVlm2_2_2B,
+        RuntimeBackendType::Cpu,
+        ExecutionProvider::Cpu,
+        PerformanceProfile::Balanced,
+        0,
+        8,
+        512,
+    );
+
+    let text_args = build_llama_cli_args(model, None, &[], "Sys", "User", gpu_budget, 0.3);
+    assert!(text_args.iter().any(|a| a == "--single-turn"));
+    assert!(text_args.iter().any(|a| a == "--no-display-prompt"));
+    assert!(
+        !text_args.iter().any(|a| a == "-no-cnv"),
+        "llama-cli b13718 removed -no-cnv"
+    );
+
+    let mm_gpu_args =
+        build_llama_cli_args(model, Some(mmproj), &img, "Sys", "User", gpu_budget, 0.3);
+    assert!(mm_gpu_args.iter().any(|a| a == "--mmproj-offload"));
+    assert!(
+        !mm_gpu_args
+            .iter()
+            .any(|a| a == "--no-display-prompt" || a == "-no-cnv" || a == "--single-turn"),
+        "llama-mtmd-cli rejects --no-display-prompt and -no-cnv"
+    );
+
+    let mm_cpu_args =
+        build_llama_cli_args(model, Some(mmproj), &img, "Sys", "User", cpu_budget, 0.3);
+    assert!(mm_cpu_args.iter().any(|a| a == "--no-mmproj-offload"));
+
+    assert!(!parse_llama_list_devices_has_gpu(
+        "Available devices:\n  (none)\n"
+    ));
+    assert!(!parse_llama_list_devices_has_gpu(
+        "Available devices:\n  CPU: x86_64\n"
+    ));
+    assert!(parse_llama_list_devices_has_gpu(
+        "Available devices:\n  Vulkan0: AMD Radeon RX 9060 XT (16304 MiB, 15419 MiB free)\n"
+    ));
+}
+
+#[tokio::test]
+async fn infer_promotes_zero_device_rocm_pack_to_working_vulkan_gpu_pack() {
+    struct ProbingRunner {
+        calls: Arc<Mutex<Vec<VlmProcessInvocation>>>,
+    }
+
+    impl VlmProcessRunner for ProbingRunner {
+        fn run(
+            &self,
+            invocation: VlmProcessInvocation,
+            _cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<VlmProcessOutput, AppError>> + Send>> {
+            let calls = Arc::clone(&self.calls);
+            Box::pin(async move {
+                calls.lock().expect("lock calls").push(invocation);
+                Ok(VlmProcessOutput {
+                    status_code: 0,
+                    stdout: r#"{"concepts":[]}"#.to_string(),
+                    stderr: String::new(),
+                })
+            })
+        }
+
+        fn has_gpu_device(
+            &self,
+            _binary_path: &Path,
+            working_dir: &Path,
+            _cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send>> {
+            let dir_str = working_dir.to_string_lossy().to_ascii_lowercase();
+            let has_gpu = dir_str.contains("llama-cpp-vulkan");
+            Box::pin(async move { Some(has_gpu) })
+        }
+    }
+
+    let dir = TempDirGuard::new("vlm_gpu_switch");
+    let settings_path = dir.path().join("settings.json");
+    let models_dir = dir.path().join("models");
+    let runtimes_dir = dir.path().join("runtimes");
+    fs::create_dir_all(&models_dir).expect("create models dir");
+    fs::create_dir_all(&runtimes_dir).expect("create runtimes dir");
+
+    let config = ConfigStore::with_defaults(settings_path);
+    let mut active_runtimes = BTreeMap::new();
+    active_runtimes.insert("gguf".to_string(), "llama-cpp-rocm-win-x64".to_string());
+    config
+        .update(PartialAppSettings {
+            execution_provider: Some(ExecutionProvider::Auto),
+            model_storage_dir: Some(Some(models_dir.to_string_lossy().into_owned())),
+            active_runtimes: Some(active_runtimes),
+            ..PartialAppSettings::default()
+        })
+        .expect("update config");
+
+    fs::write(
+        models_dir.join("smolvlm2-2-2b-instruct-gguf.gguf"),
+        b"GGUF-stub",
+    )
+    .expect("write smolvlm2 stub");
+    install_fake_runtime_pack(&runtimes_dir, "llama-cpp-rocm-win-x64", "b13718");
+    install_fake_runtime_pack(&runtimes_dir, "llama-cpp-vulkan-win-x64", "b13718");
+
+    let amd_hardware = HardwareSurvey {
+        os: "windows".to_string(),
+        cpu: CpuInfo {
+            name: "AMD Ryzen".to_string(),
+            arch: "x86_64".to_string(),
+            logical_cores: 12,
+            simd_features: vec!["x86_64".to_string(), "avx".to_string(), "avx2".to_string()],
+            compatible: true,
+        },
+        ram_mb: Some(32_768),
+        vram_mb: Some(16_304),
+        gpus: vec![GpuInfo {
+            name: "AMD Radeon RX 9060 XT".to_string(),
+            vendor: GpuVendor::Amd,
+            vram_mb: Some(16_304),
+            hardware_accelerated: true,
+            adapter_index: Some(0),
+        }],
+        directml_available: true,
+        recommended_provider: ExecutionProvider::Auto,
+    };
+
+    let manifest = RuntimeManifest {
+        manifest_version: 2,
+        updated_at: "2026-12-26T10:00:00Z".to_string(),
+        runtimes: vec![
+            RuntimeManifestEntry {
+                id: "llama-cpp-rocm-win-x64".to_string(),
+                name: "ROCm llama.cpp".to_string(),
+                format: RuntimeFormat::Gguf,
+                backend_type: RuntimeBackendType::Rocm,
+                channel: RuntimeChannel::Stable,
+                version: "b13718".to_string(),
+                description: "ROCm".to_string(),
+                release_notes: "notes".to_string(),
+                url: "https://example.com/rocm.zip".to_string(),
+                sha256: "c".repeat(64),
+                size_bytes: 2048,
+                license: "MIT".to_string(),
+                archive_filename: "rocm.zip".to_string(),
+                entrypoint_binary: "llama-server.exe".to_string(),
+                required_simd: vec!["x86_64".to_string()],
+                min_vram_mb: 4096,
+            },
+            RuntimeManifestEntry {
+                id: "llama-cpp-vulkan-win-x64".to_string(),
+                name: "Vulkan llama.cpp".to_string(),
+                format: RuntimeFormat::Gguf,
+                backend_type: RuntimeBackendType::Vulkan,
+                channel: RuntimeChannel::Stable,
+                version: "b13718".to_string(),
+                description: "Vulkan".to_string(),
+                release_notes: "notes".to_string(),
+                url: "https://example.com/vulkan.zip".to_string(),
+                sha256: "d".repeat(64),
+                size_bytes: 2048,
+                license: "MIT".to_string(),
+                archive_filename: "vulkan.zip".to_string(),
+                entrypoint_binary: "llama-server.exe".to_string(),
+                required_simd: vec!["x86_64".to_string()],
+                min_vram_mb: 2048,
+            },
+        ],
+    };
+
+    let model_manager = ModelManager::new(
+        config.clone(),
+        models_dir,
+        Arc::new(NoopModelDownloadEmitter),
+    );
+    let runtime_manager = RuntimeManager::with_dependencies(
+        runtimes_dir,
+        RuntimeManagerDependencies {
+            manifest_override: Some(manifest),
+            hardware_override: Some(amd_hardware),
+            disk_checker: Arc::new(SystemDiskSpaceChecker),
+            emitter: Arc::new(NoopRuntimeDownloadEmitter),
+            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
+            http_client: reqwest::Client::new(),
+        },
+    );
+
+    let runner = Arc::new(ProbingRunner {
+        calls: Arc::new(Mutex::new(Vec::new())),
+    });
+    let vlm =
+        VlmRuntimeCore::with_runner(config, model_manager, runtime_manager, Arc::clone(&runner));
+
+    let out = vlm
+        .infer(
+            &VlmInferenceRequest {
+                model_id: Some("smolvlm2-2-2b-instruct-gguf".to_string()),
+                system_prompt: "JSON only".to_string(),
+                user_prompt: "Analyze".to_string(),
+                image_paths: Vec::new(),
+                max_tokens: 256,
+                temperature: 0.3,
+                timeout: Duration::from_secs(30),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("should switch from 0-device ROCm to Vulkan GPU pack");
+
+    assert_eq!(out.runtime_id, "llama-cpp-vulkan-win-x64");
+    assert_eq!(out.backend_type, RuntimeBackendType::Vulkan);
+    assert!(!out.used_cpu_fallback);
+    assert_eq!(out.budget.gpu_layers, 99);
+}
+
+#[tokio::test]
+async fn infer_never_returns_err_gpu_execution_for_cpu_or_cli_flag_errors() {
+    let dir = TempDirGuard::new("vlm_non_gpu_errors");
+    let (cpu_cfg, cpu_mm, cpu_rm) = setup_test_services(
+        dir.path(),
+        true,
+        false,
+        &["llama-cpp-cpu-win-x64"],
+        0,
+        ExecutionProvider::Cpu,
+    );
+    let cpu_runner = Arc::new(RecordingRunner::with_responses(vec![Ok(
+        VlmProcessOutput {
+            status_code: 1,
+            stdout: String::new(),
+            stderr: "model file truncated".to_string(),
+        },
+    )]));
+    let cpu_vlm = VlmRuntimeCore::with_runner(cpu_cfg, cpu_mm, cpu_rm, cpu_runner);
+    let cpu_err = cpu_vlm
+        .infer(
+            &VlmInferenceRequest {
+                model_id: None,
+                system_prompt: "JSON".to_string(),
+                user_prompt: "Titles".to_string(),
+                image_paths: Vec::new(),
+                max_tokens: 128,
+                temperature: 0.3,
+                timeout: Duration::from_secs(30),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .expect_err("CPU failure must fail");
+    assert!(
+        matches!(cpu_err, AppError::ErrValidation(_)),
+        "CPU failure must not be mislabeled as ErrGpuExecution, got {cpu_err:?}"
+    );
+
+    let dir2 = TempDirGuard::new("vlm_cli_flag_err");
+    let (auto_cfg, auto_mm, auto_rm) = setup_test_services(
+        dir2.path(),
+        true,
+        false,
+        &["llama-cpp-cuda-win-x64", "llama-cpp-cpu-win-x64"],
+        6144,
+        ExecutionProvider::Auto,
+    );
+    let cli_runner = Arc::new(RecordingRunner::with_responses(vec![Ok(
+        VlmProcessOutput {
+            status_code: 1,
+            stdout: String::new(),
+            stderr: "error: invalid argument: -no-cnv".to_string(),
+        },
+    )]));
+    let auto_vlm = VlmRuntimeCore::with_runner(auto_cfg, auto_mm, auto_rm, Arc::clone(&cli_runner));
+    let cli_err = auto_vlm
+        .infer(
+            &VlmInferenceRequest {
+                model_id: None,
+                system_prompt: "JSON".to_string(),
+                user_prompt: "Titles".to_string(),
+                image_paths: Vec::new(),
+                max_tokens: 128,
+                temperature: 0.3,
+                timeout: Duration::from_secs(30),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .expect_err("invalid CLI flag must fail");
+    assert!(
+        matches!(cli_err, AppError::ErrValidation(_)),
+        "CLI argument error must return ErrValidation (not ErrGpuExecution), got {cli_err:?}"
+    );
+    assert_eq!(
+        cli_runner.calls.lock().expect("lock calls").len(),
+        1,
+        "invalid CLI flag must not waste a CPU fallback retry"
+    );
 }

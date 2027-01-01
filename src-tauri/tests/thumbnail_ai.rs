@@ -1657,3 +1657,40 @@ fn test_score_and_rank_frames_uses_consistent_weights_on_yunet_runtime_failure()
     assert!(result.candidates[0].composite_score > 0.80);
     assert_eq!(result.candidates[0].index, 0);
 }
+
+#[test]
+fn test_prepare_user_face_falls_back_to_oval_on_cutout_runtime_error() {
+    let temp = TempTestDir::new("face-cutout-fail");
+    // Corrupt ONNX bytes trigger a provider load failure on birefnet-lite; prepare_user_face
+    // must degrade cleanly to a feathered oval instead of failing /thumbnail.
+    let (cfg, mm, runtime) = setup_test_runtime_with_models(
+        temp.path(),
+        vec![(
+            "birefnet-lite",
+            ModelFeature::RemoveBg,
+            b"not-valid-onnx".to_vec(),
+        )],
+    );
+    let face_path = temp.path().join("face.png");
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(600, 600, Rgb([210, 170, 145])))
+        .save_with_format(&face_path, ImageFormat::Png)
+        .expect("save face");
+
+    let prepared = prepare_user_face(
+        &face_path,
+        YtCanvasAspect::Landscape16x9,
+        &cfg,
+        &mm,
+        &runtime,
+        &CancellationToken::new(),
+    )
+    .expect("cutout ONNX failure must degrade cleanly to feathered oval");
+
+    assert!(prepared.metadata.used_oval_fallback);
+    assert!(
+        prepared
+            .warnings
+            .contains(&YtFaceWarning::CutoutModelMissingFallback)
+    );
+    assert_eq!(prepared.cutout_rgba.dimensions(), (600, 600));
+}

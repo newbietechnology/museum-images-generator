@@ -41,7 +41,7 @@
 
 ## 2. Event Contracts
 
-- **`job://progress`**: Emits `JobProgressEvent` (matching [Frontend State & IPC](../frontend/state-and-ipc.md)) on start, per batch item, per upscaling tile, on `/thumbnail` stage transition (`downloading_video` → `scanning_frames` → `extracting_context` → `scoring_frames` → `analyzing_vlm` → `harmonizing_face` → `rendering_variants` / `ai_editing`), and on terminal state (`completed` / `failed` / `cancelled`). *(Thumbnail generation & `Edit With AI` jobs run through `enqueue_job`; saving selected result(s) reuses atomic `save_images` with `AutoRename`.)*
+- **`job://progress`**: Emits `JobProgressEvent` (matching [Frontend State & IPC](../frontend/state-and-ipc.md)) on start, per batch item, per upscaling tile, on `/thumbnail` stage transition (`downloading_video` → `scanning_frames` → `extracting_context` → `scoring_frames` → `analyzing_vlm` → `harmonizing_face` → `rendering_variants` / `ai_editing`), and on terminal state (`completed` / `failed` / `cancelled`). *(Thumbnail generation & `Edit With AI` jobs run through `enqueue_job` with single-item `inputs: [normalizedUrl]` and optional `options.face_path`; `vlm_runtime` uses `llama.cpp` `b13718` flags (`--single-turn`, text-only `--no-display-prompt`, `--mmproj-offload`/`--no-mmproj-offload`), promotes `0`-device GPU packs to installed Vulkan packs via `--list-devices`, and scopes `ErrGpuExecution` strictly to real GPU-backend failures while mapping CPU/fallback/CLI-argument failures to `ErrValidation`; ONNX `Auto` fallback degrades to CPU or feathered-oval face cutout without surfacing `ErrGpuExecution`; saving selected result(s) reuses atomic `save_images` with `AutoRename`.)*
 - **`model://download-progress`**:
   ```json
   {

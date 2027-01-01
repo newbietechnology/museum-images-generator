@@ -2,7 +2,9 @@ use crate::model::catalog::{ModelFeature, ModelFormat, ModelInfo, ModelInstallSt
 use crate::model::error::AppError;
 use crate::model::image::RgbColor;
 use crate::model::provider::ExecutionProvider;
-use crate::model::runtime::{RuntimeBackendType, RuntimeFormat};
+use crate::model::runtime::{
+    RuntimeBackendType, RuntimeCompatibility, RuntimeFormat, RuntimeInstallStatus,
+};
 use crate::model::settings::{AppSettings, PerformanceProfile};
 use crate::services::config_store::ConfigStore;
 use crate::services::image_ops::{ExtractedMetadata, encode_jpeg_mozjpeg, open_validated_reader};
@@ -236,6 +238,42 @@ pub trait VlmProcessRunner: Send + Sync + 'static {
         invocation: VlmProcessInvocation,
         cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<VlmProcessOutput, AppError>> + Send>>;
+
+    /// Optional non-blocking probe checking whether a GPU runtime pack exposes at least one
+    /// hardware GPU device (`--list-devices`). Returns `None` when probing is not supported.
+    fn has_gpu_device(
+        &self,
+        _binary_path: &Path,
+        _working_dir: &Path,
+        _cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send>> {
+        Box::pin(async { None })
+    }
+}
+
+/// Parses `llama-cli --list-devices` output and returns `true` when at least one non-CPU GPU
+/// device is listed (returns `false` for empty output or `Available devices: (none)`).
+pub fn parse_llama_list_devices_has_gpu(output: &str) -> bool {
+    let mut after_header = false;
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("available devices") {
+            after_header = true;
+            continue;
+        }
+        if !after_header || !line.contains(':') {
+            continue;
+        }
+        if lower.starts_with("cpu") || lower.starts_with("warning") || lower.starts_with("error") {
+            continue;
+        }
+        return true;
+    }
+    false
 }
 
 /// Production one-shot `llama.cpp` subprocess runner (zero HTTP/localhost servers, immediate
@@ -257,8 +295,33 @@ impl VlmProcessRunner for LocalLlamaProcessRunner {
             tokio::task::spawn_blocking(move || run_blocking_llama_process(invocation, cancel))
                 .await
                 .map_err(|err| {
-                    AppError::ErrGpuExecution(format!("VLM worker thread failed: {err}"))
+                    AppError::ErrValidation(format!("VLM worker thread failed: {err}"))
                 })?
+        })
+    }
+
+    fn has_gpu_device(
+        &self,
+        binary_path: &Path,
+        working_dir: &Path,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send>> {
+        let invocation = VlmProcessInvocation {
+            binary_path: binary_path.to_path_buf(),
+            working_dir: working_dir.to_path_buf(),
+            args: vec!["--list-devices".to_string()],
+            timeout: Duration::from_secs(5),
+        };
+        let fut = self.run(invocation, cancel);
+        Box::pin(async move {
+            let out = fut.await.ok()?;
+            if out.status_code != 0 {
+                return None;
+            }
+            Some(parse_llama_list_devices_has_gpu(&format!(
+                "{}\n{}",
+                out.stdout, out.stderr
+            )))
         })
     }
 }
@@ -320,7 +383,7 @@ fn run_blocking_llama_process(
     }
 
     let mut child = command.spawn().map_err(|err| {
-        AppError::ErrGpuExecution(format!(
+        AppError::ErrValidation(format!(
             "Failed to launch local llama.cpp binary '{}': {err}",
             invocation.binary_path.display()
         ))
@@ -354,7 +417,7 @@ fn run_blocking_llama_process(
             let _ = child.wait();
             let _ = stdout_handle.join();
             let _ = stderr_handle.join();
-            return Err(AppError::ErrGpuExecution(format!(
+            return Err(AppError::ErrValidation(format!(
                 "Local llama.cpp inference timed out after {}s",
                 invocation.timeout.as_secs()
             )));
@@ -369,7 +432,7 @@ fn run_blocking_llama_process(
                 let _ = child.wait();
                 let _ = stdout_handle.join();
                 let _ = stderr_handle.join();
-                return Err(AppError::ErrGpuExecution(format!(
+                return Err(AppError::ErrValidation(format!(
                     "Failed waiting on local llama.cpp process: {err}"
                 )));
             }
@@ -501,7 +564,7 @@ pub fn resolve_llama_cli_binary(
 }
 
 /// Builds bounded one-shot `llama.cpp` CLI arguments (`-m`, optional `--mmproj`/`--image`,
-/// `-c`, `-ngl`, `-t`, `-n`, `--temp`, `--no-display-prompt`).
+/// `-c`, `-ngl`, `-t`, `-n`, `--temp`, `--single-turn` for text-only `llama-cli`).
 pub fn build_llama_cli_args(
     model_path: &Path,
     mmproj_path: Option<&Path>,
@@ -526,7 +589,6 @@ pub fn build_llama_cli_args(
         format!("{:.2}", temperature.clamp(0.0, 1.5)),
         "--top-p".to_string(),
         "0.90".to_string(),
-        "--no-display-prompt".to_string(),
         "--log-disable".to_string(),
     ];
 
@@ -535,12 +597,18 @@ pub fn build_llama_cli_args(
     {
         args.push("--mmproj".to_string());
         args.push(mmproj.to_string_lossy().into_owned());
+        args.push(if budget.gpu_layers > 0 {
+            "--mmproj-offload".to_string()
+        } else {
+            "--no-mmproj-offload".to_string()
+        });
         for image_path in prepared_images {
             args.push("--image".to_string());
             args.push(image_path.to_string_lossy().into_owned());
         }
     } else {
-        args.push("-no-cnv".to_string());
+        args.push("--no-display-prompt".to_string());
+        args.push("--single-turn".to_string());
     }
 
     let trimmed_system = system_prompt.trim();
@@ -769,9 +837,9 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
             .inner
             .runtime_manager
             .resolve_active_runtime(RuntimeFormat::Gguf, &settings)?;
-        let primary_runtime_id = runtime_selection.pack.id.clone();
-        let primary_backend = runtime_selection.pack.backend_type;
-        let _primary_runtime_lease = self
+        let mut primary_runtime_id = runtime_selection.pack.id.clone();
+        let mut primary_backend = runtime_selection.pack.backend_type;
+        let mut _primary_runtime_lease = self
             .inner
             .runtime_manager
             .acquire_lease(&primary_runtime_id)?;
@@ -785,15 +853,6 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
         let logical_cores = thread::available_parallelism()
             .map(usize::from)
             .unwrap_or(4);
-        let budget = compute_vlm_budget(
-            tier,
-            primary_backend,
-            settings.execution_provider,
-            settings.performance_profile,
-            survey.vram_mb.unwrap_or(0),
-            logical_cores,
-            request.max_tokens,
-        );
 
         let mmproj_path = if request.image_paths.is_empty() {
             None
@@ -814,7 +873,10 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
         };
 
         let prepared_images = if mmproj_path.is_some() {
-            prepare_vlm_images(&request.image_paths, budget.max_images)?
+            prepare_vlm_images(
+                &request.image_paths,
+                tier.max_images(settings.performance_profile),
+            )?
         } else {
             VlmPreparedImagesGuard {
                 temp_dir: PathBuf::new(),
@@ -823,20 +885,109 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
         };
         let used_multimodal = mmproj_path.is_some() && !prepared_images.image_paths.is_empty();
 
-        let installed_dir = runtime_selection
+        let mut installed_dir = runtime_selection
             .pack
             .installed_path
             .as_deref()
             .map(PathBuf::from)
             .ok_or_else(|| AppError::ErrModelMissing(primary_runtime_id.clone()))?;
-        let entrypoint_path = runtime_selection
+        let mut entrypoint_path = runtime_selection
             .pack
             .entrypoint_path
             .as_deref()
             .map(PathBuf::from)
             .ok_or_else(|| AppError::ErrModelMissing(primary_runtime_id.clone()))?;
-        let primary_binary =
+        let mut primary_binary =
             resolve_llama_cli_binary(&installed_dir, &entrypoint_path, used_multimodal)?;
+
+        // If the selected GPU pack reports zero usable devices (e.g. ROCm on an unsupported
+        // Windows GPU), switch to an installed compatible GPU pack (e.g. Vulkan) that exposes one.
+        if settings.execution_provider != ExecutionProvider::Cpu
+            && primary_backend != RuntimeBackendType::Cpu
+            && self
+                .inner
+                .runner
+                .has_gpu_device(&primary_binary, &installed_dir, cancel.clone())
+                .await
+                == Some(false)
+            && let Ok(packs) = self
+                .inner
+                .runtime_manager
+                .list_runtimes(Some(settings.runtime_update_channel), None)
+        {
+            let mut alternatives: Vec<_> = packs
+                .into_iter()
+                .filter(|pack| {
+                    pack.format == RuntimeFormat::Gguf
+                        && pack.id != primary_runtime_id
+                        && pack.backend_type != RuntimeBackendType::Cpu
+                        && pack.compatibility == RuntimeCompatibility::Compatible
+                        && matches!(
+                            pack.status,
+                            RuntimeInstallStatus::Installed | RuntimeInstallStatus::UpdateAvailable
+                        )
+                        && pack.installed_path.is_some()
+                        && pack.entrypoint_path.is_some()
+                })
+                .collect();
+            alternatives.sort_by_key(|pack| {
+                if pack.backend_type == RuntimeBackendType::Vulkan {
+                    0u8
+                } else {
+                    1u8
+                }
+            });
+
+            for alt in alternatives {
+                let Some(alt_dir) = alt.installed_path.as_deref().map(PathBuf::from) else {
+                    continue;
+                };
+                let Some(alt_entry) = alt.entrypoint_path.as_deref().map(PathBuf::from) else {
+                    continue;
+                };
+                let Ok(alt_bin) = resolve_llama_cli_binary(&alt_dir, &alt_entry, used_multimodal)
+                else {
+                    continue;
+                };
+                if self
+                    .inner
+                    .runner
+                    .has_gpu_device(&alt_bin, &alt_dir, cancel.clone())
+                    .await
+                    == Some(true)
+                    && let Ok(alt_lease) = self.inner.runtime_manager.acquire_lease(&alt.id)
+                {
+                    log_backend(
+                        LogLevel::Warn,
+                        "services::vlm_runtime",
+                        Some("/thumbnail"),
+                        &format!(
+                            "GPU VLM pack '{}' reported no GPU devices; switching to '{}' ({})",
+                            primary_runtime_id,
+                            alt.id,
+                            alt.backend_type.as_str()
+                        ),
+                    );
+                    primary_runtime_id = alt.id;
+                    primary_backend = alt.backend_type;
+                    installed_dir = alt_dir;
+                    entrypoint_path = alt_entry;
+                    primary_binary = alt_bin;
+                    _primary_runtime_lease = alt_lease;
+                    break;
+                }
+            }
+        }
+
+        let budget = compute_vlm_budget(
+            tier,
+            primary_backend,
+            settings.execution_provider,
+            settings.performance_profile,
+            survey.vram_mb.unwrap_or(0),
+            logical_cores,
+            request.max_tokens,
+        );
 
         let primary_args = build_llama_cli_args(
             &model_path,
@@ -875,12 +1026,14 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
                 let failure_detail = describe_vlm_failure(&primary_failure);
 
                 let can_retry_cpu = settings.execution_provider == ExecutionProvider::Auto
-                    && primary_backend != RuntimeBackendType::Cpu;
+                    && primary_backend != RuntimeBackendType::Cpu
+                    && !is_vlm_cli_error(&failure_detail);
 
                 if !can_retry_cpu {
-                    return Err(AppError::ErrGpuExecution(format!(
-                        "llama.cpp ({primary_runtime_id}) failed: {failure_detail}"
-                    )));
+                    return Err(classify_vlm_error(
+                        primary_backend,
+                        &format!("llama.cpp ({primary_runtime_id}) failed: {failure_detail}"),
+                    ));
                 }
 
                 log_backend(
@@ -962,7 +1115,7 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
 
                 if retry_out.status_code != 0 {
                     let retry_detail = sanitize_stderr_tail(&retry_out.stderr);
-                    return Err(AppError::ErrGpuExecution(format!(
+                    return Err(AppError::ErrValidation(format!(
                         "llama.cpp CPU fallback failed (exit {}): {retry_detail}",
                         retry_out.status_code
                     )));
@@ -1053,6 +1206,21 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
             .model_manager
             .resolve_installed_model_path(&chosen.id)?;
         Ok((chosen, path))
+    }
+}
+
+fn is_vlm_cli_error(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("invalid argument")
+        || lower.contains("unknown argument")
+        || lower.contains("missing argument")
+}
+
+fn classify_vlm_error(backend: RuntimeBackendType, detail: &str) -> AppError {
+    if backend == RuntimeBackendType::Cpu || is_vlm_cli_error(detail) {
+        AppError::ErrValidation(detail.to_string())
+    } else {
+        AppError::ErrGpuExecution(detail.to_string())
     }
 }
 

@@ -1107,3 +1107,54 @@ fn graph_shape_inference_error_returns_validation_and_degradation_is_scoped_per_
     assert_eq!(good_out.active_provider, ActiveExecutionProvider::DirectMl);
     assert!(!good_out.fallback_to_cpu);
 }
+
+#[test]
+fn auto_mode_falls_back_to_cpu_on_directml_failed_to_load_model_error() {
+    struct DmlLoadFailFactory;
+    impl OrtSessionFactory for DmlLoadFailFactory {
+        type Session = MockSession;
+
+        fn directml_supported(&self) -> bool {
+            true
+        }
+
+        fn create_session(
+            &self,
+            model_path: &Path,
+            provider: ActiveExecutionProvider,
+            _config: &OrtRuntimeConfig,
+        ) -> Result<Self::Session, String> {
+            if provider == ActiveExecutionProvider::DirectMl {
+                return Err(
+                    "Failed to load ONNX session (directml): Failed to load model on D3D12 device"
+                        .to_string(),
+                );
+            }
+            Ok(MockSession {
+                model_path: model_path.to_path_buf(),
+                provider,
+                call_count: 0,
+            })
+        }
+    }
+
+    let payload = b"onnx-dml-load-fallback".to_vec();
+    let entry = manifest_entry("dml-load-model", ModelFormat::Onnx, &payload, true);
+    let (_temp, store, manager) = setup_test_env(vec![(entry, Some(payload))]);
+    let runtime = OrtRuntimeCore::with_factory(
+        store,
+        manager,
+        OrtRuntimeConfig::default(),
+        DmlLoadFailFactory,
+    );
+
+    let outcome = runtime
+        .run_session_with_provider(
+            "dml-load-model",
+            ExecutionProvider::Auto,
+            |s| Ok(s.provider),
+        )
+        .expect("Auto mode must fall back cleanly to CPU when DirectML fails to load model");
+    assert_eq!(outcome.active_provider, ActiveExecutionProvider::Cpu);
+    assert!(outcome.fallback_to_cpu);
+}

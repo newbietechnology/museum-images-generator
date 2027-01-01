@@ -492,7 +492,9 @@ fn sample_confident_neighbor_rgb(
 fn apply_alpha_box_feather(rgba: &mut [u8], width: usize, height: usize, radius: usize) {
     let len = width * height;
     let alpha_src: Vec<f32> = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .take(len)
         .map(|px| f32::from(px[3]))
         .collect();

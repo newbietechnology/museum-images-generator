@@ -47,8 +47,11 @@ const ALLOWED_YTDLP_RELEASE_HOSTS: &[&str] = &[
 /// Default upper bound for `yt-dlp` metadata extraction before aborting the child process.
 pub const METADATA_TIMEOUT_SECS: u64 = 30;
 
-/// Default upper bound for `yt-dlp` `<= 720p` video + captions download (`10 min`).
+/// Default upper bound for `yt-dlp` `<= 720p` video download (`10 min`).
 pub const DOWNLOAD_TIMEOUT_SECS: u64 = 600;
+
+/// Short upper bound for best-effort single-language `yt-dlp` caption download (`20 s`).
+pub const CAPTION_TIMEOUT_SECS: u64 = 20;
 
 /// Default upper bound for LGPL `ffmpeg` scene/interval frame scanning (`3 min`).
 pub const FFMPEG_SCAN_TIMEOUT_SECS: u64 = 180;
@@ -777,8 +780,9 @@ pub fn build_metadata_args(normalized_url: &str) -> Vec<String> {
     ]
 }
 
-/// Builds the hardened argument vector for controlled `<= max_height` (default `720p`) video
-/// and captions/subtitles download into `media_dir`.
+/// Builds the hardened argument vector for controlled `<= max_height` (default `720p`) video-only
+/// download into `media_dir` (captions are fetched separately as best-effort so subtitle rate
+/// limits cannot abort the video download).
 pub fn build_download_args(
     normalized_url: &str,
     media_dir: &Path,
@@ -811,12 +815,6 @@ pub fn build_download_args(
         format!(
             "download:{PROGRESS_TEMPLATE_PREFIX}%(progress._percent_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s"
         ),
-        "--write-subs".to_string(),
-        "--write-auto-subs".to_string(),
-        "--sub-langs".to_string(),
-        "en.*,id.*,en,id".to_string(),
-        "--sub-format".to_string(),
-        "vtt/srt/best".to_string(),
         "--output".to_string(),
         output_template,
     ];
@@ -837,6 +835,31 @@ pub fn build_download_args(
     args.push("--".to_string());
     args.push(normalized_url.to_string());
     args
+}
+
+/// Builds the hardened argument vector for best-effort, single-language caption download into
+/// `media_dir` without downloading the video stream.
+pub fn build_caption_args(normalized_url: &str, media_dir: &Path, sub_lang: &str) -> Vec<String> {
+    let output_template = media_dir
+        .join("video.%(ext)s")
+        .to_string_lossy()
+        .into_owned();
+
+    vec![
+        "--skip-download".to_string(),
+        "--no-playlist".to_string(),
+        "--no-warnings".to_string(),
+        "--write-subs".to_string(),
+        "--write-auto-subs".to_string(),
+        "--sub-langs".to_string(),
+        sub_lang.trim().to_string(),
+        "--sub-format".to_string(),
+        "vtt/srt/best".to_string(),
+        "--output".to_string(),
+        output_template,
+        "--".to_string(),
+        normalized_url.to_string(),
+    ]
 }
 
 /// Parses a `yt-dlp` progress output line into a normalized fraction in `0.0..=1.0`.
