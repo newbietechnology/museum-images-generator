@@ -40,7 +40,7 @@
 
 ## 4. YouTube Context VLM (`SmolVLM-500M` / `SmolVLM2-2.2B` / `Qwen3-VL-2B` / `Qwen3-VL-4B`)
 
-- **Input**: Top 6–10 heuristic/YuNet-scored scanned frames (resized to `512px` width) + video title + truncated description/chapters + condensed captions/transcript excerpt (max ~500 tokens) + optional user **Custom Instructions** + requested output count `N` (`1`–`10`) + `has_custom_face` boolean.
+- **Input**: Top 6–10 heuristic/YuNet-scored scanned frames (resized to `512px` width) + video title + truncated description/chapters + condensed YouTube captions excerpt (max ~500 tokens; no local audio transcription) + optional user **Custom Instructions** + requested output count `N` (`1`–`10`) + `has_custom_face` boolean.
 - **Prompt Template A — Multi-Output Thumbnail Blueprints (`process 4`)**:
   ```text
   System: You are a YouTube thumbnail strategist. Output valid JSON only.
@@ -83,8 +83,9 @@
      - Apply **CIELAB / Reinhard color & luminance transfer** (blended at `0.45–0.65` strength to preserve natural skin tones while removing warm/cool cast mismatch), shadow/highlight contrast matching, subtle directional rim-light matching the scene key light, and `1–2 px` edge-decontaminated feathered alpha compositing.
   4. **Deterministic Multi-Variant Render**: Render all `N` blueprints into `1280×720` preview/export rasters (and editable Konva layer trees for `Edit`).
 - **Optional `P1` Advanced Generative Mode (`FLUX.2-klein-4B` GGUF via `stable-diffusion.cpp`, `<= 6 GB` VRAM)**:
-  - Runs strictly **after** `llama.cpp` VLM and ONNX sessions are unloaded.
-  - Uses `black-forest-labs/FLUX.2-klein-4B` (`Q4_K_M` GGUF, **Apache-2.0**) with pruned `Qwen3-4B` GGUF text encoder, VAE tiling, and sequential CPU/GPU layer offloading (`mmap`) to keep peak VRAM within `4.8–5.8 GB` (`<= 6 GB`).
-  - Accepts selected video frame + harmonized user face reference + VLM-expanded custom instruction prompt to synthesize or re-edit pixel-level backgrounds/scenes (`process 4` & `Edit With AI`), then overlays crisp Konva vector headline typography so thumbnail text stays legible.
+  - Runs strictly **after** `llama.cpp` VLM and ONNX sessions are unloaded (`ensure_clean_vram_before_sd` + shared `runtime_manager.vram_gate()`).
+  - Uses curated `unsloth/FLUX.2-klein-4B-GGUF` (`flux-2-klein-4b-Q4_K_M.gguf`, **Apache-2.0**) with SHA-256-verified companions `Qwen/Qwen3-4B-GGUF` (`Qwen3-4B-Q4_K_M.gguf`, `--llm`) and `Comfy-Org/flux2-klein-4B` (`flux2-vae.safetensors`, `--vae`), invoking `sd-cli.exe` (`leejet/stable-diffusion.cpp` `master-1352-400a530`, `MIT`) with `--steps 4|6`, `--cfg-scale 1.0`, `--sampling-method euler`, `--vae-tiling`, `--offload-to-cpu`, and `--mmap` to keep peak VRAM within `4.8–5.8 GB` (`<= 6 GB`).
+  - **Runtime Ranking & Fallback (`runtime_manager.rs` & `sd_runtime.rs`)**: On Windows AMD GPUs, automatic `stable_diffusion` ranking prefers self-contained `Vulkan` (`sd-cpp-vulkan-win-x64`) over `ROCm` (`sd-cpp-rocm-win-x64`) unless `rocblas.dll`/`hipblas.dll` is present in the ROCm pack. If an explicitly selected GPU pack (`ROCm`/`CUDA`) fails at launch/loader time (e.g., Windows `0xC0000135` / `STATUS_DLL_NOT_FOUND`), `sd_runtime` automatically falls back to an installed `Vulkan` pack before falling back to `CPU` (`sd-cpp-cpu-win-x64`), returning `ErrGpuExecution` with the actual failing pack ID and exit code/stderr summary only if no fallback succeeds.
+  - Accepts selected video frame + optional harmonized user face reference (`-r`) + VLM/masked prompt to synthesize or re-edit pixels (`process 4` & `Edit With AI`); in masked `Edit With AI`, composites generated pixels strictly inside the feathered 1:1 logical brush/marquee mask over the base frame (`composite_masked_edit_rgb`) while preserving unselected pixels and Konva vector headline typography.
 
 [← Back to PRD Index](../README.md)

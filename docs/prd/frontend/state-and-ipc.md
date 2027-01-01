@@ -21,7 +21,7 @@
 
 ## 2. Typed IPC Client Layer & Event Payloads
 
-`src/lib/ipc/client.ts` wraps `@tauri-apps/api/core`'s `invoke` so every Rust `AppError` deserializes into a predictable `{ code, messageKey, details }` object mapped to Paraglide error messages.
+`src/lib/ipc/client.ts` wraps `@tauri-apps/api/core`'s `invoke` so every Rust `AppError` deserializes into a predictable `{ code, messageKey, message, recovery, details }` object mapped to Paraglide error messages, plus `extractIpcErrorDetail(details)` for surfacing optional sanitized backend error details in UI alerts (e.g., `ThumbnailComposerSidebar`).
 
 ### TypeScript Event Contract (`src/lib/types/ipc.ts`)
 
@@ -49,6 +49,7 @@ export interface JobProgressEvent {
   item_total: number;
   result?: Record<string, unknown> | null;
   error_code?: string | null;
+  error_message?: string | null;
 }
 ```
 
