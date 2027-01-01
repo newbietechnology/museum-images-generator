@@ -671,6 +671,10 @@ pub struct YtRenderedVariant {
     pub title: String,
     pub headline: String,
     pub output_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_layer_path: Option<String>,
     pub width: u32,
     pub height: u32,
     pub size_bytes: u64,

@@ -114,6 +114,9 @@ pub fn render_blueprint_variant(
         .to_rgb8();
 
     let (target_w, target_h) = aspect.dimensions();
+    let mut background_path: Option<String> = None;
+    let mut face_layer_path: Option<String> = None;
+
     let mut canvas = match (prepared_face, blueprint.face_placement.to_face_placement()) {
         (Some(face), Some(placement)) => {
             let harmonized =
@@ -125,6 +128,36 @@ pub fn render_blueprint_variant(
                 placement,
                 harmonization_cfg.height_fraction,
             )?;
+
+            // Emit clean background + harmonized face PNG alongside baked variant for editable FaceLayer.
+            if let Some(stem) = output_path.file_stem().and_then(|s| s.to_str()) {
+                let parent = output_path.parent().unwrap_or_else(|| Path::new("."));
+                let bg_out = parent.join(format!("{stem}_bg.jpg"));
+                let face_out = parent.join(format!("{stem}_face.png"));
+
+                let mut clean_bg = cover_resize_rgb(&bg_rgb, target_w, target_h);
+                apply_color_grade_rgb(&mut clean_bg, blueprint.color_grade);
+                apply_accent_bar(&mut clean_bg, &blueprint.accent_hex);
+                let bg_encoded = encode_thumbnail_under_2mb(&clean_bg)?;
+                write_bytes_atomically(&bg_out, &bg_encoded)?;
+
+                let mut face_png_bytes = Vec::new();
+                DynamicImage::ImageRgba8(harmonized)
+                    .write_to(
+                        &mut std::io::Cursor::new(&mut face_png_bytes),
+                        image::ImageFormat::Png,
+                    )
+                    .map_err(|err| {
+                        AppError::ErrOutputNotWritable(format!(
+                            "Failed to encode harmonized face layer PNG: {err}"
+                        ))
+                    })?;
+                write_bytes_atomically(&face_out, &face_png_bytes)?;
+
+                background_path = Some(bg_out.to_string_lossy().into_owned());
+                face_layer_path = Some(face_out.to_string_lossy().into_owned());
+            }
+
             composited
         }
         _ => cover_resize_rgb(&bg_rgb, target_w, target_h),
@@ -147,6 +180,8 @@ pub fn render_blueprint_variant(
         title: blueprint.headline.clone(),
         headline: blueprint.headline.clone(),
         output_path: output_path.to_string_lossy().into_owned(),
+        background_path,
+        face_layer_path,
         width: target_w,
         height: target_h,
         size_bytes: encoded.len() as u64,
@@ -230,6 +265,8 @@ pub fn finalize_generated_variant(
         title: blueprint.headline.clone(),
         headline: blueprint.headline.clone(),
         output_path: output_path.to_string_lossy().into_owned(),
+        background_path: None,
+        face_layer_path: None,
         width: target_w,
         height: target_h,
         size_bytes: encoded.len() as u64,

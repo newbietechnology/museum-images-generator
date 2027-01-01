@@ -584,6 +584,16 @@ fn render_blueprint_variant_outputs_exact_16x9_and_9x16_under_2mb_with_harmonize
     assert_eq!(v16.aspect_ratio, "16:9");
     assert!((v16.size_bytes as usize) < YT_MAX_EXPORT_BYTES);
     assert!(out_16x9.is_file());
+    let bg_16 = v16
+        .background_path
+        .as_deref()
+        .expect("16:9 variant with face should emit background_path");
+    let face_16 = v16
+        .face_layer_path
+        .as_deref()
+        .expect("16:9 variant with face should emit face_layer_path");
+    assert!(std::path::Path::new(bg_16).is_file());
+    assert!(std::path::Path::new(face_16).is_file());
 
     let out_9x16 = dir.path().join("variant_9x16.jpg");
     let v9 = render_blueprint_variant(
@@ -600,6 +610,20 @@ fn render_blueprint_variant_outputs_exact_16x9_and_9x16_under_2mb_with_harmonize
     assert_eq!(v9.aspect_ratio, "9:16");
     assert!((v9.size_bytes as usize) < YT_MAX_EXPORT_BYTES);
     assert!(out_9x16.is_file());
+
+    let out_no_face = dir.path().join("variant_no_face.jpg");
+    let v_no_face = render_blueprint_variant(
+        &frame_path,
+        &blueprint,
+        YtCanvasAspect::Landscape16x9,
+        None,
+        &YtFaceHarmonizationConfig::default(),
+        &out_no_face,
+        2,
+    )
+    .expect("render without face");
+    assert!(v_no_face.background_path.is_none());
+    assert!(v_no_face.face_layer_path.is_none());
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-import type { MaskToolMode } from "./erase";
+import type { MaskStroke, MaskToolMode } from "./erase";
 
 /**
  * Shared TypeScript types and constants for the `/thumbnail` 6-screen Paper flow
@@ -151,17 +151,155 @@ export interface ThumbnailAnalyzeOptions {
   readonly metadata?: YtMetadata | null;
 }
 
+export type YtBlueprintTemplateId =
+  | "bold_left"
+  | "bold_right"
+  | "split_reaction"
+  | "center_drama";
+
+export type YtBlueprintFacePlacement = "left" | "right" | "none";
+
+export type YtColorGrade =
+  | "vibrant"
+  | "cinematic_warm"
+  | "high_contrast"
+  | "cool_tech";
+
+export interface YtThumbnailBlueprint {
+  readonly frame_index: number;
+  readonly headline: string;
+  readonly template_id: YtBlueprintTemplateId;
+  readonly face_placement: YtBlueprintFacePlacement;
+  readonly color_grade: YtColorGrade;
+  readonly accent_hex: string;
+}
+
+export interface ThumbnailAiEditOptions {
+  readonly sessionId: string | null;
+  readonly blueprint: YtThumbnailBlueprint;
+  readonly previewPath: string;
+  readonly sourceFramePath?: string | null;
+  readonly instruction: string;
+  readonly aspectRatio: ThumbnailAspectRatio;
+  readonly language: string;
+  readonly hasCustomFace: boolean;
+}
+
+export interface ThumbnailAiEditResult {
+  readonly blueprint: YtThumbnailBlueprint;
+  readonly output_path: string | null;
+  readonly width: number;
+  readonly height: number;
+  readonly size_bytes: number;
+  readonly model_id: string | null;
+  readonly used_cpu_fallback: boolean;
+  readonly warnings: string[];
+}
+
+export type ThumbnailDisplayFont =
+  | "Inter Variable"
+  | "Impact"
+  | "Arial Black"
+  | "Georgia"
+  | "Trebuchet MS";
+
+export type ThumbnailTextAlign = "left" | "center" | "right";
+
+export type ThumbnailExportFormat = "jpg" | "png";
+
+export type ThumbnailComposerToolMode = "select" | MaskToolMode;
+
+export interface CoverCropRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly scale: number;
+}
+
+export interface ThumbnailHeadlineLayer {
+  readonly text: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly fontSize: number;
+  readonly fontFamily: ThumbnailDisplayFont;
+  readonly fill: string;
+  readonly stroke: string;
+  readonly strokeWidth: number;
+  readonly shadowBlur: number;
+  readonly align: ThumbnailTextAlign;
+  readonly uppercase: boolean;
+  readonly pillBg: string | null;
+  readonly behindSubject: boolean;
+}
+
+export interface ThumbnailFaceLayerState {
+  readonly path: string | null;
+  readonly src: string;
+  readonly visible: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly scale: number;
+  readonly flipX: boolean;
+  readonly rimLightStrength: number;
+}
+
+export interface ThumbnailColorAdjustments {
+  readonly grade: YtColorGrade;
+  readonly brightness: number;
+  readonly contrast: number;
+}
+
+export interface ThumbnailComposerSnapshot {
+  readonly backgroundPath: string;
+  readonly backgroundSrc: string;
+  readonly backgroundWidth: number;
+  readonly backgroundHeight: number;
+  readonly subjectPath: string | null;
+  readonly subjectSrc: string | null;
+  readonly subjectVisible: boolean;
+  readonly aspectRatio: ThumbnailAspectRatio;
+  readonly templateId: ThumbnailTemplateId;
+  readonly headline: ThumbnailHeadlineLayer;
+  readonly faceLayer: ThumbnailFaceLayerState | null;
+  readonly colorAdjustments: ThumbnailColorAdjustments;
+  readonly blueprint: YtThumbnailBlueprint;
+  readonly strokes: readonly MaskStroke[];
+  readonly passIndex: number;
+}
+
+export interface ThumbnailComposerHistory {
+  readonly entries: readonly ThumbnailComposerSnapshot[];
+  readonly index: number;
+}
+
+export interface ThumbnailExportArtifact {
+  readonly dataUrl: string;
+  readonly format: ThumbnailExportFormat;
+  readonly width: number;
+  readonly height: number;
+  readonly estimatedBytes: number;
+}
+
 export interface ThumbnailResultItem {
   readonly id: string;
   readonly index: number;
   readonly title: string;
   readonly output_path: string;
   readonly preview_src: string;
+  readonly background_path?: string;
+  readonly background_preview_src?: string;
+  readonly face_layer_path?: string;
+  readonly face_layer_preview_src?: string;
   readonly width: number;
   readonly height: number;
   readonly size_bytes: number;
   readonly aspect_ratio: ThumbnailAspectRatio;
   readonly template_id?: ThumbnailTemplateId;
+  readonly blueprint?: YtThumbnailBlueprint;
 }
 
 export interface ThumbnailAnalyzeJobResult {

@@ -11,6 +11,7 @@
     title: string;
     modeBadge?: string;
     batchCount?: number;
+    backLabel?: string;
     onBack?: () => void;
     banner?: Snippet;
     children: Snippet;
@@ -24,6 +25,7 @@
     title,
     modeBadge,
     batchCount,
+    backLabel,
     onBack,
     banner,
     children,
@@ -49,7 +51,7 @@
       {#if onBack}
         <Button type="button" variant="secondary" size="sm" onclick={onBack}>
           <ArrowLeft class="size-4" strokeWidth={1.75} aria-hidden="true" />
-          <span>{m.common_nav_back_home()}</span>
+          <span>{backLabel ?? m.common_nav_back_home()}</span>
         </Button>
       {:else}
         <Button href={resolve("/")} variant="secondary" size="sm">

@@ -76,6 +76,7 @@ export function useThumbnailWorkspace() {
   let emptyResultWarning = $state(false);
 
   let results = $state<ThumbnailResultItem[]>([]);
+  let sessionId = $state<string | null>(null);
   let usedVlmFallback = $state(false);
   let savingItemId = $state<string | null>(null);
   let isSavingAll = $state(false);
@@ -106,6 +107,10 @@ export function useThumbnailWorkspace() {
 
   const hasRemoveBgModel = $derived<boolean>(
     modelsStore.isFeatureReady("remove_bg"),
+  );
+
+  const hasInpaintModel = $derived<boolean>(
+    modelsStore.isFeatureReady("erase_object"),
   );
 
   const activeJob = $derived<JobProgressEvent | undefined>(
@@ -159,9 +164,16 @@ export function useThumbnailWorkspace() {
       return;
     }
 
+    sessionId = parsed.session_id;
     results = parsed.items.map((item) => ({
       ...item,
       preview_src: toAssetSrc(item.output_path),
+      ...(item.background_path
+        ? { background_preview_src: toAssetSrc(item.background_path) }
+        : {}),
+      ...(item.face_layer_path
+        ? { face_layer_preview_src: toAssetSrc(item.face_layer_path) }
+        : {}),
     }));
     usedVlmFallback = parsed.used_vlm_fallback || !hasVlmModel;
     emptyResultWarning = false;
@@ -499,6 +511,15 @@ export function useThumbnailWorkspace() {
     flowStep = results.length > 0 ? "result" : "url";
   }
 
+  function updateEditedResultItem(
+    itemId: string,
+    patch: Partial<ThumbnailResultItem>,
+  ): void {
+    results = results.map((entry) =>
+      entry.id === itemId ? { ...entry, ...patch } : entry,
+    );
+  }
+
   function startOver(): void {
     fetchRequestSeq += 1;
     faceRequestSeq += 1;
@@ -521,6 +542,7 @@ export function useThumbnailWorkspace() {
     jobError = null;
     emptyResultWarning = false;
     results = [];
+    sessionId = null;
     usedVlmFallback = false;
     savingItemId = null;
     isSavingAll = false;
@@ -588,6 +610,12 @@ export function useThumbnailWorkspace() {
     get hasRemoveBgModel() {
       return hasRemoveBgModel;
     },
+    get hasInpaintModel() {
+      return hasInpaintModel;
+    },
+    get sessionId() {
+      return sessionId;
+    },
     get activeJob() {
       return activeJob;
     },
@@ -644,6 +672,7 @@ export function useThumbnailWorkspace() {
     revealSavedPath,
     openEditor,
     closeEditor,
+    updateEditedResultItem,
     startOver,
   };
 }

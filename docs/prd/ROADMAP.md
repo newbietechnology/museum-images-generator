@@ -233,7 +233,7 @@ flowchart LR
 ### Frontend (Svelte)
 > **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [ui/canvas-konva-specs.md](./ui/canvas-konva-specs.md) · [ui/paper-mcp-workflow.md](./ui/paper-mcp-workflow.md) · [frontend/components-inventory.md](./frontend/components-inventory.md)
 - [x] **`M4-FE-01`** *(Frontend · 2.5d · dep: `M4-UX-01, M4-BE-01`)* — Build `/thumbnail` Paper-ordered stepper (`process 1` URL + ToS + quick official thumbs → `process 2` optional custom face → `process 3` custom instructions + output count `1–10` → `process 4` analyzing progress) and `result` rendered grid (`Save file` atomic `save_images` / `Edit`). `[FR-YT-01, FR-YT-04, FR-YT-06, FR-YT-07]`
-- [ ] **`M4-FE-02`** *(Frontend · 4.0d · dep: `M4-FE-01, M2-AI-02`)* — Build `ThumbnailComposer` (`Edit` screen: Konva `16:9` `1280×720` & `9:16` `720×1280`, `Edit With AI`, harmonized face layer, styled headlines, 1-click subject cutout, `Generate Video Title`, `< 2 MB` export). `[FR-YT-06, FR-YT-07]`
+- [x] **`M4-FE-02`** *(Frontend · 4.0d · dep: `M4-FE-01, M2-AI-02`)* — Build `ThumbnailComposer` (`Edit` screen: Konva `16:9` `1280×720` & `9:16` `720×1280`, `Edit With AI`, harmonized face layer, styled headlines, 1-click subject cutout, `Generate Video Title`, `< 2 MB` export). `[FR-YT-06, FR-YT-07]`
 
 ### QA & Verification
 > **Context**: [features/youtube-thumbnail.md](./features/youtube-thumbnail.md) · [testing/testing-strategy.md](./testing/testing-strategy.md)
