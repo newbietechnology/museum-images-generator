@@ -1,6 +1,5 @@
 use crate::model::catalog::{ModelFeature, ModelFormat, ModelInfo, ModelInstallStatus};
 use crate::model::error::AppError;
-use crate::model::provider::ExecutionProvider;
 use crate::model::runtime::{RuntimeBackendType, RuntimeFormat};
 use crate::model::settings::AppSettings;
 use crate::services::config_store::ConfigStore;
@@ -314,6 +313,10 @@ impl<R: WhisperProcessRunner> WhisperRuntimeCore<R> {
             .map(PathBuf::from)
             .ok_or_else(|| AppError::ErrModelMissing(active_runtime_id.clone()))?;
         let primary_binary = resolve_whisper_cli_binary(&installed_dir, &entrypoint_path)?;
+        let primary_working_dir = primary_binary
+            .parent()
+            .unwrap_or(&installed_dir)
+            .to_path_buf();
 
         let logical_cores = thread::available_parallelism()
             .map(usize::from)
@@ -322,8 +325,7 @@ impl<R: WhisperProcessRunner> WhisperRuntimeCore<R> {
             .performance_profile
             .budget(logical_cores)
             .max_cpu_threads;
-        let use_gpu = active_backend != RuntimeBackendType::Cpu
-            && settings.execution_provider != ExecutionProvider::Cpu;
+        let use_gpu = active_backend != RuntimeBackendType::Cpu;
 
         let _session_guard = ActiveSessionGuard::acquire(Arc::clone(&self.inner.active_sessions));
 
@@ -341,7 +343,7 @@ impl<R: WhisperProcessRunner> WhisperRuntimeCore<R> {
             .run(
                 WhisperProcessInvocation {
                     binary_path: primary_binary.clone(),
-                    working_dir: installed_dir.clone(),
+                    working_dir: primary_working_dir.clone(),
                     args: primary_args,
                     timeout: request.timeout,
                 },
@@ -368,7 +370,7 @@ impl<R: WhisperProcessRunner> WhisperRuntimeCore<R> {
         } else {
             let reason =
                 primary_failed_reason.unwrap_or_else(|| "unknown whisper.cpp error".to_string());
-            if use_gpu && settings.execution_provider == ExecutionProvider::Auto {
+            if use_gpu {
                 log_backend(
                     LogLevel::Warn,
                     "services::whisper_runtime",
@@ -377,29 +379,28 @@ impl<R: WhisperProcessRunner> WhisperRuntimeCore<R> {
                         "whisper.cpp GPU backend '{active_runtime_id}' failed ({reason}); retrying on CPU (--no-gpu)"
                     ),
                 );
-                let mut cpu_settings = settings.clone();
-                cpu_settings.execution_provider = ExecutionProvider::Cpu;
-                let (retry_binary, retry_dir, _cpu_lease) = match self
-                    .inner
-                    .runtime_manager
-                    .resolve_active_runtime(RuntimeFormat::Whisper, &cpu_settings)
-                {
-                    Ok(cpu_sel) => {
-                        let cpu_id = cpu_sel.pack.id.clone();
-                        let cdir = cpu_sel.pack.installed_path.as_deref().map(PathBuf::from);
-                        let centry = cpu_sel.pack.entrypoint_path.as_deref().map(PathBuf::from);
-                        if let (Some(cdir), Some(centry)) = (cdir, centry)
-                            && let Ok(cbin) = resolve_whisper_cli_binary(&cdir, &centry)
-                            && let Ok(lease) = self.inner.runtime_manager.acquire_lease(&cpu_id)
-                        {
-                            active_runtime_id = cpu_id;
-                            (cbin, cdir, Some(lease))
-                        } else {
-                            (primary_binary, installed_dir, None)
+                let (retry_binary, retry_dir, _cpu_lease) =
+                    match self.inner.runtime_manager.resolve_cpu_fallback_runtime(
+                        RuntimeFormat::Whisper,
+                        settings.runtime_update_channel,
+                    ) {
+                        Ok(cpu_pack) => {
+                            let cpu_id = cpu_pack.id.clone();
+                            let cdir = cpu_pack.installed_path.as_deref().map(PathBuf::from);
+                            let centry = cpu_pack.entrypoint_path.as_deref().map(PathBuf::from);
+                            if let (Some(cdir), Some(centry)) = (cdir, centry)
+                                && let Ok(cbin) = resolve_whisper_cli_binary(&cdir, &centry)
+                                && let Ok(lease) = self.inner.runtime_manager.acquire_lease(&cpu_id)
+                            {
+                                active_runtime_id = cpu_id;
+                                let cwd = cbin.parent().unwrap_or(&cdir).to_path_buf();
+                                (cbin, cwd, Some(lease))
+                            } else {
+                                (primary_binary, primary_working_dir, None)
+                            }
                         }
-                    }
-                    Err(_) => (primary_binary, installed_dir, None),
-                };
+                        Err(_) => (primary_binary, primary_working_dir, None),
+                    };
                 active_backend = RuntimeBackendType::Cpu;
                 used_cpu_fallback = true;
                 let cpu_args = build_whisper_cli_args(
@@ -430,10 +431,6 @@ impl<R: WhisperProcessRunner> WhisperRuntimeCore<R> {
                     )));
                 }
                 retry_out
-            } else if use_gpu {
-                return Err(AppError::ErrGpuExecution(format!(
-                    "whisper.cpp GPU backend '{active_runtime_id}' failed ({reason})"
-                )));
             } else {
                 return Err(AppError::ErrValidation(format!(
                     "whisper.cpp failed ({reason})"

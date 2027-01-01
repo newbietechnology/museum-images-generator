@@ -184,6 +184,14 @@ describe("model utility helpers", () => {
 
     expect(
       getModelHardwareRecommendation({
+        feature: "yt_transcript",
+        size_bytes: 77_691_713,
+        min_ram_mb: 2048,
+      }),
+    ).toEqual({ device: "gpu", minVramGb: 2, minCpuCores: 4 });
+
+    expect(
+      getModelHardwareRecommendation({
         feature: "yt_face_scoring",
         size_bytes: 232_589,
         min_ram_mb: 2048,

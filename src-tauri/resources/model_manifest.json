@@ -1,6 +1,6 @@
 {
-  "manifest_version": 6,
-  "updated_at": "2026-12-29T06:25:00.000Z",
+  "manifest_version": 7,
+  "updated_at": "2027-01-01T16:00:00.000Z",
   "models": [
     {
       "id": "birefnet-lite",
@@ -196,6 +196,32 @@
       "license": "Apache-2.0",
       "default": false,
       "min_ram_mb": 4096
+    },
+    {
+      "id": "whisper-tiny",
+      "name": "Whisper Tiny (Multilingual)",
+      "feature": "yt_transcript",
+      "version": "5359861c739e",
+      "format": "ggml",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
+      "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+      "size_bytes": 77691713,
+      "license": "MIT",
+      "default": true,
+      "min_ram_mb": 2048
+    },
+    {
+      "id": "whisper-base",
+      "name": "Whisper Base (Multilingual)",
+      "feature": "yt_transcript",
+      "version": "5359861c739e",
+      "format": "ggml",
+      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+      "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+      "size_bytes": 147951465,
+      "license": "MIT",
+      "default": false,
+      "min_ram_mb": 2048
     }
   ]
 }

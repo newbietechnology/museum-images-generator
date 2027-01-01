@@ -653,9 +653,12 @@ async fn set_active_runtime_validates_install_and_persists_in_config_store() {
 
 #[test]
 fn embedded_manifest_pins_verified_b13718_and_b13721_assets() {
+    use museum_image_generator_lib::model::catalog::{ModelFeature, ModelFormat};
+    use museum_image_generator_lib::services::model_manager::manifest::load_embedded_manifest;
+
     let manifest = load_embedded_runtime_manifest().expect("embedded manifest should parse");
-    assert!(manifest.manifest_version >= 2);
-    assert_eq!(manifest.runtimes.len(), 8);
+    assert!(manifest.manifest_version >= 3);
+    assert_eq!(manifest.runtimes.len(), 10);
 
     let stable_rocm = manifest
         .runtimes
@@ -679,12 +682,58 @@ fn embedded_manifest_pins_verified_b13718_and_b13721_assets() {
     assert_eq!(beta_cpu.version, "b13721");
     assert!(beta_cpu.url.contains("llama-b13721-bin-win-cpu-x64.zip"));
 
+    let whisper_cpu = manifest
+        .runtimes
+        .iter()
+        .find(|entry| {
+            entry.id == "whisper-cpp-cpu-win-x64" && entry.channel == RuntimeChannel::Stable
+        })
+        .expect("stable whisper CPU entry");
+    assert_eq!(whisper_cpu.format, RuntimeFormat::Whisper);
+    assert_eq!(whisper_cpu.backend_type, RuntimeBackendType::Cpu);
+    assert_eq!(whisper_cpu.version, "b5907");
+    assert_eq!(whisper_cpu.entrypoint_binary, "whisper-cli.exe");
+
+    let whisper_cuda = manifest
+        .runtimes
+        .iter()
+        .find(|entry| {
+            entry.id == "whisper-cpp-cuda-win-x64" && entry.channel == RuntimeChannel::Stable
+        })
+        .expect("stable whisper CUDA entry");
+    assert_eq!(whisper_cuda.format, RuntimeFormat::Whisper);
+    assert_eq!(whisper_cuda.backend_type, RuntimeBackendType::Cuda);
+    assert_eq!(whisper_cuda.version, "b5907");
+    assert_eq!(whisper_cuda.entrypoint_binary, "whisper-cli.exe");
+
     for entry in &manifest.runtimes {
         assert_ne!(
             entry.sha256,
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
     }
+
+    let model_manifest = load_embedded_manifest().expect("embedded model manifest should parse");
+    assert!(model_manifest.manifest_version >= 7);
+    let whisper_tiny = model_manifest
+        .models
+        .iter()
+        .find(|m| m.id == "whisper-tiny")
+        .expect("whisper-tiny in model manifest");
+    assert_eq!(whisper_tiny.feature, ModelFeature::YtTranscript);
+    assert_eq!(whisper_tiny.format, ModelFormat::Ggml);
+    assert_eq!(whisper_tiny.license, "MIT");
+    assert!(whisper_tiny.default);
+
+    let whisper_base = model_manifest
+        .models
+        .iter()
+        .find(|m| m.id == "whisper-base")
+        .expect("whisper-base in model manifest");
+    assert_eq!(whisper_base.feature, ModelFeature::YtTranscript);
+    assert_eq!(whisper_base.format, ModelFormat::Ggml);
+    assert_eq!(whisper_base.license, "MIT");
+    assert!(!whisper_base.default);
 }
 
 #[tokio::test]
@@ -875,6 +924,35 @@ async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
         ..cpu_entry.clone()
     };
 
+    let whisper_cpu_entry = RuntimeManifestEntry {
+        id: "whisper-cpp-cpu-win-x64".into(),
+        name: "CPU whisper.cpp".into(),
+        format: RuntimeFormat::Whisper,
+        backend_type: RuntimeBackendType::Cpu,
+        url: format!("http://{addr}/whisper-cpu.zip"),
+        archive_filename: "whisper-cpu.zip".into(),
+        entrypoint_binary: "whisper-cli.exe".into(),
+        min_vram_mb: 0,
+        ..cpu_entry.clone()
+    };
+    let whisper_cuda_entry = RuntimeManifestEntry {
+        id: "whisper-cpp-cuda-win-x64".into(),
+        name: "CUDA whisper.cpp".into(),
+        backend_type: RuntimeBackendType::Cuda,
+        url: format!("http://{addr}/whisper-cuda.zip"),
+        archive_filename: "whisper-cuda.zip".into(),
+        min_vram_mb: 2048,
+        ..whisper_cpu_entry.clone()
+    };
+    let whisper_archive = build_stored_zip(&[("Release/whisper-cli.exe", b"stub-whisper-bin")]);
+    let whisper_sha = sha256_hex(&whisper_archive);
+    let mut whisper_cpu_entry = whisper_cpu_entry;
+    whisper_cpu_entry.sha256 = whisper_sha.clone();
+    whisper_cpu_entry.size_bytes = whisper_archive.len() as u64;
+    let mut whisper_cuda_entry = whisper_cuda_entry;
+    whisper_cuda_entry.sha256 = whisper_sha;
+    whisper_cuda_entry.size_bytes = whisper_archive.len() as u64;
+
     let nvidia_survey = mock_survey(
         vec![GpuInfo {
             name: "NVIDIA GeForce RTX 4070".into(),
@@ -891,9 +969,14 @@ async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
         temp.path.join("runtimes"),
         RuntimeManagerDependencies {
             manifest_override: Some(RuntimeManifest {
-                manifest_version: 2,
-                updated_at: "2026-12-26T10:00:00Z".into(),
-                runtimes: vec![cpu_entry.clone(), cuda_entry.clone()],
+                manifest_version: 3,
+                updated_at: "2027-01-01T00:00:00Z".into(),
+                runtimes: vec![
+                    cpu_entry.clone(),
+                    cuda_entry.clone(),
+                    whisper_cpu_entry.clone(),
+                    whisper_cuda_entry.clone(),
+                ],
             }),
             hardware_override: Some(nvidia_survey),
             disk_checker: Arc::new(FixedDiskChecker(10 * 1024 * 1024)),
@@ -908,7 +991,7 @@ async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
         .await
         .expect("install cpu");
 
-    // Only CPU installed on NVIDIA host: Auto falls back cleanly to CPU with fallback_to_cpu = true.
+    // Only CPU installed on NVIDIA host: falls back cleanly to CPU with fallback_to_cpu = true.
     let mut settings = AppSettings::default();
     let fallback = manager
         .resolve_active_runtime(RuntimeFormat::Gguf, &settings)
@@ -917,23 +1000,169 @@ async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
     assert_eq!(fallback.recommended_backend, RuntimeBackendType::Cuda);
     assert!(fallback.fallback_to_cpu);
 
-    // Install CUDA: Auto now selects recommended CUDA pack; Cpu mode still forces CPU pack.
+    // Install CUDA: hardware ranking selects CUDA pack even when ONNX ExecutionProvider is Cpu!
     manager
         .install_runtime(&cuda_entry.id, Some(RuntimeChannel::Stable))
         .await
         .expect("install cuda");
-    let auto_sel = manager
-        .resolve_active_runtime(RuntimeFormat::Gguf, &settings)
-        .expect("resolve auto cuda");
-    assert_eq!(auto_sel.pack.id, cuda_entry.id);
-    assert!(!auto_sel.fallback_to_cpu);
-
     settings.execution_provider = ExecutionProvider::Cpu;
-    let cpu_sel = manager
+    let decoupled_gpu = manager
         .resolve_active_runtime(RuntimeFormat::Gguf, &settings)
-        .expect("resolve forced cpu");
-    assert_eq!(cpu_sel.pack.id, cpu_entry.id);
-    assert!(!cpu_sel.fallback_to_cpu);
+        .expect("resolve decoupled cuda");
+    assert_eq!(decoupled_gpu.pack.id, cuda_entry.id);
+    assert!(!decoupled_gpu.fallback_to_cpu);
 
+    // Explicitly active CPU pack in Settings -> Runtime wins even when ONNX EP is DirectMl!
+    settings.execution_provider = ExecutionProvider::DirectMl;
+    settings
+        .active_runtimes
+        .insert("gguf".to_string(), cpu_entry.id.clone());
+    let active_cpu = manager
+        .resolve_active_runtime(RuntimeFormat::Gguf, &settings)
+        .expect("resolve active cpu");
+    assert_eq!(active_cpu.pack.id, cpu_entry.id);
+
+    // Explicitly active CUDA pack wins even when ONNX EP is Cpu; resolve_cpu_fallback_runtime still finds CPU!
+    settings.execution_provider = ExecutionProvider::Cpu;
+    settings
+        .active_runtimes
+        .insert("gguf".to_string(), cuda_entry.id.clone());
+    let active_cuda = manager
+        .resolve_active_runtime(RuntimeFormat::Gguf, &settings)
+        .expect("resolve active cuda");
+    assert_eq!(active_cuda.pack.id, cuda_entry.id);
+    let cpu_fallback = manager
+        .resolve_cpu_fallback_runtime(RuntimeFormat::Gguf, RuntimeChannel::Stable)
+        .expect("resolve cpu fallback pack");
+    assert_eq!(cpu_fallback.id, cpu_entry.id);
+
+    // Verify nested zip entrypoint (`Release/whisper-cli.exe`) extraction & Whisper decoupled active resolution.
+    let whisper_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let whisper_addr = whisper_listener.local_addr().expect("addr");
+    let w_bytes = whisper_archive.clone();
+    let w_server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = whisper_listener.accept().await {
+            let payload = w_bytes.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 512];
+                let _ = socket.read(&mut req).await;
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(&payload).await;
+            });
+        }
+    });
+    let mut w_cpu = whisper_cpu_entry;
+    w_cpu.url = format!("http://{whisper_addr}/whisper-cpu.zip");
+    let mut w_cuda = whisper_cuda_entry;
+    w_cuda.url = format!("http://{whisper_addr}/whisper-cuda.zip");
+    let w_manager = RuntimeManager::with_dependencies(
+        temp.path.join("whisper_runtimes"),
+        RuntimeManagerDependencies {
+            manifest_override: Some(RuntimeManifest {
+                manifest_version: 3,
+                updated_at: "2027-01-01T00:00:00Z".into(),
+                runtimes: vec![w_cpu.clone(), w_cuda.clone()],
+            }),
+            hardware_override: Some(mock_survey(
+                vec![GpuInfo {
+                    name: "NVIDIA GeForce RTX 4070".into(),
+                    vendor: GpuVendor::Nvidia,
+                    vram_mb: Some(12288),
+                    hardware_accelerated: true,
+                    adapter_index: Some(0),
+                }],
+                vec!["x86_64", "AVX2"],
+                true,
+            )),
+            disk_checker: Arc::new(FixedDiskChecker(10 * 1024 * 1024)),
+            emitter: Arc::new(RecordingEmitter::default()),
+            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
+            http_client: reqwest::Client::new(),
+        },
+    );
+    let installed_w_cuda = w_manager
+        .install_runtime(&w_cuda.id, Some(RuntimeChannel::Stable))
+        .await
+        .expect("install nested whisper cuda zip");
+    let nested_entry = installed_w_cuda
+        .entrypoint_path
+        .as_deref()
+        .expect("nested whisper entrypoint");
+    assert!(nested_entry.ends_with("whisper-cli.exe"));
+    assert_eq!(
+        Path::new(nested_entry)
+            .parent()
+            .and_then(|dir| dir.file_name()),
+        Some(std::ffi::OsStr::new("Release")),
+        "nested ZIP path must preserve Release/ folder"
+    );
+    w_manager
+        .install_runtime(&w_cpu.id, Some(RuntimeChannel::Stable))
+        .await
+        .expect("install nested whisper cpu zip");
+
+    // Whisper follows Settings -> Runtime active pack independent of ONNX ExecutionProvider,
+    // and still resolves Stable Whisper packs when runtime_update_channel is switched to Beta.
+    let mut w_settings = AppSettings {
+        execution_provider: ExecutionProvider::Cpu,
+        runtime_update_channel: RuntimeChannel::Beta,
+        ..AppSettings::default()
+    };
+    let w_beta_fallback = w_manager
+        .resolve_active_runtime(RuntimeFormat::Whisper, &w_settings)
+        .expect("whisper resolves Stable CUDA even when channel is Beta and ONNX EP is Cpu");
+    assert_eq!(w_beta_fallback.pack.id, w_cuda.id);
+
+    let w_cpu_beta_fb = w_manager
+        .resolve_cpu_fallback_runtime(RuntimeFormat::Whisper, RuntimeChannel::Beta)
+        .expect("cpu fallback resolves Stable whisper CPU pack when channel is Beta");
+    assert_eq!(w_cpu_beta_fb.id, w_cpu.id);
+
+    w_settings.execution_provider = ExecutionProvider::DirectMl;
+    w_settings
+        .active_runtimes
+        .insert("whisper".to_string(), w_cpu.id.clone());
+    let w_active_cpu = w_manager
+        .resolve_active_runtime(RuntimeFormat::Whisper, &w_settings)
+        .expect("whisper honors active CPU pack even when ONNX EP is DirectMl");
+    assert_eq!(w_active_cpu.pack.id, w_cpu.id);
+
+    // On a 3 GB NVIDIA laptop (< 4096 MB -> recommends Vulkan), Whisper CUDA (min_vram_mb=2048)
+    // must still be selected over CPU when no Vulkan Whisper pack exists.
+    let low_vram_nvidia_manager = RuntimeManager::with_dependencies(
+        temp.path.join("whisper_runtimes"),
+        RuntimeManagerDependencies {
+            manifest_override: Some(RuntimeManifest {
+                manifest_version: 3,
+                updated_at: "2027-01-01T00:00:00Z".into(),
+                runtimes: vec![w_cpu.clone(), w_cuda.clone()],
+            }),
+            hardware_override: Some(mock_survey(
+                vec![GpuInfo {
+                    name: "NVIDIA GeForce GTX 1060 3GB".into(),
+                    vendor: GpuVendor::Nvidia,
+                    vram_mb: Some(3072),
+                    hardware_accelerated: true,
+                    adapter_index: Some(0),
+                }],
+                vec!["x86_64", "AVX2"],
+                true,
+            )),
+            disk_checker: Arc::new(FixedDiskChecker(10 * 1024 * 1024)),
+            emitter: Arc::new(RecordingEmitter::default()),
+            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
+            http_client: reqwest::Client::new(),
+        },
+    );
+    let low_vram_sel = low_vram_nvidia_manager
+        .resolve_active_runtime(RuntimeFormat::Whisper, &AppSettings::default())
+        .expect("3 GB NVIDIA host must still pick compatible 2 GB CUDA whisper pack");
+    assert_eq!(low_vram_sel.pack.id, w_cuda.id);
+
+    w_server.abort();
     server.abort();
 }

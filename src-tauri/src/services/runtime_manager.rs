@@ -155,14 +155,12 @@ impl RuntimeArchiveExtractor for DefaultRuntimeArchiveExtractor {
 
         if read_len == 4 && header == ZIP_LOCAL_FILE_HEADER_SIG {
             extract_zip_archive(verified_artifact, target_dir)?;
-            let entrypoint = target_dir.join(&entry.entrypoint_binary);
-            if !entrypoint.is_file() {
-                return Err(AppError::ErrValidation(format!(
+            find_extracted_entrypoint(target_dir, &entry.entrypoint_binary).ok_or_else(|| {
+                AppError::ErrValidation(format!(
                     "Extracted runtime pack '{}' is missing entrypoint '{}'",
                     entry.id, entry.entrypoint_binary
-                )));
-            }
-            Ok(entrypoint)
+                ))
+            })
         } else {
             let entrypoint = target_dir.join(&entry.entrypoint_binary);
             fs::copy(verified_artifact, &entrypoint).map_err(|err| {
@@ -380,46 +378,48 @@ impl RuntimeManager {
         Ok(results)
     }
 
-    /// Resolves the best installed, compatible runtime pack for `format`, honoring
-    /// `settings.execution_provider` (`Cpu` forces CPU-only; `Auto`/`DirectMl` prefers active
-    /// compatible GPU pack -> hardware-recommended GPU pack -> Vulkan -> CPU fallback).
+    /// Resolves the active installed, compatible runtime pack for `format` driven strictly by
+    /// **Settings → Runtime** (`settings.active_runtimes` + `settings.runtime_update_channel`),
+    /// independent of ONNX Runtime's `settings.execution_provider`.
+    ///
+    /// Priority: explicitly active (`is_active`) installed compatible pack for `format` →
+    /// hardware-recommended GPU pack (`CUDA` NVIDIA ≥ 4 GB → `ROCm` AMD ≥ 4 GB → `Vulkan` ≥ 2 GB)
+    /// → installed `Vulkan` pack → installed `CPU` pack.
     pub fn resolve_active_runtime(
         &self,
         format: RuntimeFormat,
         settings: &AppSettings,
     ) -> Result<ResolvedRuntimeSelection, AppError> {
         let survey = self.hardware_survey();
-        let recommended_backend = recommend_runtime_backend(&survey, settings.execution_provider);
-        let packs = self.list_runtimes_with_active_map(
+        let recommended_backend = recommend_runtime_backend(&survey, ExecutionProvider::Auto);
+        let mut packs = self.list_runtimes_with_active_map(
             Some(settings.runtime_update_channel),
             &settings.active_runtimes,
         )?;
 
-        let installed_compatible: Vec<RuntimePackInfo> = packs
-            .into_iter()
-            .filter(|pack| {
-                pack.format == format
-                    && pack.compatibility == RuntimeCompatibility::Compatible
-                    && matches!(
-                        pack.status,
-                        RuntimeInstallStatus::Installed | RuntimeInstallStatus::UpdateAvailable
-                    )
-                    && pack.entrypoint_path.is_some()
-            })
-            .collect();
+        let filter_installed = |list: Vec<RuntimePackInfo>| -> Vec<RuntimePackInfo> {
+            list.into_iter()
+                .filter(|pack| {
+                    pack.format == format
+                        && pack.compatibility == RuntimeCompatibility::Compatible
+                        && matches!(
+                            pack.status,
+                            RuntimeInstallStatus::Installed | RuntimeInstallStatus::UpdateAvailable
+                        )
+                        && pack.entrypoint_path.is_some()
+                })
+                .collect()
+        };
 
-        if settings.execution_provider == ExecutionProvider::Cpu {
-            let cpu_pack = installed_compatible
-                .into_iter()
-                .find(|pack| pack.backend_type == RuntimeBackendType::Cpu)
-                .ok_or_else(|| {
-                    AppError::ErrModelMissing(format!("{}-cpu-runtime", format.as_str()))
-                })?;
-            return Ok(ResolvedRuntimeSelection {
-                pack: cpu_pack,
-                recommended_backend,
-                fallback_to_cpu: false,
-            });
+        let mut installed_compatible = filter_installed(packs);
+        if installed_compatible.is_empty()
+            && settings.runtime_update_channel != RuntimeChannel::Stable
+        {
+            packs = self.list_runtimes_with_active_map(
+                Some(RuntimeChannel::Stable),
+                &settings.active_runtimes,
+            )?;
+            installed_compatible = filter_installed(packs);
         }
 
         let selected = installed_compatible
@@ -438,12 +438,18 @@ impl RuntimeManager {
             .or_else(|| {
                 installed_compatible
                     .iter()
+                    .find(|pack| pack.backend_type != RuntimeBackendType::Cpu)
+            })
+            .or_else(|| {
+                installed_compatible
+                    .iter()
                     .find(|pack| pack.backend_type == RuntimeBackendType::Cpu)
             })
             .cloned()
             .ok_or_else(|| AppError::ErrModelMissing(format!("{}-runtime", format.as_str())))?;
 
         let fallback_to_cpu = selected.backend_type == RuntimeBackendType::Cpu
+            && !selected.is_active
             && recommended_backend != RuntimeBackendType::Cpu;
 
         Ok(ResolvedRuntimeSelection {
@@ -451,6 +457,41 @@ impl RuntimeManager {
             recommended_backend,
             fallback_to_cpu,
         })
+    }
+
+    /// Resolves an installed, compatible CPU runtime pack for `format` and `channel` for
+    /// GPU-to-CPU fallback without coupling to ONNX `settings.execution_provider`.
+    pub fn resolve_cpu_fallback_runtime(
+        &self,
+        format: RuntimeFormat,
+        channel: RuntimeChannel,
+    ) -> Result<RuntimePackInfo, AppError> {
+        let find_cpu = |ch: RuntimeChannel| -> Result<Option<RuntimePackInfo>, AppError> {
+            let packs = self.list_runtimes(Some(ch), None)?;
+            Ok(packs.into_iter().find(|pack| {
+                pack.format == format
+                    && pack.backend_type == RuntimeBackendType::Cpu
+                    && pack.compatibility == RuntimeCompatibility::Compatible
+                    && matches!(
+                        pack.status,
+                        RuntimeInstallStatus::Installed | RuntimeInstallStatus::UpdateAvailable
+                    )
+                    && pack.entrypoint_path.is_some()
+            }))
+        };
+
+        if let Some(pack) = find_cpu(channel)? {
+            return Ok(pack);
+        }
+        if channel != RuntimeChannel::Stable
+            && let Some(pack) = find_cpu(RuntimeChannel::Stable)?
+        {
+            return Ok(pack);
+        }
+        Err(AppError::ErrModelMissing(format!(
+            "{}-cpu-runtime",
+            format.as_str()
+        )))
     }
 
     /// Returns the active installed record for `runtime_id`, if present and verified on disk.
@@ -1613,6 +1654,37 @@ const ZIP_EOCD_SIG: [u8; 4] = [0x50, 0x4B, 0x05, 0x06];
 /// Uses the pure-Rust stored extractor for uncompressed (`method = 0`) archives and falls back
 /// to system `tar.exe` for DEFLATE (`method = 8`) archives after validating every central
 /// directory entry against path traversal and symlinks.
+fn find_extracted_entrypoint(target_dir: &Path, entrypoint_binary: &str) -> Option<PathBuf> {
+    let direct = target_dir.join(entrypoint_binary);
+    if fs::symlink_metadata(&direct)
+        .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+    {
+        return Some(direct);
+    }
+
+    // Some official runtime zips (e.g. ggml-org/whisper.cpp `Release/whisper-cli.exe`)
+    // nest binaries one directory deep inside the archive.
+    let entries = fs::read_dir(target_dir).ok()?;
+    let mut subdirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            fs::symlink_metadata(path)
+                .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+        })
+        .collect();
+    subdirs.sort();
+    for subdir in subdirs {
+        let nested = subdir.join(entrypoint_binary);
+        if fs::symlink_metadata(&nested)
+            .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink())
+        {
+            return Some(nested);
+        }
+    }
+    None
+}
+
 fn extract_zip_archive(zip_path: &Path, target_dir: &Path) -> Result<(), AppError> {
     let bytes = fs::read(zip_path).map_err(|err| {
         AppError::ErrOutputNotWritable(format!(

@@ -579,13 +579,13 @@ async fn infer_falls_back_to_cpu_when_gpu_backend_fails_in_auto_mode() {
 }
 
 #[tokio::test]
-async fn infer_returns_err_gpu_execution_when_directml_explicit_fails() {
+async fn infer_returns_err_gpu_execution_when_gpu_fails_and_no_cpu_pack_installed() {
     let dir = TempDirGuard::new("vlm_gpu_err");
     let (config, model_manager, runtime_manager) = setup_test_services(
         dir.path(),
         true,
         false,
-        &["llama-cpp-cuda-win-x64", "llama-cpp-cpu-win-x64"],
+        &["llama-cpp-cuda-win-x64"],
         6144,
         ExecutionProvider::DirectMl,
     );
@@ -613,7 +613,7 @@ async fn infer_returns_err_gpu_execution_when_directml_explicit_fails() {
             &CancellationToken::new(),
         )
         .await
-        .expect_err("explicit GPU mode must surface ErrGpuExecution");
+        .expect_err("GPU failure with no CPU pack must surface ErrGpuExecution");
 
     assert!(matches!(err, AppError::ErrGpuExecution(_)), "got {err:?}");
     assert_eq!(vlm.active_sessions(), 0);
@@ -927,6 +927,86 @@ async fn infer_promotes_zero_device_rocm_pack_to_working_vulkan_gpu_pack() {
     assert_eq!(out.backend_type, RuntimeBackendType::Vulkan);
     assert!(!out.used_cpu_fallback);
     assert_eq!(out.budget.gpu_layers, 99);
+}
+
+#[tokio::test]
+async fn infer_falls_back_from_zero_device_rocm_to_cpu_when_vulkan_is_absent() {
+    struct ZeroDeviceRocmRunner {
+        calls: Arc<Mutex<Vec<VlmProcessInvocation>>>,
+    }
+
+    impl VlmProcessRunner for ZeroDeviceRocmRunner {
+        fn run(
+            &self,
+            invocation: VlmProcessInvocation,
+            _cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<VlmProcessOutput, AppError>> + Send>> {
+            self.calls.lock().expect("lock calls").push(invocation);
+            Box::pin(async {
+                Ok(VlmProcessOutput {
+                    status_code: 0,
+                    stdout: r#"{"concepts":[]}"#.to_string(),
+                    stderr: String::new(),
+                })
+            })
+        }
+
+        fn has_gpu_device(
+            &self,
+            binary_path: &Path,
+            _working_dir: &Path,
+            _cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Option<bool>> + Send>> {
+            let is_rocm = binary_path.to_string_lossy().contains("rocm");
+            Box::pin(async move { if is_rocm { Some(false) } else { Some(true) } })
+        }
+    }
+
+    let dir = TempDirGuard::new("vlm_rocm_to_cpu");
+    // Even with ONNX EP set to DirectMl, 0-device ROCm with no Vulkan must fall back cleanly to CPU pack.
+    let (config, model_manager, runtime_manager) = setup_test_services(
+        dir.path(),
+        true,
+        false,
+        &["llama-cpp-rocm-win-x64", "llama-cpp-cpu-win-x64"],
+        16_304,
+        ExecutionProvider::DirectMl,
+    );
+    config
+        .update(PartialAppSettings {
+            active_runtimes: Some(std::collections::BTreeMap::from([(
+                "gguf".to_string(),
+                "llama-cpp-rocm-win-x64".to_string(),
+            )])),
+            ..Default::default()
+        })
+        .expect("set rocm active");
+
+    let runner = Arc::new(ZeroDeviceRocmRunner {
+        calls: Arc::new(Mutex::new(Vec::new())),
+    });
+    let vlm =
+        VlmRuntimeCore::with_runner(config, model_manager, runtime_manager, Arc::clone(&runner));
+    let out = vlm
+        .infer(
+            &VlmInferenceRequest {
+                model_id: None,
+                system_prompt: "JSON".to_string(),
+                user_prompt: "Analyze".to_string(),
+                image_paths: Vec::new(),
+                max_tokens: 128,
+                temperature: 0.3,
+                timeout: Duration::from_secs(30),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("0-device ROCm without Vulkan must fall back to CPU pack");
+
+    assert_eq!(out.runtime_id, "llama-cpp-cpu-win-x64");
+    assert_eq!(out.backend_type, RuntimeBackendType::Cpu);
+    assert!(out.used_cpu_fallback);
+    assert_eq!(out.budget.gpu_layers, 0);
 }
 
 #[tokio::test]
