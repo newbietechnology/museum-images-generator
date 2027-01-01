@@ -3,11 +3,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import ThumbnailEditSelectionBar from "$lib/components/thumbnail/ThumbnailEditSelectionBar.svelte";
 import * as m from "$lib/paraglide/messages";
 import { setLocale } from "$lib/paraglide/runtime";
-import type { MaskToolMode } from "$lib/types/erase";
+import type {
+  ThumbnailComposerToolMode,
+  ThumbnailSelectableObject,
+} from "$lib/types/thumbnail";
 
 function renderSelectionBar(
   overrides: Partial<{
-    mode: MaskToolMode;
+    mode: ThumbnailComposerToolMode;
+    selectedObject: ThumbnailSelectableObject | null;
     brushSize: number;
     maskCoverage: number;
     canUndo: boolean;
@@ -16,18 +20,20 @@ function renderSelectionBar(
     hasRemoveBgModel: boolean;
     busy: boolean;
     disabled: boolean;
-    onModeChange: (mode: MaskToolMode) => void;
+    onModeChange: (mode: ThumbnailComposerToolMode) => void;
     onBrushSizeChange: (size: number) => void;
     onUndo: () => void;
     onRedo: () => void;
     onClearMask: () => void;
+    onDeleteSelectedObject: () => void;
     onDeleteObject: () => void;
     onRemoveBg: () => void;
     onOpenModelSettings: () => void;
   }> = {},
 ) {
   const props = {
-    mode: "brush" as MaskToolMode,
+    mode: "brush" as ThumbnailComposerToolMode,
+    selectedObject: null as ThumbnailSelectableObject | null,
     brushSize: 40,
     maskCoverage: 0.15,
     canUndo: true,
@@ -41,6 +47,7 @@ function renderSelectionBar(
     onUndo: vi.fn(),
     onRedo: vi.fn(),
     onClearMask: vi.fn(),
+    onDeleteSelectedObject: vi.fn(),
     onDeleteObject: vi.fn(),
     onRemoveBg: vi.fn(),
     onOpenModelSettings: vi.fn(),
@@ -167,5 +174,51 @@ describe("ThumbnailEditSelectionBar", () => {
     });
     await fireEvent.click(settingsBtn);
     expect(props.onOpenModelSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("exposes Select Area (M) and Hand (H) tools and disables brush sizing in Hand mode", async () => {
+    const props = renderSelectionBar({ mode: "hand" });
+
+    const toolsGroup = screen.getByRole("group", {
+      name: m.tools_thumbnail_selection_tools_aria(),
+    });
+    const areaBtn = within(toolsGroup).getByRole("button", {
+      name: new RegExp(m.tools_thumbnail_select_area_label(), "i"),
+    });
+    const handBtn = within(toolsGroup).getByRole("button", {
+      name: new RegExp(m.tools_thumbnail_hand_label(), "i"),
+    });
+
+    expect(handBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByLabelText(m.tools_erase_brush_size_label()),
+    ).toBeDisabled();
+
+    await fireEvent.click(areaBtn);
+    expect(props.onModeChange).toHaveBeenCalledWith("marquee");
+  });
+
+  it("exposes Select Object (V) tool and contextual Remove Selected action", async () => {
+    const props = renderSelectionBar({
+      mode: "select",
+      selectedObject: "headline",
+    });
+
+    const toolsGroup = screen.getByRole("group", {
+      name: m.tools_thumbnail_selection_tools_aria(),
+    });
+    const selectBtn = within(toolsGroup).getByRole("button", {
+      name: new RegExp(`^${m.tools_thumbnail_select_object_label()}$`, "i"),
+    });
+    expect(selectBtn).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByLabelText(m.tools_erase_brush_size_label()),
+    ).toBeDisabled();
+
+    const removeSelectedBtn = screen.getByRole("button", {
+      name: m.tools_thumbnail_delete_selected_action(),
+    });
+    await fireEvent.click(removeSelectedBtn);
+    expect(props.onDeleteSelectedObject).toHaveBeenCalledTimes(1);
   });
 });

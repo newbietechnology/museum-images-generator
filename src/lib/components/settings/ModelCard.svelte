@@ -77,7 +77,6 @@
         return m.settings_model_filter_erase_object();
       case "yt_face_scoring":
       case "yt_context_vlm":
-      case "yt_transcript":
       case "yt_generative":
         return m.settings_model_filter_thumbnail();
     }
@@ -95,8 +94,6 @@
         return m.settings_model_desc_yt_face_scoring();
       case "yt_context_vlm":
         return m.settings_model_desc_yt_context_vlm();
-      case "yt_transcript":
-        return m.settings_model_desc_yt_transcript();
       case "yt_generative":
         return m.settings_model_desc_yt_generative();
     }

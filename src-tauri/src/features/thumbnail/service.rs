@@ -1,24 +1,21 @@
-use crate::features::thumbnail::captions::{
-    extract_best_transcript_from_dir, is_context_sparse, parse_whisper_stdout_to_transcript,
-};
+use crate::features::thumbnail::captions::extract_best_transcript_from_dir;
 use crate::features::thumbnail::dto::{
-    ValidatedYoutubeUrl, WARNING_GENERATIVE_UNAVAILABLE_FALLBACK,
-    WARNING_WHISPER_TRANSCRIPT_FAILED, YT_DEFAULT_BLUEPRINT_COUNT, YT_MAX_BLUEPRINT_COUNT,
-    YT_MIN_BLUEPRINT_COUNT, YtAiEditRequest, YtAiEditResult, YtBlueprintPlanRequest,
-    YtCanvasAspect, YtChapter, YtExtractedFrame, YtFaceHarmonizationConfig, YtFacePlacement,
-    YtFrameScanConfig, YtFrameScoringConfig, YtFrameScoringResult, YtMetadata, YtPrepareProgress,
-    YtPrepareStage, YtRenderedVariant, YtSessionContext, YtThumbnailBlueprint, YtThumbnailQuality,
-    YtThumbnailVariant, YtTranscript, YtVideoDownloadConfig, YtVlmLanguage,
+    ValidatedYoutubeUrl, WARNING_GENERATIVE_UNAVAILABLE_FALLBACK, YT_DEFAULT_BLUEPRINT_COUNT,
+    YT_MAX_BLUEPRINT_COUNT, YT_MIN_BLUEPRINT_COUNT, YtAiEditRequest, YtAiEditResult,
+    YtBlueprintPlanRequest, YtCanvasAspect, YtChapter, YtExtractedFrame, YtFaceHarmonizationConfig,
+    YtFacePlacement, YtFrameScanConfig, YtFrameScoringConfig, YtFrameScoringResult, YtMetadata,
+    YtPrepareProgress, YtPrepareStage, YtRenderedVariant, YtSessionContext, YtThumbnailBlueprint,
+    YtThumbnailQuality, YtThumbnailVariant, YtTranscript, YtVideoDownloadConfig, YtVlmLanguage,
 };
 use crate::features::thumbnail::face_pipeline::{
     HarmonizedFaceOutput, PreparedUserFace, ThumbnailFaceOrtSession, prepare_user_face,
 };
-use crate::features::thumbnail::frames::{
-    DEFAULT_WHISPER_AUDIO_MAX_SECS, extract_audio_wav_for_whisper, scan_video_frames,
-};
+use crate::features::thumbnail::frames::scan_video_frames;
 use crate::features::thumbnail::harmonize::{composite_harmonized_face_rgb, harmonize_face_rgba};
 use crate::features::thumbnail::render::{
-    build_generative_prompt, finalize_generated_variant, render_blueprint_variant,
+    build_generative_prompt, build_masked_generative_prompt, decode_mask_alpha_map,
+    describe_mask_region, finalize_generated_variant, finalize_masked_generated_variant,
+    render_blueprint_variant,
 };
 use crate::features::thumbnail::scoring::score_and_rank_frames;
 use crate::features::thumbnail::vlm::{
@@ -49,10 +46,6 @@ use crate::services::sidecar_yt::{
     build_metadata_args, map_ytdlp_stderr_to_error, parse_ytdlp_progress_line,
 };
 use crate::services::vlm_runtime::{VlmProcessRunner, VlmRuntimeCore};
-use crate::services::whisper_runtime::{
-    DEFAULT_WHISPER_TIMEOUT_SECS, LocalWhisperProcessRunner, WhisperProcessRunner,
-    WhisperRuntimeCore, WhisperTranscribeRequest,
-};
 use image::ImageFormat;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -1385,13 +1378,12 @@ pub async fn generate_video_titles_for_session<R: VlmProcessRunner>(
 }
 
 /// Runtime dependencies bundled for executing `JobKind::YtAnalyze` (full pipeline + `Edit With AI`).
-pub struct YtJobDeps<S, F, R, D, W = LocalWhisperProcessRunner, G = LocalSdProcessRunner>
+pub struct YtJobDeps<S, F, R, D, G = LocalSdProcessRunner>
 where
     S: YtSidecarRunner,
     F: OrtSessionFactory,
     R: VlmProcessRunner,
     D: DiskSpaceChecker,
-    W: WhisperProcessRunner,
     G: SdProcessRunner,
 {
     pub cache_dir: PathBuf,
@@ -1401,7 +1393,6 @@ where
     pub model_manager: ModelManager,
     pub ort_runtime: OrtRuntimeCore<F>,
     pub vlm_runtime: VlmRuntimeCore<R>,
-    pub whisper_runtime: Option<WhisperRuntimeCore<W>>,
     pub sd_runtime: Option<SdRuntimeCore<G>>,
     pub session_store: YtSessionStore,
 }
@@ -1422,10 +1413,10 @@ impl Drop for TempPathGuard {
 
 /// Executes a `JobKind::YtAnalyze` background job (either full video analysis + VLM/heuristic
 /// planning + rendering, or `options.mode == "ai_edit"` refinement) on the shared job queue.
-pub fn run_yt_analyze_job<S, F, R, D, W, G>(
+pub fn run_yt_analyze_job<S, F, R, D, G>(
     ctx: JobContext,
     payload: JobPayload,
-    deps: YtJobDeps<S, F, R, D, W, G>,
+    deps: YtJobDeps<S, F, R, D, G>,
 ) -> Result<JobResultMap, AppError>
 where
     S: YtSidecarRunner + 'static,
@@ -1433,7 +1424,6 @@ where
     F::Session: YuNetFaceSession + ThumbnailFaceOrtSession,
     R: VlmProcessRunner + 'static,
     D: DiskSpaceChecker + 'static,
-    W: WhisperProcessRunner + 'static,
     G: SdProcessRunner + 'static,
 {
     let mode = payload
@@ -1453,29 +1443,19 @@ where
     handle.block_on(run_yt_full_analyze_async(ctx, payload, deps))
 }
 
-fn ensure_clean_vram_before_sd<S, F, R, D, W, G>(
-    deps: &YtJobDeps<S, F, R, D, W, G>,
+fn ensure_clean_vram_before_sd<S, F, R, D, G>(
+    deps: &YtJobDeps<S, F, R, D, G>,
 ) -> Result<(), AppError>
 where
     S: YtSidecarRunner,
     F: OrtSessionFactory,
     R: VlmProcessRunner,
     D: DiskSpaceChecker,
-    W: WhisperProcessRunner,
     G: SdProcessRunner,
 {
     if deps.vlm_runtime.active_sessions() > 0 {
         return Err(AppError::ErrGpuExecution(
             "Cannot start FLUX.2-klein-4B while a VLM session is still active".to_string(),
-        ));
-    }
-    if deps
-        .whisper_runtime
-        .as_ref()
-        .is_some_and(|w| w.active_sessions() > 0)
-    {
-        return Err(AppError::ErrGpuExecution(
-            "Cannot start FLUX.2-klein-4B while a whisper.cpp session is still active".to_string(),
         ));
     }
     let unloaded = deps.ort_runtime.unload_all();
@@ -1496,10 +1476,10 @@ where
     Ok(())
 }
 
-async fn run_yt_ai_edit_async<S, F, R, D, W, G>(
+async fn run_yt_ai_edit_async<S, F, R, D, G>(
     ctx: JobContext,
     payload: JobPayload,
-    deps: YtJobDeps<S, F, R, D, W, G>,
+    deps: YtJobDeps<S, F, R, D, G>,
 ) -> Result<JobResultMap, AppError>
 where
     S: YtSidecarRunner,
@@ -1507,7 +1487,6 @@ where
     F::Session: ThumbnailFaceOrtSession,
     R: VlmProcessRunner,
     D: DiskSpaceChecker,
-    W: WhisperProcessRunner,
     G: SdProcessRunner,
 {
     let cancel = ctx.token();
@@ -1563,11 +1542,32 @@ where
         .get("has_custom_face")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let mask_png_base64 = payload
+        .options
+        .get("mask_png_base64")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let mask_bounds = payload
+        .options
+        .get("mask_bounds")
+        .and_then(Value::as_object)
+        .and_then(|obj| {
+            Some((
+                obj.get("x")?.as_f64()?,
+                obj.get("y")?.as_f64()?,
+                obj.get("width")?.as_f64()?,
+                obj.get("height")?.as_f64()?,
+            ))
+        });
+    let has_mask = mask_png_base64.is_some();
     let generative_requested = payload
         .options
         .get("generative_mode")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || has_mask;
     let sd_model_id = payload
         .options
         .get("sd_model_id")
@@ -1637,6 +1637,8 @@ where
                 .unwrap_or_else(|| "flux2-klein-4b".to_string()),
             used_cpu_fallback: false,
         }
+    } else if has_mask {
+        return Err(AppError::ErrModelMissing("flux2-klein-4b".to_string()));
     } else {
         return Err(AppError::ErrModelMissing("yt_context_vlm".to_string()));
     };
@@ -1669,7 +1671,13 @@ where
                 .as_ref()
                 .filter(|sd| sd.is_available(sd_model_id.as_deref()))
             {
-                // Sequential <= 6 GB VRAM guard: VLM/Whisper idle and all ORT sessions evicted.
+                let (tw, th) = aspect_ratio.dimensions();
+                if let Some(ref mask_b64) = mask_png_base64 {
+                    // Fail fast on empty or corrupt mask before spawning stable-diffusion.cpp.
+                    let _ = decode_mask_alpha_map(mask_b64, tw, th)?;
+                }
+
+                // Sequential <= 6 GB VRAM guard: VLM idle and all ORT sessions evicted.
                 ensure_clean_vram_before_sd(&deps)?;
 
                 let raw_temp_dir = deps.cache_dir.join(format!(".sd_edit_{}", Uuid::new_v4()));
@@ -1687,13 +1695,24 @@ where
                     .as_ref()
                     .map(|s| s.metadata.title.as_str())
                     .unwrap_or(&edit_res.blueprint.headline);
-                let prompt = build_generative_prompt(
-                    &edit_res.blueprint,
-                    video_title,
-                    &instruction,
-                    aspect_ratio,
-                );
-                let (tw, th) = aspect_ratio.dimensions();
+                let prompt = if mask_png_base64.is_some() {
+                    let region_hint =
+                        mask_bounds.map(|(x, y, w, h)| describe_mask_region(x, y, w, h, tw, th));
+                    build_masked_generative_prompt(
+                        &edit_res.blueprint,
+                        video_title,
+                        &instruction,
+                        aspect_ratio,
+                        region_hint.as_deref(),
+                    )
+                } else {
+                    build_generative_prompt(
+                        &edit_res.blueprint,
+                        video_title,
+                        &instruction,
+                        aspect_ratio,
+                    )
+                };
                 let gen_out = sd
                     .generate(
                         &SdGenerateRequest {
@@ -1710,13 +1729,25 @@ where
                         &cancel,
                     )
                     .await?;
-                let rendered = finalize_generated_variant(
-                    &gen_out.output_path,
-                    &edit_res.blueprint,
-                    aspect_ratio,
-                    &out_path,
-                    0,
-                )?;
+                let rendered = if let Some(ref mask_b64) = mask_png_base64 {
+                    finalize_masked_generated_variant(
+                        &frame_path,
+                        &gen_out.output_path,
+                        mask_b64,
+                        &edit_res.blueprint,
+                        aspect_ratio,
+                        &out_path,
+                        0,
+                    )?
+                } else {
+                    finalize_generated_variant(
+                        &gen_out.output_path,
+                        &edit_res.blueprint,
+                        aspect_ratio,
+                        &out_path,
+                        0,
+                    )?
+                };
                 edit_res.output_path = Some(out_path.clone());
                 edit_res.size_bytes = rendered.size_bytes;
                 edit_res.model_id = gen_out.model_id;
@@ -1774,10 +1805,10 @@ where
     Ok(Some(result_map))
 }
 
-async fn run_yt_full_analyze_async<S, F, R, D, W, G>(
+async fn run_yt_full_analyze_async<S, F, R, D, G>(
     ctx: JobContext,
     payload: JobPayload,
-    deps: YtJobDeps<S, F, R, D, W, G>,
+    deps: YtJobDeps<S, F, R, D, G>,
 ) -> Result<JobResultMap, AppError>
 where
     S: YtSidecarRunner,
@@ -1785,7 +1816,6 @@ where
     F::Session: YuNetFaceSession + ThumbnailFaceOrtSession,
     R: VlmProcessRunner,
     D: DiskSpaceChecker,
-    W: WhisperProcessRunner,
     G: SdProcessRunner,
 {
     let cancel = ctx.token();
@@ -1843,24 +1873,19 @@ where
             Locale::En => YtVlmLanguage::En,
         });
 
-    let whisper_available = deps
-        .whisper_runtime
-        .as_ref()
-        .is_some_and(|w| w.is_available(None));
-
     let ctx_for_prepare = ctx.clone();
     let on_prepare: YtPrepareProgressCallback = Arc::new(move |progress: YtPrepareProgress| {
         let scaled = (progress.progress * 0.45).clamp(0.0, 0.45);
         ctx_for_prepare.report_progress(scaled, progress.stage.stage_key(), None, 0, output_count);
     });
 
-    // Retain video briefly only when optional P1 whisper.cpp is installed, then delete unconditionally.
+    // Always delete temporary downloaded video immediately after LGPL ffmpeg frame scanning.
     let download_cfg = YtVideoDownloadConfig {
-        delete_video_after_scan: !whisper_available,
+        delete_video_after_scan: true,
         ..YtVideoDownloadConfig::default()
     };
 
-    let mut prepared = prepare_video_session(
+    let prepared = prepare_video_session(
         deps.sidecar_runner.as_ref(),
         deps.disk_checker.as_ref(),
         &deps.cache_dir,
@@ -1877,92 +1902,7 @@ where
     let session_id = prepared.session_id().to_string();
     let mut warnings: Vec<String> = Vec::new();
 
-    // Optional P1 Stage 0: Local whisper.cpp audio transcript when captions & description are sparse.
-    if whisper_available
-        && is_context_sparse(&prepared.metadata, &prepared.transcript)
-        && let Some(whisper) = deps.whisper_runtime.as_ref()
-    {
-        ctx.report_progress(0.46, "extracting_context", None, 0, output_count);
-        let media_dir = prepared.session_root_dir().join("media");
-        let wav_path = media_dir.join("whisper_audio.wav");
-        let _wav_guard = TempPathGuard {
-            path: wav_path.clone(),
-        };
-        match find_downloaded_video_file(&media_dir) {
-            Ok(video_path) => {
-                match extract_audio_wav_for_whisper(
-                    deps.sidecar_runner.as_ref(),
-                    &video_path,
-                    &wav_path,
-                    DEFAULT_WHISPER_AUDIO_MAX_SECS,
-                    cancel.clone(),
-                )
-                .await
-                {
-                    Ok(extracted_wav) => {
-                        match whisper
-                            .transcribe(
-                                &WhisperTranscribeRequest {
-                                    model_id: None,
-                                    audio_wav_path: extracted_wav,
-                                    language: Some(language.as_str().to_string()),
-                                    timeout: Duration::from_secs(DEFAULT_WHISPER_TIMEOUT_SECS),
-                                },
-                                &cancel,
-                            )
-                            .await
-                        {
-                            Ok(out) => {
-                                let parsed = parse_whisper_stdout_to_transcript(
-                                    &out.text,
-                                    Some(language.as_str()),
-                                );
-                                if !parsed.full_text.is_empty() {
-                                    prepared.transcript = parsed;
-                                }
-                            }
-                            Err(AppError::ErrCancelled) => return Err(AppError::ErrCancelled),
-                            Err(err) => {
-                                log_backend(
-                                    LogLevel::Warn,
-                                    "features::thumbnail::service",
-                                    Some("/thumbnail"),
-                                    &format!(
-                                        "Optional whisper.cpp transcription failed; continuing without audio transcript: {err}"
-                                    ),
-                                );
-                                warnings.push(WARNING_WHISPER_TRANSCRIPT_FAILED.to_string());
-                            }
-                        }
-                    }
-                    Err(AppError::ErrCancelled) => return Err(AppError::ErrCancelled),
-                    Err(err) => {
-                        log_backend(
-                            LogLevel::Warn,
-                            "features::thumbnail::service",
-                            Some("/thumbnail"),
-                            &format!(
-                                "Optional whisper.cpp audio extraction failed; continuing without audio transcript: {err}"
-                            ),
-                        );
-                        warnings.push(WARNING_WHISPER_TRANSCRIPT_FAILED.to_string());
-                    }
-                }
-            }
-            Err(err) => {
-                log_backend(
-                    LogLevel::Warn,
-                    "features::thumbnail::service",
-                    Some("/thumbnail"),
-                    &format!(
-                        "Downloaded video missing for optional whisper.cpp step; continuing without audio transcript: {err}"
-                    ),
-                );
-                warnings.push(WARNING_WHISPER_TRANSCRIPT_FAILED.to_string());
-            }
-        }
-    }
-    // Always delete downloaded raw video files before entering AI scoring/planning stages.
+    // Ensure downloaded raw video files are deleted before entering AI scoring/planning stages.
     if let Err(err) = prepared.session.delete_video_files() {
         log_backend(
             LogLevel::Warn,

@@ -520,6 +520,7 @@ fn upscale_manifest_entry(id: &str, name: &str, bytes: &[u8], default: bool) -> 
         license: "BSD-3-Clause".to_string(),
         default,
         min_ram_mb: 2048,
+        companions: Vec::new(),
     }
 }
 

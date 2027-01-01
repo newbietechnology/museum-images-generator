@@ -168,6 +168,7 @@ fn manifest_entry(
         license: "MIT".to_string(),
         default,
         min_ram_mb: 512,
+        companions: Vec::new(),
     }
 }
 

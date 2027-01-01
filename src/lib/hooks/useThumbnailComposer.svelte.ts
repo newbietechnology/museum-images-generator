@@ -11,8 +11,9 @@ import {
 import { getLocale } from "$lib/paraglide/runtime";
 import { jobsStore } from "$lib/stores/jobs.svelte";
 import { modelsStore } from "$lib/stores/models.svelte";
+import { runtimesStore } from "$lib/stores/runtimes.svelte";
 import { settingsStore } from "$lib/stores/settings.svelte";
-import type { MaskExportResult, MaskStroke, MaskToolMode } from "$lib/types/erase";
+import type { MaskExportResult, MaskStroke } from "$lib/types/erase";
 import {
   isTerminalJobStatus,
   type IpcError,
@@ -26,15 +27,19 @@ import {
   type ThumbnailColorAdjustments,
   type ThumbnailComposerHistory,
   type ThumbnailComposerSnapshot,
+  type ThumbnailComposerToolMode,
   type ThumbnailExportArtifact,
   type ThumbnailExportFormat,
   type ThumbnailFaceFile,
   type ThumbnailFaceLayerState,
   type ThumbnailHeadlineLayer,
   type ThumbnailResultItem,
+  type ThumbnailSelectableObject,
+  type ThumbnailSubjectTransform,
   type ThumbnailTemplateId,
   type YtColorGrade,
 } from "$lib/types/thumbnail";
+import { getSelectableRuntimes } from "$lib/utils/runtimes";
 import {
   MASK_BRUSH_DEFAULT_PX,
   buildInpaintJobOptions,
@@ -53,6 +58,7 @@ import {
   getDefaultTemplateForRatio,
   getThumbnailDimensions,
   isSupportedFaceFile,
+  mapBlueprintTemplateToComposerTemplate,
   parseThumbnailAiEditResult,
 } from "$lib/utils/thumbnail";
 import {
@@ -70,6 +76,7 @@ import {
 } from "$lib/utils/thumbnailComposer";
 
 export type ComposerOperationKind = "ai_edit" | "inpaint" | "remove_bg";
+export type AiEditNoticeKind = "generative_unavailable";
 
 export interface UseThumbnailComposerParams {
   getItem: () => ThumbnailResultItem;
@@ -89,7 +96,8 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
   );
   let lastItemId = params.getItem().id;
 
-  let toolMode = $state<MaskToolMode>("brush");
+  let toolMode = $state<ThumbnailComposerToolMode>("brush");
+  let selectedObject = $state<ThumbnailSelectableObject | null>(null);
   let brushSize = $state<number>(MASK_BRUSH_DEFAULT_PX);
   let maskCoverage = $state<number>(0);
 
@@ -98,6 +106,8 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
   let activeJobId = $state<string | null>(null);
   let cancelling = $state(false);
   let operationError = $state<IpcError | null>(null);
+  let aiEditNotice = $state<AiEditNoticeKind | null>(null);
+  let lastAiEditHadMask = false;
 
   let titlesDialogOpen = $state(false);
   let titles = $state<string[]>([]);
@@ -125,11 +135,14 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
       createInitialComposerSnapshot(item, params.getUploadedFace()),
     );
     maskCoverage = 0;
+    selectedObject = null;
     aiPrompt = "";
     activeOperation = null;
     activeJobId = null;
     cancelling = false;
     operationError = null;
+    aiEditNotice = null;
+    lastAiEditHadMask = false;
     titles = [];
     titlesError = null;
     exportError = null;
@@ -151,6 +164,12 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
 
   const hasVlmModel = $derived<boolean>(
     modelsStore.isFeatureReady("yt_context_vlm"),
+  );
+  // Mirror Rust SdRuntimeCore::is_available: requires BOTH yt_generative GGUF AND stable_diffusion runtime.
+  const hasGenerativeModel = $derived<boolean>(
+    modelsStore.isFeatureReady("yt_generative") &&
+      getSelectableRuntimes(runtimesStore.runtimes, "stable_diffusion").length >
+        0,
   );
   const hasInpaintModel = $derived<boolean>(
     modelsStore.isFeatureReady("erase_object"),
@@ -193,47 +212,83 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     }
 
     if (job.status === "failed") {
-      operationError = resolveAppError(job.error_code ?? "ErrUnknown");
+      operationError = resolveAppError(
+        job.error_code ?? "ErrUnknown",
+        job.error_message ?? undefined,
+      );
       return;
     }
 
     if (op === "ai_edit") {
+      const hadMask = lastAiEditHadMask;
+      lastAiEditHadMask = false;
       const parsed = parseThumbnailAiEditResult(job.result);
       if (!parsed) {
         operationError = resolveAppError("ErrUnknown");
         return;
       }
-      const nextBgPath = parsed.output_path ?? snapshot.backgroundPath;
+
+      const generativeFallback =
+        hadMask &&
+        (!parsed.used_generative_mode ||
+          parsed.warnings.includes("generative_mode_unavailable_fallback"));
+
+      let baseSnap = snapshot;
+      if (parsed.blueprint.template_id !== snapshot.blueprint.template_id) {
+        const mappedTemplate = mapBlueprintTemplateToComposerTemplate(
+          parsed.blueprint.template_id,
+          snapshot.aspectRatio,
+        );
+        baseSnap = applyTemplateToSnapshot(
+          snapshot,
+          snapshot.aspectRatio,
+          mappedTemplate,
+        );
+      }
+
+      const nextBgPath = parsed.output_path ?? baseSnap.backgroundPath;
       const nextBgSrc = parsed.output_path
         ? toAssetSrc(parsed.output_path)
-        : snapshot.backgroundSrc;
+        : baseSnap.backgroundSrc;
       const nextGrade = parsed.blueprint.color_grade;
       const gradeDefaults = THUMBNAIL_COLOR_GRADE_DEFAULTS[nextGrade];
 
       pushSnapshot({
-        ...snapshot,
+        ...baseSnap,
         backgroundPath: nextBgPath,
         backgroundSrc: nextBgSrc,
-        backgroundWidth: parsed.width || snapshot.backgroundWidth,
-        backgroundHeight: parsed.height || snapshot.backgroundHeight,
+        backgroundWidth: parsed.width || baseSnap.backgroundWidth,
+        backgroundHeight: parsed.height || baseSnap.backgroundHeight,
+        // Hide stale subject cutout when generative pixels updated BackgroundLayer.
+        subjectVisible: parsed.used_generative_mode
+          ? false
+          : baseSnap.subjectVisible,
         blueprint: parsed.blueprint,
         headline: {
-          ...snapshot.headline,
-          text: parsed.blueprint.headline || snapshot.headline.text,
+          ...baseSnap.headline,
+          text: parsed.blueprint.headline || baseSnap.headline.text,
+          pillBg: baseSnap.headline.pillBg
+            ? parsed.blueprint.accent_hex || baseSnap.headline.pillBg
+            : null,
         },
         colorAdjustments: {
           grade: nextGrade,
           brightness: gradeDefaults.brightness,
           contrast: gradeDefaults.contrast,
         },
-        strokes: [],
+        strokes: generativeFallback ? snapshot.strokes : [],
         passIndex: snapshot.passIndex + 1,
       });
       if (parsed.size_bytes > 0) {
         estimatedExportBytes = parsed.size_bytes;
       }
-      maskCoverage = 0;
-      aiPrompt = "";
+      if (generativeFallback) {
+        aiEditNotice = "generative_unavailable";
+      } else {
+        maskCoverage = 0;
+        aiPrompt = "";
+        aiEditNotice = null;
+      }
       return;
     }
 
@@ -282,8 +337,53 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     lastSaveResult = null;
   }
 
-  function setToolMode(mode: MaskToolMode): void {
+  function setToolMode(mode: ThumbnailComposerToolMode): void {
     toolMode = mode;
+    if (mode !== "select") {
+      selectedObject = null;
+    }
+  }
+
+  function selectObject(target: ThumbnailSelectableObject | null): void {
+    if (isBusy) {
+      return;
+    }
+    selectedObject = target;
+  }
+
+  function updateSubjectTransform(
+    patch: Partial<ThumbnailSubjectTransform>,
+  ): void {
+    if (!snapshot.subjectSrc) {
+      return;
+    }
+    const prev = snapshot.subjectTransform ?? { x: 0, y: 0, scale: 1 };
+    pushSnapshot({
+      ...snapshot,
+      subjectTransform: {
+        x: patch.x ?? prev.x,
+        y: patch.y ?? prev.y,
+        scale:
+          patch.scale !== undefined
+            ? Math.min(3, Math.max(0.25, patch.scale))
+            : prev.scale,
+      },
+    });
+  }
+
+  function deleteSelectedObject(): void {
+    if (isBusy || !selectedObject) {
+      return;
+    }
+    const target = selectedObject;
+    selectedObject = null;
+    if (target === "headline") {
+      updateHeadline({ text: "" });
+    } else if (target === "face") {
+      updateFaceLayer({ visible: false });
+    } else if (target === "subject") {
+      toggleSubjectLayer(false);
+    }
   }
 
   function setBrushSize(size: number): void {
@@ -447,14 +547,17 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     });
   }
 
-  async function runAiEdit(): Promise<boolean> {
+  async function runAiEdit(mask?: MaskExportResult): Promise<boolean> {
     const trimmed = aiPrompt.trim();
-    if (!trimmed || isBusy || !hasVlmModel) {
+    const hasMask = Boolean(mask && !mask.isEmpty && mask.dataUrl);
+    if (!trimmed || isBusy || (!hasVlmModel && !hasGenerativeModel)) {
       return false;
     }
 
     operationError = null;
+    aiEditNotice = null;
     lastHandledJobKey = null;
+    lastAiEditHadMask = hasMask;
     activeOperation = "ai_edit";
 
     const payload = buildThumbnailAiEditPayload({
@@ -466,6 +569,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
       aspectRatio: snapshot.aspectRatio,
       language: getLocale(),
       hasCustomFace: Boolean(snapshot.faceLayer?.visible),
+      maskPngBase64: hasMask ? mask?.dataUrl : null,
+      maskBounds: hasMask ? (mask?.bounds ?? null) : null,
+      generativeMode: hasGenerativeModel && (hasMask || !hasVlmModel),
     });
 
     try {
@@ -474,6 +580,7 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
       return true;
     } catch (err) {
       activeOperation = null;
+      lastAiEditHadMask = false;
       operationError = isIpcAppError(err)
         ? err
         : resolveAppError("ErrUnknown", err instanceof Error ? err.message : null);
@@ -727,6 +834,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     get toolMode() {
       return toolMode;
     },
+    get selectedObject() {
+      return selectedObject;
+    },
     get brushSize() {
       return brushSize;
     },
@@ -735,6 +845,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     },
     get hasVlmModel() {
       return hasVlmModel;
+    },
+    get hasGenerativeModel() {
+      return hasGenerativeModel;
     },
     get hasInpaintModel() {
       return hasInpaintModel;
@@ -762,6 +875,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     },
     get operationError() {
       return operationError;
+    },
+    get aiEditNotice() {
+      return aiEditNotice;
     },
     get titlesDialogOpen() {
       return titlesDialogOpen;
@@ -800,6 +916,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
       return exportError;
     },
     setToolMode,
+    selectObject,
+    updateSubjectTransform,
+    deleteSelectedObject,
     setBrushSize,
     setMaskCoverage,
     commitStroke,

@@ -317,6 +317,8 @@ pub fn build_sd_cli_args(
         budget.steps.to_string(),
         "--cfg-scale".to_string(),
         "1.0".to_string(),
+        "--sampling-method".to_string(),
+        "euler".to_string(),
         "-t".to_string(),
         budget.threads.max(1).to_string(),
         "-o".to_string(),
@@ -538,29 +540,88 @@ impl<R: SdProcessRunner> SdRuntimeCore<R> {
         };
 
         if let Some(reason) = primary_failure {
-            let is_gpu_backend = active_backend != RuntimeBackendType::Cpu;
-            if is_gpu_backend {
-                let cpu_pack = self
-                    .inner
-                    .runtime_manager
-                    .resolve_cpu_fallback_runtime(
-                        RuntimeFormat::StableDiffusion,
+            if active_backend == RuntimeBackendType::Cpu {
+                return Err(AppError::ErrValidation(format!(
+                    "stable-diffusion.cpp ({active_runtime_id}) failed ({reason})"
+                )));
+            }
+
+            let mut last_gpu_id = active_runtime_id.clone();
+            let mut last_gpu_reason = reason;
+            let mut recovered = false;
+
+            // Mirror vlm_runtime: try an installed Vulkan pack before falling back to CPU.
+            if active_backend != RuntimeBackendType::Vulkan
+                && let Some((vk_id, vk_binary, vk_dir, _vk_lease)) = self
+                    .resolve_leased_fallback_pack(
+                        RuntimeBackendType::Vulkan,
                         settings.runtime_update_channel,
                     )
-                    .ok()
-                    .and_then(|cpu_pack| {
-                        let cpu_id = cpu_pack.id.clone();
-                        let cdir = cpu_pack.installed_path.as_deref().map(PathBuf::from)?;
-                        let centry = cpu_pack.entrypoint_path.as_deref().map(PathBuf::from)?;
-                        let cbin = resolve_sd_cli_binary(&cdir, &centry).ok()?;
-                        let working_dir = cbin.parent().unwrap_or(&cdir).to_path_buf();
-                        let lease = self.inner.runtime_manager.acquire_lease(&cpu_id).ok()?;
-                        Some((cpu_id, cbin, working_dir, lease))
-                    });
+            {
+                log_backend(
+                    LogLevel::Warn,
+                    "services::sd_runtime",
+                    Some("/thumbnail"),
+                    &format!(
+                        "stable-diffusion.cpp GPU backend '{last_gpu_id}' failed ({last_gpu_reason}); retrying on Vulkan pack '{vk_id}'"
+                    ),
+                );
+                let vk_budget = compute_sd_budget(
+                    RuntimeBackendType::Vulkan,
+                    settings.performance_profile,
+                    survey.vram_mb.unwrap_or(0),
+                    logical_cores,
+                    request.target_width,
+                    request.target_height,
+                );
+                let vk_args = build_sd_cli_args(&model_path, &companions, request, vk_budget);
+                let vk_result = self
+                    .inner
+                    .runner
+                    .run(
+                        SdProcessInvocation {
+                            binary_path: vk_binary,
+                            working_dir: vk_dir,
+                            args: vk_args,
+                            timeout: request.timeout,
+                        },
+                        cancel.clone(),
+                    )
+                    .await;
 
-                let Some((cpu_id, retry_binary, retry_dir, _cpu_lease)) = cpu_pack else {
+                match vk_result {
+                    Ok(out) if out.status_code == 0 => {
+                        active_runtime_id = vk_id;
+                        active_backend = RuntimeBackendType::Vulkan;
+                        active_budget = vk_budget;
+                        recovered = true;
+                    }
+                    Err(AppError::ErrCancelled) => return Err(AppError::ErrCancelled),
+                    Ok(out) => {
+                        last_gpu_reason = format!(
+                            "{last_gpu_reason}; Vulkan fallback '{vk_id}' failed (exit {}: {})",
+                            out.status_code,
+                            sanitize_stderr_tail(&out.stderr, "unknown stable-diffusion.cpp error")
+                        );
+                        last_gpu_id = vk_id;
+                    }
+                    Err(err) => {
+                        last_gpu_reason =
+                            format!("{last_gpu_reason}; Vulkan fallback '{vk_id}' failed ({err})");
+                        last_gpu_id = vk_id;
+                    }
+                }
+            }
+
+            if !recovered {
+                let Some((cpu_id, retry_binary, retry_dir, _cpu_lease)) = self
+                    .resolve_leased_fallback_pack(
+                        RuntimeBackendType::Cpu,
+                        settings.runtime_update_channel,
+                    )
+                else {
                     return Err(AppError::ErrGpuExecution(format!(
-                        "stable-diffusion.cpp GPU backend '{active_runtime_id}' failed ({reason}) and no CPU runtime pack is installed"
+                        "stable-diffusion.cpp GPU backend '{last_gpu_id}' failed ({last_gpu_reason}) and no working Vulkan or CPU runtime pack is installed"
                     )));
                 };
 
@@ -569,7 +630,7 @@ impl<R: SdProcessRunner> SdRuntimeCore<R> {
                     "services::sd_runtime",
                     Some("/thumbnail"),
                     &format!(
-                        "stable-diffusion.cpp GPU backend '{active_runtime_id}' failed ({reason}); retrying on CPU pack '{cpu_id}'"
+                        "stable-diffusion.cpp GPU backend '{last_gpu_id}' failed ({last_gpu_reason}); retrying on CPU pack '{cpu_id}'"
                     ),
                 );
                 active_runtime_id = cpu_id;
@@ -598,8 +659,8 @@ impl<R: SdProcessRunner> SdRuntimeCore<R> {
                     )
                     .await?;
                 if retry_out.status_code != 0 {
-                    return Err(AppError::ErrValidation(format!(
-                        "stable-diffusion.cpp CPU fallback failed (exit {}): {}",
+                    return Err(AppError::ErrGpuExecution(format!(
+                        "stable-diffusion.cpp GPU backend '{last_gpu_id}' failed ({last_gpu_reason}); CPU fallback '{active_runtime_id}' failed (exit {}: {})",
                         retry_out.status_code,
                         sanitize_stderr_tail(
                             &retry_out.stderr,
@@ -607,10 +668,6 @@ impl<R: SdProcessRunner> SdRuntimeCore<R> {
                         )
                     )));
                 }
-            } else {
-                return Err(AppError::ErrValidation(format!(
-                    "stable-diffusion.cpp failed ({reason})"
-                )));
             }
         }
 
@@ -647,6 +704,30 @@ impl<R: SdProcessRunner> SdRuntimeCore<R> {
             used_cpu_fallback,
             elapsed_ms,
         })
+    }
+
+    fn resolve_leased_fallback_pack(
+        &self,
+        backend_type: RuntimeBackendType,
+        channel: crate::model::runtime::RuntimeChannel,
+    ) -> Option<(
+        String,
+        PathBuf,
+        PathBuf,
+        crate::services::runtime_manager::RuntimeLease,
+    )> {
+        let pack = self
+            .inner
+            .runtime_manager
+            .resolve_backend_fallback_runtime(RuntimeFormat::StableDiffusion, backend_type, channel)
+            .ok()?;
+        let id = pack.id.clone();
+        let dir = pack.installed_path.as_deref().map(PathBuf::from)?;
+        let entry = pack.entrypoint_path.as_deref().map(PathBuf::from)?;
+        let bin = resolve_sd_cli_binary(&dir, &entry).ok()?;
+        let working_dir = bin.parent().unwrap_or(&dir).to_path_buf();
+        let lease = self.inner.runtime_manager.acquire_lease(&id).ok()?;
+        Some((id, bin, working_dir, lease))
     }
 
     fn resolve_sd_model(

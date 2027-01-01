@@ -236,7 +236,7 @@ struct RuntimeManagerInner {
     active_downloads: Arc<Mutex<HashMap<String, ActiveRuntimeDownload>>>,
     active_leases: Arc<Mutex<HashMap<String, usize>>>,
     registry_lock: Arc<Mutex<()>>,
-    // Single shared GPU gate serializing VLM, Whisper, and SD subprocesses within <= 6 GB VRAM.
+    // Single shared GPU gate serializing VLM and SD subprocesses within <= 6 GB VRAM.
     vram_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -293,7 +293,7 @@ impl RuntimeManager {
         }
     }
 
-    /// Returns the shared GPU VRAM serialization gate shared by `vlm_runtime`, `whisper_runtime`,
+    /// Returns the shared GPU VRAM serialization gate shared by `vlm_runtime`
     /// and `sd_runtime` so concurrent jobs never stack GPU runtimes above `6 GB` VRAM.
     pub fn vram_gate(&self) -> Arc<tokio::sync::Mutex<()>> {
         Arc::clone(&self.inner.vram_gate)
@@ -422,13 +422,31 @@ impl RuntimeManager {
             installed_compatible = filter_installed(packs);
         }
 
+        // On Windows AMD GPUs, prefer self-contained Vulkan over ROCm for stable-diffusion.cpp
+        // auto-ranking unless the ROCm pack includes the full HIP/ROCm runtime DLLs.
+        let prefer_vulkan_over_rocm = cfg!(windows)
+            && format == RuntimeFormat::StableDiffusion
+            && recommended_backend == RuntimeBackendType::Rocm
+            && !installed_compatible.iter().any(|pack| {
+                pack.backend_type == RuntimeBackendType::Rocm
+                    && pack.installed_path.as_deref().is_some_and(|dir| {
+                        let root = Path::new(dir);
+                        root.join("rocblas.dll").is_file() || root.join("hipblas.dll").is_file()
+                    })
+            });
+        let effective_recommended = if prefer_vulkan_over_rocm {
+            RuntimeBackendType::Vulkan
+        } else {
+            recommended_backend
+        };
+
         let selected = installed_compatible
             .iter()
             .find(|pack| pack.is_active)
             .or_else(|| {
                 installed_compatible
                     .iter()
-                    .find(|pack| pack.backend_type == recommended_backend)
+                    .find(|pack| pack.backend_type == effective_recommended)
             })
             .or_else(|| {
                 installed_compatible
@@ -459,18 +477,19 @@ impl RuntimeManager {
         })
     }
 
-    /// Resolves an installed, compatible CPU runtime pack for `format` and `channel` for
-    /// GPU-to-CPU fallback without coupling to ONNX `settings.execution_provider`.
-    pub fn resolve_cpu_fallback_runtime(
+    /// Resolves an installed, compatible runtime pack matching `(format, backend_type)` for
+    /// `channel` (falling back to `Stable` when `channel != Stable`).
+    pub fn resolve_backend_fallback_runtime(
         &self,
         format: RuntimeFormat,
+        backend_type: RuntimeBackendType,
         channel: RuntimeChannel,
     ) -> Result<RuntimePackInfo, AppError> {
-        let find_cpu = |ch: RuntimeChannel| -> Result<Option<RuntimePackInfo>, AppError> {
+        let find_pack = |ch: RuntimeChannel| -> Result<Option<RuntimePackInfo>, AppError> {
             let packs = self.list_runtimes(Some(ch), None)?;
             Ok(packs.into_iter().find(|pack| {
                 pack.format == format
-                    && pack.backend_type == RuntimeBackendType::Cpu
+                    && pack.backend_type == backend_type
                     && pack.compatibility == RuntimeCompatibility::Compatible
                     && matches!(
                         pack.status,
@@ -480,18 +499,29 @@ impl RuntimeManager {
             }))
         };
 
-        if let Some(pack) = find_cpu(channel)? {
+        if let Some(pack) = find_pack(channel)? {
             return Ok(pack);
         }
         if channel != RuntimeChannel::Stable
-            && let Some(pack) = find_cpu(RuntimeChannel::Stable)?
+            && let Some(pack) = find_pack(RuntimeChannel::Stable)?
         {
             return Ok(pack);
         }
         Err(AppError::ErrModelMissing(format!(
-            "{}-cpu-runtime",
-            format.as_str()
+            "{}-{}-runtime",
+            format.as_str(),
+            backend_type.as_str()
         )))
+    }
+
+    /// Resolves an installed, compatible CPU runtime pack for `format` and `channel` for
+    /// GPU-to-CPU fallback without coupling to ONNX `settings.execution_provider`.
+    pub fn resolve_cpu_fallback_runtime(
+        &self,
+        format: RuntimeFormat,
+        channel: RuntimeChannel,
+    ) -> Result<RuntimePackInfo, AppError> {
+        self.resolve_backend_fallback_runtime(format, RuntimeBackendType::Cpu, channel)
     }
 
     /// Returns the active installed record for `runtime_id`, if present and verified on disk.
@@ -1662,8 +1692,7 @@ fn find_extracted_entrypoint(target_dir: &Path, entrypoint_binary: &str) -> Opti
         return Some(direct);
     }
 
-    // Some official runtime zips (e.g. ggml-org/whisper.cpp `Release/whisper-cli.exe`)
-    // nest binaries one directory deep inside the archive.
+    // Some official runtime zips nest binaries one directory deep inside the archive.
     let entries = fs::read_dir(target_dir).ok()?;
     let mut subdirs: Vec<PathBuf> = entries
         .flatten()

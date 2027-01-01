@@ -12,7 +12,6 @@ use crate::services::model_manager::ModelManager;
 use crate::services::ort_runtime::OrtRuntime;
 use crate::services::sd_runtime::SdRuntime;
 use crate::services::vlm_runtime::VlmRuntime;
-use crate::services::whisper_runtime::WhisperRuntime;
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
@@ -76,7 +75,6 @@ pub async fn enqueue_job(
         (JobKind::YtAnalyze, false) => {
             let cache_dir = app.state::<AppCacheDir>().path().to_path_buf();
             let vlm_runtime = app.state::<VlmRuntime>();
-            let whisper_runtime = app.state::<WhisperRuntime>();
             let sd_runtime = app.state::<SdRuntime>();
             let session_store = app.state::<YtSessionStore>();
             enqueue_yt_analyze_job(
@@ -88,7 +86,6 @@ pub async fn enqueue_job(
                     model_manager: model_manager.inner(),
                     ort_runtime: ort_runtime.inner(),
                     vlm_runtime: vlm_runtime.inner(),
-                    whisper_runtime: whisper_runtime.inner(),
                     sd_runtime: sd_runtime.inner(),
                     session_store: session_store.inner(),
                 },

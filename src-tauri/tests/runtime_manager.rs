@@ -653,12 +653,11 @@ async fn set_active_runtime_validates_install_and_persists_in_config_store() {
 
 #[test]
 fn embedded_manifest_pins_verified_b13718_and_b13721_assets() {
-    use museum_image_generator_lib::model::catalog::{ModelFeature, ModelFormat};
     use museum_image_generator_lib::services::model_manager::manifest::load_embedded_manifest;
 
     let manifest = load_embedded_runtime_manifest().expect("embedded manifest should parse");
-    assert!(manifest.manifest_version >= 3);
-    assert_eq!(manifest.runtimes.len(), 10);
+    assert!(manifest.manifest_version >= 5);
+    assert_eq!(manifest.runtimes.len(), 16);
 
     let stable_rocm = manifest
         .runtimes
@@ -682,29 +681,29 @@ fn embedded_manifest_pins_verified_b13718_and_b13721_assets() {
     assert_eq!(beta_cpu.version, "b13721");
     assert!(beta_cpu.url.contains("llama-b13721-bin-win-cpu-x64.zip"));
 
-    let whisper_cpu = manifest
+    let sd_vulkan = manifest
         .runtimes
         .iter()
         .find(|entry| {
-            entry.id == "whisper-cpp-cpu-win-x64" && entry.channel == RuntimeChannel::Stable
+            entry.id == "sd-cpp-vulkan-win-x64" && entry.channel == RuntimeChannel::Stable
         })
-        .expect("stable whisper CPU entry");
-    assert_eq!(whisper_cpu.format, RuntimeFormat::Whisper);
-    assert_eq!(whisper_cpu.backend_type, RuntimeBackendType::Cpu);
-    assert_eq!(whisper_cpu.version, "b5907");
-    assert_eq!(whisper_cpu.entrypoint_binary, "whisper-cli.exe");
+        .expect("stable SD Vulkan entry");
+    assert_eq!(sd_vulkan.format, RuntimeFormat::StableDiffusion);
+    assert_eq!(sd_vulkan.version, "master-1352-400a530");
+    assert_eq!(sd_vulkan.entrypoint_binary, "sd-cli.exe");
+    assert!(
+        sd_vulkan
+            .url
+            .contains("sd-master-400a530-bin-win-vulkan-x64.zip")
+    );
 
-    let whisper_cuda = manifest
-        .runtimes
-        .iter()
-        .find(|entry| {
-            entry.id == "whisper-cpp-cuda-win-x64" && entry.channel == RuntimeChannel::Stable
-        })
-        .expect("stable whisper CUDA entry");
-    assert_eq!(whisper_cuda.format, RuntimeFormat::Whisper);
-    assert_eq!(whisper_cuda.backend_type, RuntimeBackendType::Cuda);
-    assert_eq!(whisper_cuda.version, "b5907");
-    assert_eq!(whisper_cuda.entrypoint_binary, "whisper-cli.exe");
+    assert!(
+        !manifest
+            .runtimes
+            .iter()
+            .any(|entry| entry.id.contains("whisper")),
+        "whisper.cpp packs must not be present in runtime_manifest.json"
+    );
 
     for entry in &manifest.runtimes {
         assert_ne!(
@@ -714,26 +713,32 @@ fn embedded_manifest_pins_verified_b13718_and_b13721_assets() {
     }
 
     let model_manifest = load_embedded_manifest().expect("embedded model manifest should parse");
-    assert!(model_manifest.manifest_version >= 7);
-    let whisper_tiny = model_manifest
-        .models
-        .iter()
-        .find(|m| m.id == "whisper-tiny")
-        .expect("whisper-tiny in model manifest");
-    assert_eq!(whisper_tiny.feature, ModelFeature::YtTranscript);
-    assert_eq!(whisper_tiny.format, ModelFormat::Ggml);
-    assert_eq!(whisper_tiny.license, "MIT");
-    assert!(whisper_tiny.default);
+    assert!(model_manifest.manifest_version >= 9);
+    assert!(
+        !model_manifest
+            .models
+            .iter()
+            .any(|m| m.id.contains("whisper")),
+        "whisper models must not be present in model_manifest.json"
+    );
 
-    let whisper_base = model_manifest
+    let flux = model_manifest
         .models
         .iter()
-        .find(|m| m.id == "whisper-base")
-        .expect("whisper-base in model manifest");
-    assert_eq!(whisper_base.feature, ModelFeature::YtTranscript);
-    assert_eq!(whisper_base.format, ModelFormat::Ggml);
-    assert_eq!(whisper_base.license, "MIT");
-    assert!(!whisper_base.default);
+        .find(|m| m.id == "flux2-klein-4b-q4km")
+        .expect("FLUX.2-klein-4B entry must exist in model_manifest.json");
+    assert_eq!(flux.license, "Apache-2.0");
+    assert_eq!(flux.companions.len(), 2);
+    assert!(
+        flux.companions
+            .iter()
+            .any(|c| c.filename == "Qwen3-4B-Q4_K_M.gguf")
+    );
+    assert!(
+        flux.companions
+            .iter()
+            .any(|c| c.filename == "flux2-vae.safetensors")
+    );
 }
 
 #[tokio::test]
@@ -924,35 +929,6 @@ async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
         ..cpu_entry.clone()
     };
 
-    let whisper_cpu_entry = RuntimeManifestEntry {
-        id: "whisper-cpp-cpu-win-x64".into(),
-        name: "CPU whisper.cpp".into(),
-        format: RuntimeFormat::Whisper,
-        backend_type: RuntimeBackendType::Cpu,
-        url: format!("http://{addr}/whisper-cpu.zip"),
-        archive_filename: "whisper-cpu.zip".into(),
-        entrypoint_binary: "whisper-cli.exe".into(),
-        min_vram_mb: 0,
-        ..cpu_entry.clone()
-    };
-    let whisper_cuda_entry = RuntimeManifestEntry {
-        id: "whisper-cpp-cuda-win-x64".into(),
-        name: "CUDA whisper.cpp".into(),
-        backend_type: RuntimeBackendType::Cuda,
-        url: format!("http://{addr}/whisper-cuda.zip"),
-        archive_filename: "whisper-cuda.zip".into(),
-        min_vram_mb: 2048,
-        ..whisper_cpu_entry.clone()
-    };
-    let whisper_archive = build_stored_zip(&[("Release/whisper-cli.exe", b"stub-whisper-bin")]);
-    let whisper_sha = sha256_hex(&whisper_archive);
-    let mut whisper_cpu_entry = whisper_cpu_entry;
-    whisper_cpu_entry.sha256 = whisper_sha.clone();
-    whisper_cpu_entry.size_bytes = whisper_archive.len() as u64;
-    let mut whisper_cuda_entry = whisper_cuda_entry;
-    whisper_cuda_entry.sha256 = whisper_sha;
-    whisper_cuda_entry.size_bytes = whisper_archive.len() as u64;
-
     let nvidia_survey = mock_survey(
         vec![GpuInfo {
             name: "NVIDIA GeForce RTX 4070".into(),
@@ -969,14 +945,9 @@ async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
         temp.path.join("runtimes"),
         RuntimeManagerDependencies {
             manifest_override: Some(RuntimeManifest {
-                manifest_version: 3,
+                manifest_version: 4,
                 updated_at: "2027-01-01T00:00:00Z".into(),
-                runtimes: vec![
-                    cpu_entry.clone(),
-                    cuda_entry.clone(),
-                    whisper_cpu_entry.clone(),
-                    whisper_cuda_entry.clone(),
-                ],
+                runtimes: vec![cpu_entry.clone(), cuda_entry.clone()],
             }),
             hardware_override: Some(nvidia_survey),
             disk_checker: Arc::new(FixedDiskChecker(10 * 1024 * 1024)),
@@ -1036,13 +1007,15 @@ async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
         .expect("resolve cpu fallback pack");
     assert_eq!(cpu_fallback.id, cpu_entry.id);
 
-    // Verify nested zip entrypoint (`Release/whisper-cli.exe`) extraction & Whisper decoupled active resolution.
-    let whisper_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let whisper_addr = whisper_listener.local_addr().expect("addr");
-    let w_bytes = whisper_archive.clone();
-    let w_server = tokio::spawn(async move {
-        while let Ok((mut socket, _)) = whisper_listener.accept().await {
-            let payload = w_bytes.clone();
+    // Verify nested zip entrypoint (`Release/sd-cli.exe`) extraction & StableDiffusion resolution.
+    let nested_archive = build_stored_zip(&[("Release/sd-cli.exe", b"stub-sd-bin")]);
+    let nested_sha = sha256_hex(&nested_archive);
+    let sd_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let sd_addr = sd_listener.local_addr().expect("addr");
+    let sd_bytes = nested_archive.clone();
+    let sd_server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = sd_listener.accept().await {
+            let payload = sd_bytes.clone();
             tokio::spawn(async move {
                 let mut req = [0u8; 512];
                 let _ = socket.read(&mut req).await;
@@ -1055,17 +1028,35 @@ async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
             });
         }
     });
-    let mut w_cpu = whisper_cpu_entry;
-    w_cpu.url = format!("http://{whisper_addr}/whisper-cpu.zip");
-    let mut w_cuda = whisper_cuda_entry;
-    w_cuda.url = format!("http://{whisper_addr}/whisper-cuda.zip");
-    let w_manager = RuntimeManager::with_dependencies(
-        temp.path.join("whisper_runtimes"),
+    let sd_cpu = RuntimeManifestEntry {
+        id: "sd-cpp-cpu-win-x64".into(),
+        name: "CPU stable-diffusion.cpp".into(),
+        format: RuntimeFormat::StableDiffusion,
+        backend_type: RuntimeBackendType::Cpu,
+        url: format!("http://{sd_addr}/sd-cpu.zip"),
+        sha256: nested_sha.clone(),
+        size_bytes: nested_archive.len() as u64,
+        archive_filename: "sd-cpu.zip".into(),
+        entrypoint_binary: "sd-cli.exe".into(),
+        min_vram_mb: 0,
+        ..cpu_entry.clone()
+    };
+    let sd_cuda = RuntimeManifestEntry {
+        id: "sd-cpp-cuda-win-x64".into(),
+        name: "CUDA stable-diffusion.cpp".into(),
+        backend_type: RuntimeBackendType::Cuda,
+        url: format!("http://{sd_addr}/sd-cuda.zip"),
+        archive_filename: "sd-cuda.zip".into(),
+        min_vram_mb: 2048,
+        ..sd_cpu.clone()
+    };
+    let sd_manager = RuntimeManager::with_dependencies(
+        temp.path.join("sd_runtimes"),
         RuntimeManagerDependencies {
             manifest_override: Some(RuntimeManifest {
-                manifest_version: 3,
+                manifest_version: 4,
                 updated_at: "2027-01-01T00:00:00Z".into(),
-                runtimes: vec![w_cpu.clone(), w_cuda.clone()],
+                runtimes: vec![sd_cpu.clone(), sd_cuda.clone()],
             }),
             hardware_override: Some(mock_survey(
                 vec![GpuInfo {
@@ -1084,15 +1075,15 @@ async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
             http_client: reqwest::Client::new(),
         },
     );
-    let installed_w_cuda = w_manager
-        .install_runtime(&w_cuda.id, Some(RuntimeChannel::Stable))
+    let installed_sd_cuda = sd_manager
+        .install_runtime(&sd_cuda.id, Some(RuntimeChannel::Stable))
         .await
-        .expect("install nested whisper cuda zip");
-    let nested_entry = installed_w_cuda
+        .expect("install nested sd cuda zip");
+    let nested_entry = installed_sd_cuda
         .entrypoint_path
         .as_deref()
-        .expect("nested whisper entrypoint");
-    assert!(nested_entry.ends_with("whisper-cli.exe"));
+        .expect("nested sd entrypoint");
+    assert!(nested_entry.ends_with("sd-cli.exe"));
     assert_eq!(
         Path::new(nested_entry)
             .parent()
@@ -1100,69 +1091,35 @@ async fn resolve_active_runtime_honors_cpu_mode_and_gpu_fallback() {
         Some(std::ffi::OsStr::new("Release")),
         "nested ZIP path must preserve Release/ folder"
     );
-    w_manager
-        .install_runtime(&w_cpu.id, Some(RuntimeChannel::Stable))
+    sd_manager
+        .install_runtime(&sd_cpu.id, Some(RuntimeChannel::Stable))
         .await
-        .expect("install nested whisper cpu zip");
+        .expect("install nested sd cpu zip");
 
-    // Whisper follows Settings -> Runtime active pack independent of ONNX ExecutionProvider,
-    // and still resolves Stable Whisper packs when runtime_update_channel is switched to Beta.
-    let mut w_settings = AppSettings {
+    let mut sd_settings = AppSettings {
         execution_provider: ExecutionProvider::Cpu,
         runtime_update_channel: RuntimeChannel::Beta,
         ..AppSettings::default()
     };
-    let w_beta_fallback = w_manager
-        .resolve_active_runtime(RuntimeFormat::Whisper, &w_settings)
-        .expect("whisper resolves Stable CUDA even when channel is Beta and ONNX EP is Cpu");
-    assert_eq!(w_beta_fallback.pack.id, w_cuda.id);
+    let sd_beta_fallback = sd_manager
+        .resolve_active_runtime(RuntimeFormat::StableDiffusion, &sd_settings)
+        .expect("SD resolves Stable CUDA even when channel is Beta and ONNX EP is Cpu");
+    assert_eq!(sd_beta_fallback.pack.id, sd_cuda.id);
 
-    let w_cpu_beta_fb = w_manager
-        .resolve_cpu_fallback_runtime(RuntimeFormat::Whisper, RuntimeChannel::Beta)
-        .expect("cpu fallback resolves Stable whisper CPU pack when channel is Beta");
-    assert_eq!(w_cpu_beta_fb.id, w_cpu.id);
+    let sd_cpu_beta_fb = sd_manager
+        .resolve_cpu_fallback_runtime(RuntimeFormat::StableDiffusion, RuntimeChannel::Beta)
+        .expect("cpu fallback resolves Stable SD CPU pack when channel is Beta");
+    assert_eq!(sd_cpu_beta_fb.id, sd_cpu.id);
 
-    w_settings.execution_provider = ExecutionProvider::DirectMl;
-    w_settings
+    sd_settings.execution_provider = ExecutionProvider::DirectMl;
+    sd_settings
         .active_runtimes
-        .insert("whisper".to_string(), w_cpu.id.clone());
-    let w_active_cpu = w_manager
-        .resolve_active_runtime(RuntimeFormat::Whisper, &w_settings)
-        .expect("whisper honors active CPU pack even when ONNX EP is DirectMl");
-    assert_eq!(w_active_cpu.pack.id, w_cpu.id);
+        .insert("stable_diffusion".to_string(), sd_cpu.id.clone());
+    let sd_active_cpu = sd_manager
+        .resolve_active_runtime(RuntimeFormat::StableDiffusion, &sd_settings)
+        .expect("SD honors active CPU pack even when ONNX EP is DirectMl");
+    assert_eq!(sd_active_cpu.pack.id, sd_cpu.id);
 
-    // On a 3 GB NVIDIA laptop (< 4096 MB -> recommends Vulkan), Whisper CUDA (min_vram_mb=2048)
-    // must still be selected over CPU when no Vulkan Whisper pack exists.
-    let low_vram_nvidia_manager = RuntimeManager::with_dependencies(
-        temp.path.join("whisper_runtimes"),
-        RuntimeManagerDependencies {
-            manifest_override: Some(RuntimeManifest {
-                manifest_version: 3,
-                updated_at: "2027-01-01T00:00:00Z".into(),
-                runtimes: vec![w_cpu.clone(), w_cuda.clone()],
-            }),
-            hardware_override: Some(mock_survey(
-                vec![GpuInfo {
-                    name: "NVIDIA GeForce GTX 1060 3GB".into(),
-                    vendor: GpuVendor::Nvidia,
-                    vram_mb: Some(3072),
-                    hardware_accelerated: true,
-                    adapter_index: Some(0),
-                }],
-                vec!["x86_64", "AVX2"],
-                true,
-            )),
-            disk_checker: Arc::new(FixedDiskChecker(10 * 1024 * 1024)),
-            emitter: Arc::new(RecordingEmitter::default()),
-            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
-            http_client: reqwest::Client::new(),
-        },
-    );
-    let low_vram_sel = low_vram_nvidia_manager
-        .resolve_active_runtime(RuntimeFormat::Whisper, &AppSettings::default())
-        .expect("3 GB NVIDIA host must still pick compatible 2 GB CUDA whisper pack");
-    assert_eq!(low_vram_sel.pack.id, w_cuda.id);
-
-    w_server.abort();
+    sd_server.abort();
     server.abort();
 }

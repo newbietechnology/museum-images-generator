@@ -150,11 +150,13 @@ describe("thumbnail utils", () => {
       const landscape = getThumbnailTemplates("16:9");
       const shorts = getThumbnailTemplates("9:16");
 
-      expect(all.length).toBeGreaterThanOrEqual(4);
+      expect(all.length).toBe(6);
       expect(landscape.map((t) => t.id)).toEqual([
         "classic_hook",
         "face_reaction",
         "minimal_bold",
+        "split_comparison",
+        "reaction_focus",
       ]);
       expect(shorts.map((t) => t.id)).toEqual(["shorts_spotlight"]);
       expect(getDefaultTemplateForRatio("16:9").id).toBe("classic_hook");
@@ -163,6 +165,13 @@ describe("thumbnail utils", () => {
       const shortsTemplate = getThumbnailTemplateById("shorts_spotlight");
       expect(shortsTemplate.safeMarginPct.bottom).toBeGreaterThanOrEqual(18);
       expect(shortsTemplate.safeMarginPct.right).toBeGreaterThanOrEqual(12);
+
+      // Verify 16:9 headlines avoid the YouTube bottom-right timestamp corner (x>0.80, y>0.82).
+      for (const tpl of landscape) {
+        const hlRight = tpl.headlineRect.x + tpl.headlineRect.width;
+        const hlBottom = tpl.headlineRect.y + tpl.headlineRect.height;
+        expect(hlRight > 0.8 && hlBottom > 0.82).toBe(false);
+      }
 
       for (const template of all) {
         for (const rect of [template.headlineRect, template.faceRect]) {

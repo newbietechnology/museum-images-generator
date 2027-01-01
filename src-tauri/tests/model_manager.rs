@@ -1,6 +1,7 @@
 use museum_image_generator_lib::model::catalog::{
-    ModelDownloadProgressEvent, ModelDownloadStatus, ModelFeature, ModelFormat, ModelInstallStatus,
-    ModelManifest, ModelManifestEntry, ModelManifestSource, ModelManifestUpdatedEvent,
+    ModelCompanionFile, ModelDownloadProgressEvent, ModelDownloadStatus, ModelFeature, ModelFormat,
+    ModelInstallStatus, ModelManifest, ModelManifestEntry, ModelManifestSource,
+    ModelManifestUpdatedEvent,
 };
 use museum_image_generator_lib::model::error::AppError;
 use museum_image_generator_lib::model::settings::{PartialAppSettings, ThemeMode};
@@ -259,6 +260,7 @@ fn test_manifest(url: String, payload: &[u8], sha256: String) -> ModelManifest {
                 license: "MIT".to_string(),
                 default: true,
                 min_ram_mb: 4096,
+                companions: Vec::new(),
             },
             ModelManifestEntry {
                 id: "isnet-general".to_string(),
@@ -272,6 +274,7 @@ fn test_manifest(url: String, payload: &[u8], sha256: String) -> ModelManifest {
                 license: "Apache-2.0".to_string(),
                 default: false,
                 min_ram_mb: 2048,
+                companions: Vec::new(),
             },
         ],
     }
@@ -1347,6 +1350,7 @@ fn build_manifest_with_version(version: u32, extra_model_id: Option<&str>) -> Mo
             license: "MIT".to_string(),
             default: true,
             min_ram_mb: 4096,
+            companions: Vec::new(),
         });
     }
     manifest
@@ -1688,4 +1692,113 @@ fn ensure_canonical_storage_dir_persists_default_and_preserves_custom_path() {
         .ensure_canonical_storage_dir()
         .expect("preserve custom dir");
     assert_eq!(preserved, custom_dir);
+}
+
+#[tokio::test]
+async fn companion_files_download_verify_gate_installed_status_and_delete_cleanly() {
+    let dir = TempDirGuard::new("companions");
+    let settings_path = dir.path().join("settings.json");
+    let models_dir = dir.path().join("models");
+    fs::create_dir_all(&models_dir).expect("models dir");
+
+    let primary_bytes = b"FLUX2-KLEIN-GGUF-BYTES".to_vec();
+    let llm_bytes = b"QWEN3-4B-GGUF-BYTES".to_vec();
+    let vae_bytes = b"FLUX2-VAE-SAFETENSORS-BYTES".to_vec();
+
+    let primary_tmp = dir.path().join("p.bin");
+    let llm_tmp = dir.path().join("l.bin");
+    let vae_tmp = dir.path().join("v.bin");
+    fs::write(&primary_tmp, &primary_bytes).expect("write p");
+    fs::write(&llm_tmp, &llm_bytes).expect("write l");
+    fs::write(&vae_tmp, &vae_bytes).expect("write v");
+
+    let primary_sha = compute_file_sha256(&primary_tmp).expect("sha p");
+    let llm_sha = compute_file_sha256(&llm_tmp).expect("sha l");
+    let vae_sha = compute_file_sha256(&vae_tmp).expect("sha v");
+
+    let srv_primary = MockManifestServer::start("HTTP/1.1 200 OK", primary_bytes.clone());
+    let srv_llm = MockManifestServer::start("HTTP/1.1 200 OK", llm_bytes.clone());
+    let srv_vae = MockManifestServer::start("HTTP/1.1 200 OK", vae_bytes.clone());
+
+    let manifest = ModelManifest {
+        manifest_version: 99,
+        updated_at: "2027-01-01T00:00:00Z".to_string(),
+        models: vec![ModelManifestEntry {
+            id: "flux2-klein-4b-q4km".to_string(),
+            name: "FLUX.2-klein-4B (Q4_K_M)".to_string(),
+            feature: ModelFeature::YtGenerative,
+            version: "a09d5bb51ac4".to_string(),
+            format: ModelFormat::Gguf,
+            url: srv_primary.url(),
+            sha256: primary_sha,
+            size_bytes: primary_bytes.len() as u64,
+            license: "Apache-2.0".to_string(),
+            default: true,
+            min_ram_mb: 8192,
+            companions: vec![
+                ModelCompanionFile {
+                    filename: "Qwen3-4B-Q4_K_M.gguf".to_string(),
+                    url: srv_llm.url(),
+                    sha256: llm_sha,
+                    size_bytes: llm_bytes.len() as u64,
+                },
+                ModelCompanionFile {
+                    filename: "flux2-vae.safetensors".to_string(),
+                    url: srv_vae.url(),
+                    sha256: vae_sha,
+                    size_bytes: vae_bytes.len() as u64,
+                },
+            ],
+        }],
+    };
+
+    let store = ConfigStore::load_or_default(settings_path).expect("init store");
+    let emitter = Arc::new(RecordingEmitter::default());
+    let manager = ModelManager::with_dependencies(
+        store,
+        models_dir.clone(),
+        Some(manifest),
+        Arc::new(MockDiskChecker {
+            available: 100 * 1024 * 1024,
+        }),
+        emitter.clone(),
+    );
+
+    // Primary file alone without companions must NOT report Installed.
+    fs::write(models_dir.join("flux2-klein-4b-q4km.gguf"), &primary_bytes).expect("seed primary");
+    let partial_list = manager.list_models().expect("list partial");
+    assert_eq!(partial_list[0].status, ModelInstallStatus::NotInstalled);
+    assert_eq!(
+        partial_list[0].size_bytes,
+        (primary_bytes.len() + llm_bytes.len() + vae_bytes.len()) as u64
+    );
+    assert!(
+        manager
+            .resolve_installed_model_path("flux2-klein-4b-q4km")
+            .is_err()
+    );
+
+    // Downloading completes the missing companions and marks Installed.
+    let installed_path = manager
+        .download_model("flux2-klein-4b-q4km")
+        .await
+        .expect("download companions");
+    assert_eq!(installed_path, models_dir.join("flux2-klein-4b-q4km.gguf"));
+    assert!(models_dir.join("Qwen3-4B-Q4_K_M.gguf").is_file());
+    assert!(models_dir.join("flux2-vae.safetensors").is_file());
+
+    let ready_list = manager.list_models().expect("list ready");
+    assert_eq!(ready_list[0].status, ModelInstallStatus::Installed);
+    assert_eq!(
+        ready_list[0].bytes_on_disk,
+        (primary_bytes.len() + llm_bytes.len() + vae_bytes.len()) as u64
+    );
+
+    // Deleting removes primary and unshared companion files.
+    manager
+        .delete_model("flux2-klein-4b-q4km")
+        .expect("delete model + companions");
+    assert!(!models_dir.join("flux2-klein-4b-q4km.gguf").exists());
+    assert!(!models_dir.join("Qwen3-4B-Q4_K_M.gguf").exists());
+    assert!(!models_dir.join("flux2-vae.safetensors").exists());
 }

@@ -272,5 +272,15 @@
   "tools_thumbnail_unsaved_title": "Discard thumbnail edits?",
   "tools_thumbnail_unsaved_body": "You have unsaved edits in the Thumbnail Editor. Returning to results will discard them.",
   "tools_thumbnail_unsaved_stay_action": "Keep Editing",
-  "tools_thumbnail_unsaved_discard_action": "Discard & Back"
+  "tools_thumbnail_unsaved_discard_action": "Discard & Back",
+  "tools_thumbnail_select_object_label": "Select",
+  "tools_thumbnail_delete_selected_action": "Remove Selected",
+  "tools_thumbnail_select_area_label": "Select Area",
+  "tools_thumbnail_hand_label": "Hand",
+  "tools_thumbnail_template_split_comparison": "Split Comparison",
+  "tools_thumbnail_template_reaction_focus": "Reaction & Focus",
+  "tools_thumbnail_edit_ai_selection_ready_hint": "Selected area active — Generate AI will edit inside your selection with FLUX.2-klein-4B.",
+  "tools_thumbnail_edit_ai_selection_requires_generative_hint": "Region object generation requires FLUX.2-klein-4B + stable-diffusion.cpp in Settings. Without it, Generate AI updates headline and styling via local VLM while keeping your selection.",
+  "tools_thumbnail_edit_ai_generative_fallback_notice": "Headline & styling updated via local VLM. Pixel object generation requires FLUX.2-klein-4B + stable-diffusion.cpp—your selection is preserved for Delete Object or Remove BG.",
+  "tools_thumbnail_ai_rendering_cursor_status": "AI rendering…"
 }

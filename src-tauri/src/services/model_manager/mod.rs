@@ -284,15 +284,22 @@ impl ModelManager {
 
     /// Resolves the absolute on-disk path of an installed curated or locally imported model
     /// strictly relative to the canonical `model_storage_dir`, returning `ErrModelMissing`
-    /// if not yet installed.
+    /// if the primary weight or any declared companion file is not yet installed.
     pub fn resolve_installed_model_path(&self, model_id: &str) -> Result<PathBuf, AppError> {
         let storage_dir = self.resolve_storage_dir()?;
         let (entry, _) = self.find_model_entry(model_id, &storage_dir)?;
         let final_path = storage_dir.join(entry.filename());
 
-        match fs::metadata(&final_path) {
-            Ok(meta) if meta.is_file() => Ok(final_path),
-            _ => Err(AppError::ErrModelMissing(entry.name)),
+        let primary_ready = fs::metadata(&final_path).is_ok_and(|meta| meta.is_file());
+        let companions_ready = entry
+            .companions
+            .iter()
+            .all(|comp| fs::metadata(storage_dir.join(&comp.filename)).is_ok_and(|m| m.is_file()));
+
+        if primary_ready && companions_ready {
+            Ok(final_path)
+        } else {
+            Err(AppError::ErrModelMissing(entry.name))
         }
     }
 
@@ -320,13 +327,8 @@ impl ModelManager {
 
         for entry in resolved.manifest.models {
             let final_path = storage_dir.join(entry.filename());
-            let part_path = storage_dir.join(entry.part_filename());
-
-            let final_meta = fs::metadata(&final_path).ok().filter(|meta| meta.is_file());
-            let part_len = fs::metadata(&part_path)
-                .ok()
-                .filter(|meta| meta.is_file())
-                .map_or(0, |meta| meta.len());
+            let (all_files_installed, installed_bytes, partial_bytes) =
+                measure_entry_disk_state(&entry, &storage_dir);
 
             let (status, installed_path, bytes_on_disk) =
                 if let Some(phase) = active_phases.get(&entry.id) {
@@ -334,18 +336,27 @@ impl ModelManager {
                         ModelDownloadStatus::Verifying => ModelInstallStatus::Verifying,
                         _ => ModelInstallStatus::Downloading,
                     };
-                    (install_status, None, part_len)
-                } else if let Some(meta) = final_meta {
+                    (
+                        install_status,
+                        None,
+                        installed_bytes.saturating_add(partial_bytes),
+                    )
+                } else if all_files_installed {
                     (
                         ModelInstallStatus::Installed,
                         Some(final_path.to_string_lossy().into_owned()),
-                        meta.len(),
+                        installed_bytes,
                     )
                 } else {
-                    (ModelInstallStatus::NotInstalled, None, part_len)
+                    (
+                        ModelInstallStatus::NotInstalled,
+                        None,
+                        installed_bytes.saturating_add(partial_bytes),
+                    )
                 };
 
             let is_active_default = is_active_default_entry(&entry, &settings);
+            let total_size_bytes = entry.total_size_bytes();
             out.push(ModelInfo {
                 id: entry.id,
                 name: entry.name,
@@ -354,7 +365,7 @@ impl ModelManager {
                 format: entry.format,
                 url: entry.url,
                 sha256: entry.sha256,
-                size_bytes: entry.size_bytes,
+                size_bytes: total_size_bytes,
                 license: entry.license,
                 default: entry.default,
                 is_active_default,
@@ -507,6 +518,27 @@ impl ModelManager {
 
         remove_if_exists(&storage_dir.join(entry.filename()))?;
         remove_if_exists(&storage_dir.join(entry.part_filename()))?;
+
+        if !entry.companions.is_empty() {
+            let shared_filenames: std::collections::HashSet<String> = self
+                .load_manifest()
+                .map(|resolved| {
+                    resolved
+                        .manifest
+                        .models
+                        .into_iter()
+                        .filter(|other| other.id != entry.id)
+                        .flat_map(|other| other.all_filenames())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for comp in &entry.companions {
+                if !shared_filenames.contains(&comp.filename) {
+                    remove_if_exists(&storage_dir.join(&comp.filename))?;
+                    remove_if_exists(&storage_dir.join(comp.part_filename()))?;
+                }
+            }
+        }
 
         if is_local_import {
             let _ = remove_imported_model(&storage_dir, &entry.id)?;
@@ -740,6 +772,34 @@ impl ModelManager {
         })?;
         Ok(guard.values().any(|&count| count > 0))
     }
+}
+
+fn measure_entry_disk_state(entry: &ModelManifestEntry, storage_dir: &Path) -> (bool, u64, u64) {
+    let mut all_installed = true;
+    let mut installed_bytes: u64 = 0;
+    let mut partial_bytes: u64 = 0;
+
+    let mut inspect = |filename: &str, part_filename: &str| {
+        if let Ok(meta) = fs::metadata(storage_dir.join(filename))
+            && meta.is_file()
+        {
+            installed_bytes = installed_bytes.saturating_add(meta.len());
+        } else {
+            all_installed = false;
+            if let Ok(part_meta) = fs::metadata(storage_dir.join(part_filename))
+                && part_meta.is_file()
+            {
+                partial_bytes = partial_bytes.saturating_add(part_meta.len());
+            }
+        }
+    };
+
+    inspect(&entry.filename(), &entry.part_filename());
+    for comp in &entry.companions {
+        inspect(&comp.filename, &comp.part_filename());
+    }
+
+    (all_installed, installed_bytes, partial_bytes)
 }
 
 fn is_active_default_entry(entry: &ModelManifestEntry, settings: &AppSettings) -> bool {

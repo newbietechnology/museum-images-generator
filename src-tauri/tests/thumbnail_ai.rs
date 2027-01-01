@@ -309,6 +309,7 @@ fn setup_test_runtime_with_models(
             license: "MIT".to_string(),
             default: true,
             min_ram_mb: 2048,
+            companions: Vec::new(),
         };
         fs::write(models_dir.join(entry.filename()), &bytes).expect("write onnx model");
         entries.push(entry);

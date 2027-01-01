@@ -67,13 +67,21 @@ describe("ThumbnailTemplatePicker", () => {
     const minimalBtn = screen.getByRole("button", {
       name: new RegExp(m.tools_thumbnail_template_minimal_bold(), "i"),
     });
+    const splitBtn = screen.getByRole("button", {
+      name: new RegExp(m.tools_thumbnail_template_split_comparison(), "i"),
+    });
+    const focusBtn = screen.getByRole("button", {
+      name: new RegExp(m.tools_thumbnail_template_reaction_focus(), "i"),
+    });
 
     expect(classicBtn).toHaveAttribute("aria-pressed", "true");
     expect(faceBtn).toHaveAttribute("aria-pressed", "false");
     expect(minimalBtn).toBeInTheDocument();
+    expect(splitBtn).toBeInTheDocument();
+    expect(focusBtn).toBeInTheDocument();
 
-    await fireEvent.click(faceBtn);
-    expect(props.onTemplateChange).toHaveBeenCalledWith("face_reaction");
+    await fireEvent.click(splitBtn);
+    expect(props.onTemplateChange).toHaveBeenCalledWith("split_comparison");
   });
 
   it("shows the 9:16 Shorts Spotlight template when 9:16 aspect ratio is active", () => {

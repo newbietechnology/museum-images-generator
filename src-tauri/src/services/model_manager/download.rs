@@ -255,11 +255,43 @@ pub(crate) fn encode_hex_lower(bytes: &[u8]) -> String {
 /// Hook invoked when the download transitions into the SHA-256 verification phase.
 pub type PhaseCallback<'a> = &'a (dyn Fn(ModelDownloadStatus) + Send + Sync);
 
-/// Downloads `entry` resumably into `<storage_dir>/<id>.<ext>.part`, verifies SHA-256,
-/// and atomically promotes it to `<storage_dir>/<id>.<ext>`.
+struct DownloadArtifactSpec {
+    url: String,
+    sha256: String,
+    size_bytes: u64,
+    final_path: PathBuf,
+    part_path: PathBuf,
+}
+
+fn build_download_artifacts(
+    entry: &ModelManifestEntry,
+    storage_dir: &Path,
+) -> Vec<DownloadArtifactSpec> {
+    let mut artifacts = Vec::with_capacity(1 + entry.companions.len());
+    artifacts.push(DownloadArtifactSpec {
+        url: entry.url.clone(),
+        sha256: entry.sha256.clone(),
+        size_bytes: entry.size_bytes,
+        final_path: storage_dir.join(entry.filename()),
+        part_path: storage_dir.join(entry.part_filename()),
+    });
+    for comp in &entry.companions {
+        artifacts.push(DownloadArtifactSpec {
+            url: comp.url.clone(),
+            sha256: comp.sha256.clone(),
+            size_bytes: comp.size_bytes,
+            final_path: storage_dir.join(&comp.filename),
+            part_path: storage_dir.join(comp.part_filename()),
+        });
+    }
+    artifacts
+}
+
+/// Downloads `entry` (plus any declared companion files) resumably into `storage_dir`,
+/// verifies SHA-256 on each file, and atomically promotes each `.part` to its final path.
 ///
 /// Guarantees:
-/// - Checks `< 1.2x` remaining disk space before starting HTTP transfer (`ErrDiskSpace`).
+/// - Checks `< 1.2x` combined remaining disk space before starting HTTP transfer (`ErrDiskSpace`).
 /// - Preserves `.part` on cancellation so subsequent downloads resume via HTTP `Range`.
 /// - Deletes `.part` immediately on SHA-256 mismatch (`ErrModelChecksum`).
 pub async fn download_and_verify_model(
@@ -278,97 +310,176 @@ pub async fn download_and_verify_model(
         ))
     })?;
 
-    let final_path = storage_dir.join(entry.filename());
-    let part_path = storage_dir.join(entry.part_filename());
+    let artifacts = build_download_artifacts(entry, storage_dir);
+    let primary_final_path = artifacts[0].final_path.clone();
+    let has_companions = !entry.companions.is_empty();
 
-    let mut existing_bytes = match fs::metadata(&part_path) {
-        Ok(meta) if meta.is_file() => meta.len(),
-        _ => 0,
+    // For multi-file models, skip artifacts already finalized with exact expected byte size
+    // unless all files are already present (explicit re-download/update).
+    let already_done: Vec<bool> = if has_companions {
+        let flags: Vec<bool> = artifacts
+            .iter()
+            .map(|a| {
+                fs::metadata(&a.final_path)
+                    .is_ok_and(|meta| meta.is_file() && meta.len() == a.size_bytes)
+            })
+            .collect();
+        if flags.iter().all(|&done| done) {
+            vec![false; artifacts.len()]
+        } else {
+            flags
+        }
+    } else {
+        vec![false; artifacts.len()]
     };
 
-    if existing_bytes > entry.size_bytes {
-        let _ = fs::remove_file(&part_path);
-        existing_bytes = 0;
-    }
+    let mut total_bytes: u64 = artifacts
+        .iter()
+        .fold(0u64, |acc, a| acc.saturating_add(a.size_bytes));
+    let mut initial_existing_bytes: u64 = 0;
+    let mut total_remaining_bytes: u64 = 0;
 
-    let remaining_bytes = entry.size_bytes.saturating_sub(existing_bytes);
-    if let Err(err) = check_disk_space(disk_checker, storage_dir, remaining_bytes) {
-        emit_terminal_failure(emitter, &entry.id, existing_bytes, entry.size_bytes, &err);
-        return Err(err);
-    }
-
-    if token.is_cancelled() {
-        emit_cancelled(emitter, &entry.id, existing_bytes, entry.size_bytes);
-        return Err(AppError::ErrCancelled);
-    }
-
-    let mut total_bytes = entry.size_bytes;
-
-    if existing_bytes < entry.size_bytes {
-        let (response, resumed_offset, resolved_total) = open_resumable_response(
-            client,
-            entry,
-            &part_path,
-            existing_bytes,
-            storage_dir,
-            disk_checker,
-        )
-        .await
-        .inspect_err(|err| {
-            emit_terminal_failure(emitter, &entry.id, existing_bytes, total_bytes, err);
-        })?;
-
-        total_bytes = resolved_total;
-        if resumed_offset < total_bytes {
-            stream_response_to_part(
-                response,
-                &entry.id,
-                &part_path,
-                resumed_offset,
-                total_bytes,
-                emitter,
-                &token,
-            )
-            .await?;
+    for (artifact, &done) in artifacts.iter().zip(already_done.iter()) {
+        if done {
+            initial_existing_bytes = initial_existing_bytes.saturating_add(artifact.size_bytes);
+            continue;
         }
+        let mut part_len = match fs::metadata(&artifact.part_path) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            _ => 0,
+        };
+        if part_len > artifact.size_bytes {
+            let _ = fs::remove_file(&artifact.part_path);
+            part_len = 0;
+        }
+        initial_existing_bytes = initial_existing_bytes.saturating_add(part_len);
+        total_remaining_bytes =
+            total_remaining_bytes.saturating_add(artifact.size_bytes.saturating_sub(part_len));
     }
 
-    if token.is_cancelled() {
-        emit_cancelled(emitter, &entry.id, total_bytes, total_bytes);
-        return Err(AppError::ErrCancelled);
-    }
-
-    on_phase(ModelDownloadStatus::Verifying);
-    emitter.emit_progress(ModelDownloadProgressEvent {
-        model_id: entry.id.clone(),
-        status: ModelDownloadStatus::Verifying,
-        bytes_downloaded: total_bytes,
-        total_bytes,
-        speed_bps: 0,
-        error_code: None,
-    });
-
-    let hash_target = part_path.clone();
-    let computed_sha256 = tokio::task::spawn_blocking(move || compute_file_sha256(&hash_target))
-        .await
-        .map_err(|err| {
-            AppError::ErrOutputNotWritable(format!("SHA-256 verification task failed: {err}"))
-        })
-        .and_then(|res| res)
-        .inspect_err(|err| {
-            emit_terminal_failure(emitter, &entry.id, total_bytes, total_bytes, err);
-        })?;
-
-    if computed_sha256 != entry.sha256 {
-        let _ = fs::remove_file(&part_path);
-        let err = AppError::ErrModelChecksum(entry.id.clone());
-        emit_terminal_failure(emitter, &entry.id, total_bytes, total_bytes, &err);
+    if let Err(err) = check_disk_space(disk_checker, storage_dir, total_remaining_bytes) {
+        emit_terminal_failure(
+            emitter,
+            &entry.id,
+            initial_existing_bytes,
+            total_bytes,
+            &err,
+        );
         return Err(err);
     }
 
-    promote_part_to_final(&part_path, &final_path).inspect_err(|err| {
-        emit_terminal_failure(emitter, &entry.id, total_bytes, total_bytes, err);
-    })?;
+    if token.is_cancelled() {
+        emit_cancelled(emitter, &entry.id, initial_existing_bytes, total_bytes);
+        return Err(AppError::ErrCancelled);
+    }
+
+    let mut completed_prefix_bytes: u64 = 0;
+
+    for (artifact, &done) in artifacts.iter().zip(already_done.iter()) {
+        if done {
+            completed_prefix_bytes = completed_prefix_bytes.saturating_add(artifact.size_bytes);
+            continue;
+        }
+
+        let existing_bytes = match fs::metadata(&artifact.part_path) {
+            Ok(meta) if meta.is_file() => meta.len().min(artifact.size_bytes),
+            _ => 0,
+        };
+        let mut artifact_total = artifact.size_bytes;
+
+        if existing_bytes < artifact.size_bytes {
+            on_phase(ModelDownloadStatus::Downloading);
+            let (response, resumed_offset, resolved_total) = open_resumable_response(
+                client,
+                &artifact.url,
+                artifact.size_bytes,
+                &artifact.part_path,
+                existing_bytes,
+                storage_dir,
+                disk_checker,
+            )
+            .await
+            .inspect_err(|err| {
+                emit_terminal_failure(
+                    emitter,
+                    &entry.id,
+                    completed_prefix_bytes.saturating_add(existing_bytes),
+                    total_bytes,
+                    err,
+                );
+            })?;
+
+            if resolved_total != artifact_total {
+                total_bytes = total_bytes
+                    .saturating_sub(artifact_total)
+                    .saturating_add(resolved_total);
+                artifact_total = resolved_total;
+            }
+            if resumed_offset < artifact_total {
+                stream_response_to_part(
+                    response,
+                    &entry.id,
+                    &artifact.part_path,
+                    resumed_offset,
+                    artifact_total,
+                    completed_prefix_bytes,
+                    total_bytes,
+                    emitter,
+                    &token,
+                )
+                .await?;
+            }
+        }
+
+        let after_artifact_bytes = completed_prefix_bytes.saturating_add(artifact_total);
+        if token.is_cancelled() {
+            emit_cancelled(emitter, &entry.id, after_artifact_bytes, total_bytes);
+            return Err(AppError::ErrCancelled);
+        }
+
+        on_phase(ModelDownloadStatus::Verifying);
+        emitter.emit_progress(ModelDownloadProgressEvent {
+            model_id: entry.id.clone(),
+            status: ModelDownloadStatus::Verifying,
+            bytes_downloaded: after_artifact_bytes,
+            total_bytes,
+            speed_bps: 0,
+            error_code: None,
+        });
+
+        let hash_target = artifact.part_path.clone();
+        let computed_sha256 =
+            tokio::task::spawn_blocking(move || compute_file_sha256(&hash_target))
+                .await
+                .map_err(|err| {
+                    AppError::ErrOutputNotWritable(format!(
+                        "SHA-256 verification task failed: {err}"
+                    ))
+                })
+                .and_then(|res| res)
+                .inspect_err(|err| {
+                    emit_terminal_failure(
+                        emitter,
+                        &entry.id,
+                        after_artifact_bytes,
+                        total_bytes,
+                        err,
+                    );
+                })?;
+
+        if computed_sha256 != artifact.sha256 {
+            let _ = fs::remove_file(&artifact.part_path);
+            let err = AppError::ErrModelChecksum(entry.id.clone());
+            emit_terminal_failure(emitter, &entry.id, after_artifact_bytes, total_bytes, &err);
+            return Err(err);
+        }
+
+        promote_part_to_final(&artifact.part_path, &artifact.final_path).inspect_err(|err| {
+            emit_terminal_failure(emitter, &entry.id, after_artifact_bytes, total_bytes, err);
+        })?;
+
+        completed_prefix_bytes = after_artifact_bytes;
+    }
 
     emitter.emit_progress(ModelDownloadProgressEvent {
         model_id: entry.id.clone(),
@@ -379,18 +490,19 @@ pub async fn download_and_verify_model(
         error_code: None,
     });
 
-    Ok(final_path)
+    Ok(primary_final_path)
 }
 
 async fn open_resumable_response(
     client: &reqwest::Client,
-    entry: &ModelManifestEntry,
+    url: &str,
+    expected_size_bytes: u64,
     part_path: &Path,
     existing_bytes: u64,
     storage_dir: &Path,
     disk_checker: &dyn DiskSpaceChecker,
 ) -> Result<(reqwest::Response, u64, u64), AppError> {
-    let mut request = client.get(&entry.url);
+    let mut request = client.get(url);
     if existing_bytes > 0 {
         request = request.header(RANGE, format!("bytes={existing_bytes}-"));
     }
@@ -405,11 +517,11 @@ async fn open_resumable_response(
             let total = response
                 .content_length()
                 .map(|rem| existing_bytes.saturating_add(rem))
-                .unwrap_or(entry.size_bytes);
+                .unwrap_or(expected_size_bytes);
             Ok((response, existing_bytes, total))
         }
         StatusCode::OK => {
-            let total = response.content_length().unwrap_or(entry.size_bytes);
+            let total = response.content_length().unwrap_or(expected_size_bytes);
             if existing_bytes > 0 {
                 // Server ignored `Range`; verify disk space for the full restart transfer.
                 check_disk_space(disk_checker, storage_dir, total)?;
@@ -419,28 +531,31 @@ async fn open_resumable_response(
         StatusCode::RANGE_NOT_SATISFIABLE if existing_bytes > 0 => {
             // Stale or mismatched `.part`; clear and retry cleanly from byte 0.
             let _ = fs::remove_file(part_path);
-            check_disk_space(disk_checker, storage_dir, entry.size_bytes)?;
+            check_disk_space(disk_checker, storage_dir, expected_size_bytes)?;
             let retry_resp = client
-                .get(&entry.url)
+                .get(url)
                 .send()
                 .await
                 .map_err(|_| AppError::ErrNetworkOffline)?;
             if retry_resp.status() != StatusCode::OK {
                 return Err(AppError::ErrNetworkOffline);
             }
-            let total = retry_resp.content_length().unwrap_or(entry.size_bytes);
+            let total = retry_resp.content_length().unwrap_or(expected_size_bytes);
             Ok((retry_resp, 0, total))
         }
         _ => Err(AppError::ErrNetworkOffline),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream_response_to_part(
     mut response: reqwest::Response,
     model_id: &str,
     part_path: &Path,
     start_offset: u64,
-    total_bytes: u64,
+    artifact_total_bytes: u64,
+    completed_prefix_bytes: u64,
+    overall_total_bytes: u64,
     emitter: &Arc<dyn ModelDownloadEmitter>,
     token: &CancellationToken,
 ) -> Result<(), AppError> {
@@ -466,8 +581,8 @@ async fn stream_response_to_part(
     emitter.emit_progress(ModelDownloadProgressEvent {
         model_id: model_id.to_string(),
         status: ModelDownloadStatus::Downloading,
-        bytes_downloaded: downloaded,
-        total_bytes,
+        bytes_downloaded: completed_prefix_bytes.saturating_add(downloaded),
+        total_bytes: overall_total_bytes,
         speed_bps: 0,
         error_code: None,
     });
@@ -477,7 +592,12 @@ async fn stream_response_to_part(
             biased;
             _ = token.cancelled() => {
                 let _ = writer.flush();
-                emit_cancelled(emitter, model_id, downloaded, total_bytes);
+                emit_cancelled(
+                    emitter,
+                    model_id,
+                    completed_prefix_bytes.saturating_add(downloaded),
+                    overall_total_bytes,
+                );
                 return Err(AppError::ErrCancelled);
             }
             chunk = response.chunk() => chunk,
@@ -489,7 +609,13 @@ async fn stream_response_to_part(
             Err(_) => {
                 let _ = writer.flush();
                 let err = AppError::ErrNetworkOffline;
-                emit_terminal_failure(emitter, model_id, downloaded, total_bytes, &err);
+                emit_terminal_failure(
+                    emitter,
+                    model_id,
+                    completed_prefix_bytes.saturating_add(downloaded),
+                    overall_total_bytes,
+                    &err,
+                );
                 return Err(err);
             }
         };
@@ -499,7 +625,13 @@ async fn stream_response_to_part(
                 "Failed writing partial model file '{}': {err}",
                 part_path.display()
             ));
-            emit_terminal_failure(emitter, model_id, downloaded, total_bytes, &app_err);
+            emit_terminal_failure(
+                emitter,
+                model_id,
+                completed_prefix_bytes.saturating_add(downloaded),
+                overall_total_bytes,
+                &app_err,
+            );
             return Err(app_err);
         }
 
@@ -517,13 +649,13 @@ async fn stream_response_to_part(
 
         if last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL
             || bytes_since_emit >= PROGRESS_EMIT_BYTES
-            || downloaded >= total_bytes
+            || downloaded >= artifact_total_bytes
         {
             emitter.emit_progress(ModelDownloadProgressEvent {
                 model_id: model_id.to_string(),
                 status: ModelDownloadStatus::Downloading,
-                bytes_downloaded: downloaded,
-                total_bytes,
+                bytes_downloaded: completed_prefix_bytes.saturating_add(downloaded),
+                total_bytes: overall_total_bytes,
                 speed_bps,
                 error_code: None,
             });

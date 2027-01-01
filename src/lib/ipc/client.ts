@@ -255,11 +255,22 @@ function resolveCurrentRoute(): string {
   return typeof pathname === "string" && pathname.length > 0 ? pathname : "/";
 }
 
+/**
+ * Extracts a single-line human-readable detail string from `IpcError.details`, if present.
+ */
+export function extractIpcErrorDetail(
+  details: AppErrorDetails | undefined,
+): string | null {
+  if (typeof details !== "string") {
+    return null;
+  }
+  const trimmed = details.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function formatIpcErrorLogMessage(error: IpcAppError): string {
-  const detailText =
-    typeof error.details === "string" && error.details.trim().length > 0
-      ? ` (${error.details.trim()})`
-      : "";
+  const detail = extractIpcErrorDetail(error.details);
+  const detailText = detail ? ` (${detail})` : "";
   return `[${error.code}] ${error.message}${detailText}`;
 }
 

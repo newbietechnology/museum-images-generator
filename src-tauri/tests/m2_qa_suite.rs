@@ -265,6 +265,7 @@ fn qa_1024px_remove_bg_pipeline_and_red_backdrop_despill_offline() {
         license: "MIT".to_string(),
         default: true,
         min_ram_mb: 1024,
+        companions: Vec::new(),
     };
     fs::write(models_dir.join(entry.filename()), &onnx_bytes).expect("write onnx");
 

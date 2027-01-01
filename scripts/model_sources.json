@@ -1,6 +1,9 @@
 {
   "schema_version": 2,
   "max_size_bytes": 2147483648,
+  "feature_max_size_bytes": {
+    "yt_generative": 3221225472
+  },
   "max_min_ram_mb": 4096,
   "default_seeds": [
     {
@@ -90,6 +93,31 @@
       "license": "Apache-2.0",
       "default": true,
       "min_ram_mb": 4096
+    },
+    {
+      "id": "flux2-klein-4b-q4km",
+      "name": "FLUX.2-klein-4B (Q4_K_M)",
+      "feature": "yt_generative",
+      "format": "gguf",
+      "repo_id": "unsloth/FLUX.2-klein-4B-GGUF",
+      "file_path": "flux-2-klein-4b-Q4_K_M.gguf",
+      "license": "Apache-2.0",
+      "default": true,
+      "min_ram_mb": 8192,
+      "companions": [
+        {
+          "filename": "Qwen3-4B-Q4_K_M.gguf",
+          "repo_id": "Qwen/Qwen3-4B-GGUF",
+          "file_path": "Qwen3-4B-Q4_K_M.gguf",
+          "license": "Apache-2.0"
+        },
+        {
+          "filename": "flux2-vae.safetensors",
+          "repo_id": "Comfy-Org/flux2-klein-4B",
+          "file_path": "split_files/vae/flux2-vae.safetensors",
+          "license": "Apache-2.0"
+        }
+      ]
     }
   ],
   "discovery_queries": [

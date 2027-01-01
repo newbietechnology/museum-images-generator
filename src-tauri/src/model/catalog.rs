@@ -15,7 +15,6 @@ pub enum ModelFeature {
     EraseObject,
     YtFaceScoring,
     YtContextVlm,
-    YtTranscript,
     YtGenerative,
 }
 
@@ -28,7 +27,6 @@ impl ModelFeature {
             Self::EraseObject => "erase_object",
             Self::YtFaceScoring => "yt_face_scoring",
             Self::YtContextVlm => "yt_context_vlm",
-            Self::YtTranscript => "yt_transcript",
             Self::YtGenerative => "yt_generative",
         }
     }
@@ -41,7 +39,6 @@ impl ModelFeature {
             "erase_object" => Some(Self::EraseObject),
             "yt_face_scoring" => Some(Self::YtFaceScoring),
             "yt_context_vlm" => Some(Self::YtContextVlm),
-            "yt_transcript" => Some(Self::YtTranscript),
             "yt_generative" => Some(Self::YtGenerative),
             _ => None,
         }
@@ -54,7 +51,6 @@ impl ModelFeature {
 pub enum ModelFormat {
     Onnx,
     Gguf,
-    Ggml,
 }
 
 impl ModelFormat {
@@ -63,8 +59,23 @@ impl ModelFormat {
         match self {
             Self::Onnx => "onnx",
             Self::Gguf => "gguf",
-            Self::Ggml => "ggml",
         }
+    }
+}
+
+/// Companion weight file required alongside a primary manifest model (e.g., FLUX.2 `--llm` / `--vae`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCompanionFile {
+    pub filename: String,
+    pub url: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+impl ModelCompanionFile {
+    /// Returns the temporary `.part` download filename for resumable transfers.
+    pub fn part_filename(&self) -> String {
+        format!("{}.part", self.filename)
     }
 }
 
@@ -82,6 +93,8 @@ pub struct ModelManifestEntry {
     pub license: String,
     pub default: bool,
     pub min_ram_mb: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<ModelCompanionFile>,
 }
 
 impl ModelManifestEntry {
@@ -93,6 +106,23 @@ impl ModelManifestEntry {
     /// Returns the temporary `.part` download filename for resumable transfers.
     pub fn part_filename(&self) -> String {
         format!("{}.part", self.filename())
+    }
+
+    /// Returns combined primary + companion download size in bytes.
+    pub fn total_size_bytes(&self) -> u64 {
+        self.companions.iter().fold(self.size_bytes, |acc, comp| {
+            acc.saturating_add(comp.size_bytes)
+        })
+    }
+
+    /// Returns primary filename followed by all declared companion filenames.
+    pub fn all_filenames(&self) -> Vec<String> {
+        let mut names = Vec::with_capacity(1 + self.companions.len());
+        names.push(self.filename());
+        for comp in &self.companions {
+            names.push(comp.filename.clone());
+        }
+        names
     }
 }
 

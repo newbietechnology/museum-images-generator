@@ -389,6 +389,7 @@ fn manifest_entry(
         license: license.to_string(),
         default,
         min_ram_mb: 2048,
+        companions: Vec::new(),
     }
 }
 

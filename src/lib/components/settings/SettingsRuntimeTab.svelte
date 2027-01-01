@@ -27,6 +27,7 @@
   interface Props {
     runtimes: RuntimePackInfo[];
     activeGgufRuntimeId?: string | null;
+    activeSdRuntimeId?: string | null;
     runtimeAutoUpdate: boolean;
     runtimeUpdateChannel: RuntimeChannel;
     checkingUpdates?: boolean;
@@ -36,6 +37,7 @@
     getRuntimeError: (runtimeId: string) => string | null;
     isBusy: (runtimeId: string) => boolean;
     onActiveRuntimeChange: (runtimeId: string) => void;
+    onActiveSdRuntimeChange?: (runtimeId: string) => void;
     onRuntimeAutoUpdateChange: (enabled: boolean) => void;
     onRuntimeChannelChange: (channel: RuntimeChannel) => void;
     onCheckUpdates: () => void;
@@ -52,6 +54,7 @@
   let {
     runtimes,
     activeGgufRuntimeId = null,
+    activeSdRuntimeId = null,
     runtimeAutoUpdate,
     runtimeUpdateChannel,
     checkingUpdates = false,
@@ -61,6 +64,7 @@
     getRuntimeError,
     isBusy,
     onActiveRuntimeChange,
+    onActiveSdRuntimeChange,
     onRuntimeAutoUpdateChange,
     onRuntimeChannelChange,
     onCheckUpdates,
@@ -101,6 +105,31 @@
       selectedGgufRuntime.installed_version ?? selectedGgufRuntime.version,
     );
     return ver ? `${selectedGgufRuntime.name} · ${ver}` : selectedGgufRuntime.name;
+  });
+
+  const selectableSdRuntimes = $derived(
+    getSelectableRuntimes(runtimes, "stable_diffusion"),
+  );
+
+  const selectedSdRuntime = $derived.by(() => {
+    const byId = activeSdRuntimeId
+      ? selectableSdRuntimes.find((pack) => pack.id === activeSdRuntimeId)
+      : undefined;
+    return (
+      byId ??
+      selectableSdRuntimes.find((pack) => pack.is_active) ??
+      null
+    );
+  });
+
+  const selectedSdLabel = $derived.by(() => {
+    if (!selectedSdRuntime) {
+      return m.settings_runtime_active_none();
+    }
+    const ver = formatRuntimeVersion(
+      selectedSdRuntime.installed_version ?? selectedSdRuntime.version,
+    );
+    return ver ? `${selectedSdRuntime.name} · ${ver}` : selectedSdRuntime.name;
   });
 
   const filteredRuntimes = $derived(
@@ -144,6 +173,12 @@
   function handleActiveRuntimeSelect(next: string): void {
     if (next && next !== selectedGgufRuntime?.id) {
       onActiveRuntimeChange(next);
+    }
+  }
+
+  function handleActiveSdRuntimeSelect(next: string): void {
+    if (next && next !== selectedSdRuntime?.id) {
+      onActiveSdRuntimeChange?.(next);
     }
   }
 
@@ -217,6 +252,50 @@
         </Select.Trigger>
         <Select.Content>
           {#each selectableGgufRuntimes as pack (pack.id)}
+            {@const ver = formatRuntimeVersion(
+              pack.installed_version ?? pack.version,
+            )}
+            {@const label = ver ? `${pack.name} · ${ver}` : pack.name}
+            <Select.Item value={pack.id} {label}>
+              {label}
+            </Select.Item>
+          {/each}
+        </Select.Content>
+      </Select.Root>
+    </div>
+
+    <div
+      class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted px-3.5 py-3"
+    >
+      <div class="flex items-center gap-2.5">
+        <span
+          class="rounded-sm bg-info-subtle px-2 py-0.5 text-[11px] font-bold text-info-subtle-foreground"
+        >
+          SD
+        </span>
+        <label
+          for="settings-active-sd-runtime-select"
+          class="text-sm font-medium text-foreground"
+        >
+          {m.settings_runtime_active_label()}
+        </label>
+      </div>
+
+      <Select.Root
+        type="single"
+        value={selectedSdRuntime?.id ?? ""}
+        disabled={selectableSdRuntimes.length === 0}
+        onValueChange={handleActiveSdRuntimeSelect}
+      >
+        <Select.Trigger
+          id="settings-active-sd-runtime-select"
+          aria-label={`SD ${m.settings_runtime_active_label()}`}
+          class="h-9.5 w-full rounded-md border border-input bg-background px-3 text-[13px] font-medium text-foreground sm:w-80"
+        >
+          <span class="truncate">{selectedSdLabel}</span>
+        </Select.Trigger>
+        <Select.Content>
+          {#each selectableSdRuntimes as pack (pack.id)}
             {@const ver = formatRuntimeVersion(
               pack.installed_version ?? pack.version,
             )}

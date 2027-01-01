@@ -56,32 +56,36 @@ export const THUMBNAIL_COLOR_GRADE_DEFAULTS: Readonly<
 };
 
 /**
- * Compute centered cover-crop geometry fitting `(srcW, srcH)` cleanly into `(dstW, dstH)`
- * with zero letterboxing.
+ * Compute focal-point cover-crop geometry fitting `(srcW, srcH)` cleanly into `(dstW, dstH)`
+ * with zero letterboxing (`focusX`/`focusY` in `[0, 1]`, defaulting to centered `0.5`).
  */
 export function computeCoverCropRect(
   srcW: number,
   srcH: number,
   dstW: number,
   dstH: number,
+  focusX = 0.5,
+  focusY = 0.5,
 ): CoverCropRect {
   const safeSrcW = Math.max(1, srcW);
   const safeSrcH = Math.max(1, srcH);
   const safeDstW = Math.max(1, dstW);
   const safeDstH = Math.max(1, dstH);
+  const fx = Number.isFinite(focusX) ? Math.min(1, Math.max(0, focusX)) : 0.5;
+  const fy = Number.isFinite(focusY) ? Math.min(1, Math.max(0, focusY)) : 0.5;
 
   const scale = Math.max(safeDstW / safeSrcW, safeDstH / safeSrcH);
   const width = safeSrcW * scale;
   const height = safeSrcH * scale;
-  const x = (safeDstW - width) / 2;
-  const y = (safeDstH - height) / 2;
+  const x = (safeDstW - width) * fx;
+  const y = (safeDstH - height) * fy;
 
   return { x, y, width, height, scale };
 }
 
 /**
  * Inverse-map logical canvas strokes (`1280×720` or `720×1280`) into exact 1:1
- * source-image coordinates `(srcW, srcH)` so `JobKind::Inpaint` never rejects on aspect-ratio switch.
+ * source-image coordinates `(srcW, srcH)` so `JobKind::Inpaint` / masked AI edit never misaligns.
  */
 export function mapLogicalStrokesToSourceImage(
   strokes: readonly MaskStroke[],
@@ -89,14 +93,29 @@ export function mapLogicalStrokesToSourceImage(
   srcH: number,
   dstW: number,
   dstH: number,
+  focusX = 0.5,
+  focusY = 0.5,
 ): MaskStroke[] {
   if (strokes.length === 0) {
     return [];
   }
-  const cover = computeCoverCropRect(srcW, srcH, dstW, dstH);
+  const cover = computeCoverCropRect(srcW, srcH, dstW, dstH, focusX, focusY);
   const invScale = cover.scale > 0 ? 1 / cover.scale : 1;
 
   return strokes.map((stroke) => {
+    if (stroke.shape === "rect" && stroke.points.length >= 4) {
+      return {
+        ...stroke,
+        size: Math.max(1, stroke.size * invScale),
+        points: [
+          (stroke.points[0] - cover.x) * invScale,
+          (stroke.points[1] - cover.y) * invScale,
+          stroke.points[2] * invScale,
+          stroke.points[3] * invScale,
+        ],
+      };
+    }
+
     const mappedPoints: number[] = [];
     for (let i = 0; i < stroke.points.length; i += 2) {
       mappedPoints.push(
@@ -135,19 +154,29 @@ function buildHeadlineForTemplate(
   const defaultFontSize =
     aspectRatio === "9:16"
       ? 68
-      : templateId === "minimal_bold"
-        ? 78
-        : 84;
+      : templateId === "split_comparison" || templateId === "reaction_focus"
+        ? 72
+        : templateId === "minimal_bold"
+          ? 76
+          : 84;
   const defaultAlign =
-    templateId === "minimal_bold" || templateId === "shorts_spotlight"
+    templateId === "minimal_bold" ||
+    templateId === "split_comparison" ||
+    templateId === "shorts_spotlight"
       ? "center"
       : "left";
+
+  // Keep bottom-band 16:9 headlines clear of the bottom-right YouTube timestamp badge (x>=80%, y>=82%).
+  const clampedWidth =
+    aspectRatio === "16:9" && y >= dims.height * 0.56
+      ? Math.min(width, Math.max(160, dims.width * 0.78 - x))
+      : width;
 
   return {
     text,
     x: Math.round(x),
     y: Math.round(y),
-    width: Math.round(width),
+    width: Math.round(clampedWidth),
     fontSize: prev?.fontSize ?? defaultFontSize,
     fontFamily: prev?.fontFamily ?? "Impact",
     fill: prev?.fill ?? "#FFFFFF",
@@ -156,7 +185,8 @@ function buildHeadlineForTemplate(
     shadowBlur: prev?.shadowBlur ?? 12,
     align: prev?.align ?? defaultAlign,
     uppercase: prev?.uppercase ?? true,
-    pillBg: prev?.pillBg ?? null,
+    pillBg:
+      prev?.pillBg !== undefined ? prev.pillBg : (template.defaultPillBg ?? null),
     behindSubject: prev?.behindSubject ?? template.supportsSubjectBehindText,
   };
 }
@@ -265,6 +295,7 @@ export function createInitialComposerSnapshot(
     subjectPath: null,
     subjectSrc: null,
     subjectVisible: false,
+    subjectTransform: { x: 0, y: 0, scale: 1 },
     aspectRatio,
     templateId,
     headline: buildHeadlineForTemplate(
@@ -291,6 +322,7 @@ export function applyTemplateToSnapshot(
       ? templateId
       : getDefaultTemplateForRatio(aspectRatio).id;
 
+  const templateSpec = getThumbnailTemplateById(nextTemplate);
   const nextHeadline = buildHeadlineForTemplate(
     nextTemplate,
     aspectRatio,
@@ -302,7 +334,10 @@ export function applyTemplateToSnapshot(
       strokeWidth: snapshot.headline.strokeWidth,
       shadowBlur: snapshot.headline.shadowBlur,
       uppercase: snapshot.headline.uppercase,
-      pillBg: snapshot.headline.pillBg,
+      pillBg:
+        templateSpec.defaultPillBg !== undefined
+          ? templateSpec.defaultPillBg
+          : snapshot.headline.pillBg,
       behindSubject: snapshot.headline.behindSubject,
     },
   );
@@ -328,6 +363,7 @@ export function applyTemplateToSnapshot(
     templateId: nextTemplate,
     headline: nextHeadline,
     faceLayer: nextFace,
+    subjectTransform: { x: 0, y: 0, scale: 1 },
     strokes: [],
   };
 }
