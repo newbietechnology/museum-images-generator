@@ -343,8 +343,12 @@ describe("/thumbnail route", () => {
     await fireEvent.click(editButtons[0]);
 
     await waitFor(() => {
-      expect(screen.getByTestId("thumbnail-edit-handoff")).toBeInTheDocument();
+      expect(screen.getByTestId("thumbnail-composer")).toBeInTheDocument();
     });
+    expect(screen.getByTestId("thumbnail-composer-stage")).toHaveAttribute(
+      "data-aspect-ratio",
+      "16:9",
+    );
 
     await fireEvent.click(
       screen.getByRole("button", { name: "Back to Results" }),

@@ -123,6 +123,13 @@ export type SaveImagesTarget =
       mode: "directory";
       source_paths: string[];
       destination_dir: string;
+    }
+  | {
+      mode: "base64_file";
+      data_base64: string;
+      destination_path: string;
+      max_bytes?: number;
+      auto_optimize_jpeg?: boolean;
     };
 
 export interface SaveImageFailure {

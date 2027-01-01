@@ -1,5 +1,7 @@
 use crate::model::error::AppError;
+use crate::model::image::RgbColor;
 use crate::model::settings::ConflictPolicy;
+use crate::services::image_ops::{ExtractedMetadata, encode_jpeg_mozjpeg};
 use crate::utils::path::{
     MAX_FILENAME_SUFFIX_LEN, format_filename, format_numbered_filename, format_output_stem,
     is_invalid_filename_char, is_valid_filename_suffix, normalize_extension,
@@ -593,6 +595,16 @@ pub enum SaveImagesTarget {
         source_paths: Vec<String>,
         destination_dir: String,
     },
+    /// Save an in-memory rendered canvas image (Base64 PNG/JPEG) atomically to `destination_path`.
+    /// When `auto_optimize_jpeg` is true (or exceeds `max_bytes`), re-encodes via mozjpeg strictly `< max_bytes`.
+    Base64File {
+        data_base64: String,
+        destination_path: String,
+        #[serde(default)]
+        max_bytes: Option<usize>,
+        #[serde(default)]
+        auto_optimize_jpeg: bool,
+    },
 }
 
 /// Per-file failure entry returned inside [`SaveImagesResult`] for batch saves.
@@ -795,7 +807,208 @@ pub fn save_images_to_target(target: &SaveImagesTarget) -> Result<SaveImagesResu
                 failures,
             })
         }
+        SaveImagesTarget::Base64File {
+            data_base64,
+            destination_path,
+            max_bytes,
+            auto_optimize_jpeg,
+        } => save_base64_image_atomically(
+            data_base64,
+            destination_path,
+            *max_bytes,
+            *auto_optimize_jpeg,
+        ),
     }
+}
+
+const MAX_BASE64_SAVE_BYTES: usize = 16 * 1024 * 1024;
+const AUTO_JPEG_QUALITY_LADDER: &[u8] = &[95, 92, 86, 80, 74, 70, 62, 52];
+
+fn decode_image_base64_bytes(raw: &str) -> Result<Vec<u8>, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::ErrValidation(
+            "Image data payload must not be empty".to_string(),
+        ));
+    }
+
+    let payload = if let Some((prefix, rest)) = trimmed.split_once(',') {
+        let lower = prefix.trim().to_ascii_lowercase();
+        let valid_prefix = matches!(
+            lower.as_str(),
+            "data:image/png;base64"
+                | "data:image/jpeg;base64"
+                | "data:image/jpg;base64"
+                | "data:image/webp;base64"
+        );
+        if !valid_prefix {
+            return Err(AppError::ErrValidation(
+                "Unsupported image data URL prefix".to_string(),
+            ));
+        }
+        rest
+    } else {
+        trimmed
+    };
+
+    let estimated = ((payload.len() / 4) * 3).min(MAX_BASE64_SAVE_BYTES);
+    let mut out = Vec::with_capacity(estimated);
+    let mut quartet = [0_u8; 4];
+    let mut q_len = 0_usize;
+    let mut saw_padding = false;
+
+    for byte in payload.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if saw_padding {
+            return Err(AppError::ErrValidation(
+                "Invalid Base64 padding in image payload".to_string(),
+            ));
+        }
+        quartet[q_len] = byte;
+        q_len += 1;
+
+        if q_len == 4 {
+            q_len = 0;
+            let pad_count = quartet.iter().rev().take_while(|&&b| b == b'=').count();
+            if pad_count > 2 {
+                return Err(AppError::ErrValidation(
+                    "Invalid Base64 padding in image payload".to_string(),
+                ));
+            }
+            if pad_count > 0 {
+                saw_padding = true;
+            }
+
+            let v0 = decode_b64_digit(quartet[0])?;
+            let v1 = decode_b64_digit(quartet[1])?;
+            let v2 = if quartet[2] == b'=' {
+                if pad_count != 2 {
+                    return Err(AppError::ErrValidation(
+                        "Invalid Base64 padding in image payload".to_string(),
+                    ));
+                }
+                0
+            } else {
+                decode_b64_digit(quartet[2])?
+            };
+            let v3 = if quartet[3] == b'=' {
+                0
+            } else {
+                decode_b64_digit(quartet[3])?
+            };
+
+            let decoded_len = 3 - pad_count;
+            if out.len() + decoded_len > MAX_BASE64_SAVE_BYTES {
+                return Err(AppError::ErrValidation(format!(
+                    "Decoded image payload exceeds maximum allowed size of {MAX_BASE64_SAVE_BYTES} bytes"
+                )));
+            }
+
+            let triple =
+                ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
+            out.push(((triple >> 16) & 0xFF) as u8);
+            if pad_count < 2 {
+                out.push(((triple >> 8) & 0xFF) as u8);
+            }
+            if pad_count == 0 {
+                out.push((triple & 0xFF) as u8);
+            }
+        }
+    }
+
+    if q_len != 0 || out.is_empty() {
+        return Err(AppError::ErrValidation(
+            "Invalid or truncated Base64 image payload".to_string(),
+        ));
+    }
+
+    Ok(out)
+}
+
+fn decode_b64_digit(byte: u8) -> Result<u8, AppError> {
+    match byte {
+        b'A'..=b'Z' => Ok(byte - b'A'),
+        b'a'..=b'z' => Ok(byte - b'a' + 26),
+        b'0'..=b'9' => Ok(byte - b'0' + 52),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err(AppError::ErrValidation(
+            "Invalid Base64 character in image payload".to_string(),
+        )),
+    }
+}
+
+fn save_base64_image_atomically(
+    data_base64: &str,
+    destination_path: &str,
+    max_bytes: Option<usize>,
+    auto_optimize_jpeg: bool,
+) -> Result<SaveImagesResult, AppError> {
+    let trimmed_dst = destination_path.trim();
+    if trimmed_dst.is_empty() || trimmed_dst.contains('\0') {
+        return Err(AppError::ErrValidation(
+            "Destination file path must not be empty".to_string(),
+        ));
+    }
+
+    let raw_bytes = decode_image_base64_bytes(data_base64)?;
+    let dst = Path::new(trimmed_dst);
+    if let Some(parent) = dst.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_writable_dir(parent)?;
+    }
+
+    let cap = max_bytes.filter(|&limit| limit > 0);
+    let final_bytes = if auto_optimize_jpeg {
+        let decoded = image::load_from_memory(&raw_bytes).map_err(|err| {
+            AppError::ErrImageDecode(format!("Failed to decode exported canvas image: {err}"))
+        })?;
+        let metadata = ExtractedMetadata::default();
+        let white = RgbColor {
+            r: 255,
+            g: 255,
+            b: 255,
+        };
+        let mut selected: Option<Vec<u8>> = None;
+        let mut last_len = 0_usize;
+        for &quality in AUTO_JPEG_QUALITY_LADDER {
+            let encoded = encode_jpeg_mozjpeg(&decoded, quality, white, true, &metadata)?;
+            last_len = encoded.len();
+            if cap.is_none_or(|limit| encoded.len() < limit) {
+                selected = Some(encoded);
+                break;
+            }
+        }
+        selected.ok_or_else(|| {
+            AppError::ErrValidation(format!(
+                "Optimized JPEG still exceeds limit ({last_len} bytes)"
+            ))
+        })?
+    } else {
+        if let Some(limit) = cap
+            && raw_bytes.len() >= limit
+        {
+            return Err(AppError::ErrValidation(format!(
+                "Exported image size ({} bytes) exceeds {} byte limit",
+                raw_bytes.len(),
+                limit
+            )));
+        }
+        raw_bytes
+    };
+
+    write_bytes_atomically(dst, &final_bytes)?;
+
+    let saved_str = dst.to_string_lossy().into_owned();
+    Ok(SaveImagesResult {
+        saved_count: 1,
+        saved_paths: vec![saved_str.clone()],
+        destination: saved_str,
+        failures: Vec::new(),
+    })
 }
 
 fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {

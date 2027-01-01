@@ -1,0 +1,829 @@
+import {
+  isIpcAppError,
+  pickFilesDialog,
+  pickSaveFileDialog,
+  resolveAppError,
+  revealInExplorer,
+  saveImages,
+  toAssetSrc,
+  ytGenerateVideoTitles,
+} from "$lib/ipc";
+import { getLocale } from "$lib/paraglide/runtime";
+import { jobsStore } from "$lib/stores/jobs.svelte";
+import { modelsStore } from "$lib/stores/models.svelte";
+import { settingsStore } from "$lib/stores/settings.svelte";
+import type { MaskExportResult, MaskStroke, MaskToolMode } from "$lib/types/erase";
+import {
+  isTerminalJobStatus,
+  type IpcError,
+  type JobProgressEvent,
+  type SaveImagesResult,
+} from "$lib/types/ipc";
+import {
+  THUMBNAIL_MAX_EXPORT_BYTES,
+  type ExportSizeEvaluation,
+  type ThumbnailAspectRatio,
+  type ThumbnailColorAdjustments,
+  type ThumbnailComposerHistory,
+  type ThumbnailComposerSnapshot,
+  type ThumbnailExportArtifact,
+  type ThumbnailExportFormat,
+  type ThumbnailFaceFile,
+  type ThumbnailFaceLayerState,
+  type ThumbnailHeadlineLayer,
+  type ThumbnailResultItem,
+  type ThumbnailTemplateId,
+  type YtColorGrade,
+} from "$lib/types/thumbnail";
+import {
+  MASK_BRUSH_DEFAULT_PX,
+  buildInpaintJobOptions,
+  clampBrushSize,
+  createDefaultEraseOptions,
+  parseEraseItemResult,
+} from "$lib/utils/maskEditor";
+import {
+  buildRemoveBgJobOptions,
+  createDefaultRemoveBgOptions,
+  parseRemoveBgBatchResult,
+} from "$lib/utils/removeBg";
+import {
+  buildThumbnailAiEditPayload,
+  evaluateExportSizeStatus,
+  getDefaultTemplateForRatio,
+  getThumbnailDimensions,
+  isSupportedFaceFile,
+  parseThumbnailAiEditResult,
+} from "$lib/utils/thumbnail";
+import {
+  THUMBNAIL_COLOR_GRADE_DEFAULTS,
+  applyTemplateToSnapshot,
+  canRedoComposer,
+  canUndoComposer,
+  createComposerHistory,
+  createInitialComposerSnapshot,
+  getActiveComposerSnapshot,
+  pushComposerSnapshot,
+  redoComposerHistory,
+  stripDataUrlPrefix,
+  undoComposerHistory,
+} from "$lib/utils/thumbnailComposer";
+
+export type ComposerOperationKind = "ai_edit" | "inpaint" | "remove_bg";
+
+export interface UseThumbnailComposerParams {
+  getItem: () => ThumbnailResultItem;
+  getSessionId: () => string | null;
+  getUploadedFace: () => ThumbnailFaceFile | null;
+  onResultUpdated?: (
+    itemId: string,
+    patch: Partial<ThumbnailResultItem>,
+  ) => void;
+}
+
+export function useThumbnailComposer(params: UseThumbnailComposerParams) {
+  let history = $state<ThumbnailComposerHistory>(
+    createComposerHistory(
+      createInitialComposerSnapshot(params.getItem(), params.getUploadedFace()),
+    ),
+  );
+  let lastItemId = params.getItem().id;
+
+  let toolMode = $state<MaskToolMode>("brush");
+  let brushSize = $state<number>(MASK_BRUSH_DEFAULT_PX);
+  let maskCoverage = $state<number>(0);
+
+  let aiPrompt = $state("");
+  let activeOperation = $state<ComposerOperationKind | null>(null);
+  let activeJobId = $state<string | null>(null);
+  let cancelling = $state(false);
+  let operationError = $state<IpcError | null>(null);
+
+  let titlesDialogOpen = $state(false);
+  let titles = $state<string[]>([]);
+  let isGeneratingTitles = $state(false);
+  let titlesError = $state<IpcError | null>(null);
+  let copiedTitleIndex = $state<number | null>(null);
+
+  let exportFormat = $state<ThumbnailExportFormat>("jpg");
+  let estimatedExportBytes = $state<number>(params.getItem().size_bytes);
+  let isExporting = $state(false);
+  let lastSaveResult = $state<SaveImagesResult | null>(null);
+  let exportError = $state<IpcError | null>(null);
+  let savedHistoryIndex = $state<number>(0);
+
+  let lastHandledJobKey: string | null = null;
+
+  // Reset composer state cleanly when switching to a different result card.
+  $effect(() => {
+    const item = params.getItem();
+    if (item.id === lastItemId) {
+      return;
+    }
+    lastItemId = item.id;
+    history = createComposerHistory(
+      createInitialComposerSnapshot(item, params.getUploadedFace()),
+    );
+    maskCoverage = 0;
+    aiPrompt = "";
+    activeOperation = null;
+    activeJobId = null;
+    cancelling = false;
+    operationError = null;
+    titles = [];
+    titlesError = null;
+    exportError = null;
+    lastSaveResult = null;
+    savedHistoryIndex = 0;
+    estimatedExportBytes = item.size_bytes;
+    lastHandledJobKey = null;
+  });
+
+  const snapshot = $derived<ThumbnailComposerSnapshot>(
+    getActiveComposerSnapshot(history),
+  );
+
+  const canUndo = $derived<boolean>(canUndoComposer(history));
+  const canRedo = $derived<boolean>(canRedoComposer(history));
+  const hasUnsavedChanges = $derived<boolean>(
+    history.index !== savedHistoryIndex || snapshot.strokes.length > 0,
+  );
+
+  const hasVlmModel = $derived<boolean>(
+    modelsStore.isFeatureReady("yt_context_vlm"),
+  );
+  const hasInpaintModel = $derived<boolean>(
+    modelsStore.isFeatureReady("erase_object"),
+  );
+  const hasRemoveBgModel = $derived<boolean>(
+    modelsStore.isFeatureReady("remove_bg"),
+  );
+
+  const activeJob = $derived<JobProgressEvent | undefined>(
+    activeJobId ? jobsStore.getJob(activeJobId) : undefined,
+  );
+
+  const isBusy = $derived<boolean>(
+    activeOperation !== null ||
+      (activeJob !== undefined && !isTerminalJobStatus(activeJob.status)),
+  );
+
+  const exportSizeEval = $derived<ExportSizeEvaluation>(
+    evaluateExportSizeStatus(estimatedExportBytes),
+  );
+
+  // Watch active background job (ai_edit, inpaint, remove_bg) and commit non-destructive snapshot.
+  $effect(() => {
+    const job = activeJob;
+    if (!job || !isTerminalJobStatus(job.status)) {
+      return;
+    }
+
+    const handledKey = `${job.job_id}:${job.status}`;
+    if (lastHandledJobKey === handledKey) {
+      return;
+    }
+    lastHandledJobKey = handledKey;
+    const op = activeOperation;
+    activeOperation = null;
+    cancelling = false;
+
+    if (job.status === "cancelled") {
+      return;
+    }
+
+    if (job.status === "failed") {
+      operationError = resolveAppError(job.error_code ?? "ErrUnknown");
+      return;
+    }
+
+    if (op === "ai_edit") {
+      const parsed = parseThumbnailAiEditResult(job.result);
+      if (!parsed) {
+        operationError = resolveAppError("ErrUnknown");
+        return;
+      }
+      const nextBgPath = parsed.output_path ?? snapshot.backgroundPath;
+      const nextBgSrc = parsed.output_path
+        ? toAssetSrc(parsed.output_path)
+        : snapshot.backgroundSrc;
+      const nextGrade = parsed.blueprint.color_grade;
+      const gradeDefaults = THUMBNAIL_COLOR_GRADE_DEFAULTS[nextGrade];
+
+      pushSnapshot({
+        ...snapshot,
+        backgroundPath: nextBgPath,
+        backgroundSrc: nextBgSrc,
+        backgroundWidth: parsed.width || snapshot.backgroundWidth,
+        backgroundHeight: parsed.height || snapshot.backgroundHeight,
+        blueprint: parsed.blueprint,
+        headline: {
+          ...snapshot.headline,
+          text: parsed.blueprint.headline || snapshot.headline.text,
+        },
+        colorAdjustments: {
+          grade: nextGrade,
+          brightness: gradeDefaults.brightness,
+          contrast: gradeDefaults.contrast,
+        },
+        strokes: [],
+        passIndex: snapshot.passIndex + 1,
+      });
+      if (parsed.size_bytes > 0) {
+        estimatedExportBytes = parsed.size_bytes;
+      }
+      maskCoverage = 0;
+      aiPrompt = "";
+      return;
+    }
+
+    if (op === "inpaint") {
+      const parsed = parseEraseItemResult(job.result);
+      if (!parsed?.output_path) {
+        operationError = resolveAppError("ErrUnknown");
+        return;
+      }
+      pushSnapshot({
+        ...snapshot,
+        backgroundPath: parsed.output_path,
+        backgroundSrc: toAssetSrc(parsed.output_path),
+        backgroundWidth: parsed.width > 0 ? parsed.width : snapshot.backgroundWidth,
+        backgroundHeight:
+          parsed.height > 0 ? parsed.height : snapshot.backgroundHeight,
+        strokes: [],
+        passIndex: snapshot.passIndex + 1,
+      });
+      maskCoverage = 0;
+      return;
+    }
+
+    if (op === "remove_bg") {
+      const batch = parseRemoveBgBatchResult(job.result);
+      const first = batch?.items.find((entry) => Boolean(entry.output_path));
+      if (!first?.output_path) {
+        operationError = resolveAppError("ErrUnknown");
+        return;
+      }
+      pushSnapshot({
+        ...snapshot,
+        subjectPath: first.output_path,
+        subjectSrc: toAssetSrc(first.output_path),
+        subjectVisible: true,
+        strokes: [],
+        passIndex: snapshot.passIndex + 1,
+      });
+      maskCoverage = 0;
+    }
+  });
+
+  function pushSnapshot(next: ThumbnailComposerSnapshot): void {
+    history = pushComposerSnapshot(history, next);
+    operationError = null;
+    lastSaveResult = null;
+  }
+
+  function setToolMode(mode: MaskToolMode): void {
+    toolMode = mode;
+  }
+
+  function setBrushSize(size: number): void {
+    brushSize = clampBrushSize(size);
+  }
+
+  function setMaskCoverage(ratio: number): void {
+    maskCoverage = Number.isFinite(ratio) && ratio > 0 ? ratio : 0;
+  }
+
+  function commitStroke(stroke: MaskStroke): void {
+    pushSnapshot({
+      ...snapshot,
+      strokes: [...snapshot.strokes, stroke],
+    });
+  }
+
+  function clearMask(): void {
+    if (snapshot.strokes.length === 0) {
+      return;
+    }
+    pushSnapshot({
+      ...snapshot,
+      strokes: [],
+    });
+    maskCoverage = 0;
+  }
+
+  function undo(): void {
+    if (!canUndo || isBusy) {
+      return;
+    }
+    history = undoComposerHistory(history);
+    if (getActiveComposerSnapshot(history).strokes.length === 0) {
+      maskCoverage = 0;
+    }
+  }
+
+  function redo(): void {
+    if (!canRedo || isBusy) {
+      return;
+    }
+    history = redoComposerHistory(history);
+  }
+
+  function setAspectRatio(ratio: ThumbnailAspectRatio): void {
+    if (isBusy || ratio === snapshot.aspectRatio) {
+      return;
+    }
+    const defaultTpl = getDefaultTemplateForRatio(ratio).id;
+    pushSnapshot(applyTemplateToSnapshot(snapshot, ratio, defaultTpl));
+    maskCoverage = 0;
+  }
+
+  function setTemplate(templateId: ThumbnailTemplateId): void {
+    if (isBusy || templateId === snapshot.templateId) {
+      return;
+    }
+    pushSnapshot(
+      applyTemplateToSnapshot(snapshot, snapshot.aspectRatio, templateId),
+    );
+    maskCoverage = 0;
+  }
+
+  function updateHeadline(patch: Partial<ThumbnailHeadlineLayer>): void {
+    pushSnapshot({
+      ...snapshot,
+      headline: {
+        ...snapshot.headline,
+        ...patch,
+      },
+      blueprint:
+        typeof patch.text === "string"
+          ? { ...snapshot.blueprint, headline: patch.text }
+          : snapshot.blueprint,
+    });
+  }
+
+  function updateFaceLayer(patch: Partial<ThumbnailFaceLayerState>): void {
+    if (!snapshot.faceLayer) {
+      return;
+    }
+    pushSnapshot({
+      ...snapshot,
+      faceLayer: {
+        ...snapshot.faceLayer,
+        ...patch,
+      },
+    });
+  }
+
+  function toggleSubjectLayer(visible: boolean): void {
+    if (!snapshot.subjectSrc) {
+      return;
+    }
+    pushSnapshot({
+      ...snapshot,
+      subjectVisible: visible,
+    });
+  }
+
+  function setColorGrade(grade: YtColorGrade): void {
+    const preset = THUMBNAIL_COLOR_GRADE_DEFAULTS[grade];
+    pushSnapshot({
+      ...snapshot,
+      colorAdjustments: {
+        grade,
+        brightness: preset.brightness,
+        contrast: preset.contrast,
+      },
+      blueprint: {
+        ...snapshot.blueprint,
+        color_grade: grade,
+      },
+    });
+  }
+
+  function updateColorAdjustments(
+    patch: Partial<ThumbnailColorAdjustments>,
+  ): void {
+    pushSnapshot({
+      ...snapshot,
+      colorAdjustments: {
+        ...snapshot.colorAdjustments,
+        ...patch,
+      },
+    });
+  }
+
+  async function replaceFaceFile(): Promise<void> {
+    if (isBusy) {
+      return;
+    }
+    const picked = await pickFilesDialog({
+      multiple: false,
+      extensions: ["jpg", "jpeg", "png", "webp"],
+      filterName: "Face Image",
+    });
+    const path = picked.find((entry) => isSupportedFaceFile(entry));
+    if (!path) {
+      return;
+    }
+    const dims = getThumbnailDimensions(snapshot.aspectRatio);
+    const existing = snapshot.faceLayer;
+    pushSnapshot({
+      ...snapshot,
+      faceLayer: existing
+        ? { ...existing, path, src: toAssetSrc(path), visible: true }
+        : {
+            path,
+            src: toAssetSrc(path),
+            visible: true,
+            x: Math.round(dims.width * 0.56),
+            y: Math.round(dims.height * 0.1),
+            width: Math.round(dims.width * 0.38),
+            height: Math.round(dims.height * 0.84),
+            scale: 1,
+            flipX: false,
+            rimLightStrength: 0.25,
+          },
+    });
+  }
+
+  async function runAiEdit(): Promise<boolean> {
+    const trimmed = aiPrompt.trim();
+    if (!trimmed || isBusy || !hasVlmModel) {
+      return false;
+    }
+
+    operationError = null;
+    lastHandledJobKey = null;
+    activeOperation = "ai_edit";
+
+    const payload = buildThumbnailAiEditPayload({
+      sessionId: params.getSessionId(),
+      blueprint: snapshot.blueprint,
+      previewPath: snapshot.backgroundPath,
+      sourceFramePath: snapshot.backgroundPath,
+      instruction: trimmed,
+      aspectRatio: snapshot.aspectRatio,
+      language: getLocale(),
+      hasCustomFace: Boolean(snapshot.faceLayer?.visible),
+    });
+
+    try {
+      const handle = await jobsStore.enqueue("yt_analyze", payload);
+      activeJobId = handle.job_id;
+      return true;
+    } catch (err) {
+      activeOperation = null;
+      operationError = isIpcAppError(err)
+        ? err
+        : resolveAppError("ErrUnknown", err instanceof Error ? err.message : null);
+      return false;
+    }
+  }
+
+  async function runDeleteObject(mask: MaskExportResult): Promise<boolean> {
+    if (isBusy || !hasInpaintModel || mask.isEmpty || !mask.dataUrl) {
+      return false;
+    }
+
+    operationError = null;
+    lastHandledJobKey = null;
+    activeOperation = "inpaint";
+
+    const defaultInpaint = modelsStore.getDefaultModel("erase_object");
+    const eraseOpts = createDefaultEraseOptions();
+    const options = buildInpaintJobOptions(
+      {
+        ...eraseOpts,
+        model_id: defaultInpaint?.id ?? null,
+        output_format: "png",
+      },
+      mask.dataUrl,
+    );
+
+    try {
+      const handle = await jobsStore.enqueue("inpaint", {
+        inputs: [snapshot.backgroundPath],
+        options,
+      });
+      activeJobId = handle.job_id;
+      return true;
+    } catch (err) {
+      activeOperation = null;
+      operationError = isIpcAppError(err)
+        ? err
+        : resolveAppError("ErrUnknown", err instanceof Error ? err.message : null);
+      return false;
+    }
+  }
+
+  async function runRemoveBg(): Promise<boolean> {
+    if (isBusy || !hasRemoveBgModel) {
+      return false;
+    }
+
+    operationError = null;
+    lastHandledJobKey = null;
+    activeOperation = "remove_bg";
+
+    const defaultRmBg = modelsStore.getDefaultModel("remove_bg");
+    const baseOpts = createDefaultRemoveBgOptions();
+    const options = buildRemoveBgJobOptions(
+      {
+        ...baseOpts,
+        output_format: "png",
+      },
+      settingsStore.settings.output,
+      defaultRmBg?.id ?? null,
+    );
+
+    try {
+      const handle = await jobsStore.enqueue("remove_bg", {
+        inputs: [snapshot.backgroundPath],
+        options,
+      });
+      activeJobId = handle.job_id;
+      return true;
+    } catch (err) {
+      activeOperation = null;
+      operationError = isIpcAppError(err)
+        ? err
+        : resolveAppError("ErrUnknown", err instanceof Error ? err.message : null);
+      return false;
+    }
+  }
+
+  async function cancelActiveOperation(): Promise<void> {
+    if (!activeJobId || cancelling) {
+      return;
+    }
+    cancelling = true;
+    try {
+      await jobsStore.cancel(activeJobId);
+    } catch {
+      cancelling = false;
+    }
+  }
+
+  async function generateTitles(): Promise<string[]> {
+    titlesDialogOpen = true;
+    titlesError = null;
+    copiedTitleIndex = null;
+
+    const sessionId = params.getSessionId();
+    if (!sessionId) {
+      titles = [];
+      return [];
+    }
+
+    isGeneratingTitles = true;
+    try {
+      const headline = snapshot.headline.text.trim() || params.getItem().title;
+      const generated = await ytGenerateVideoTitles(
+        sessionId,
+        headline,
+        getLocale(),
+      );
+      titles = generated;
+      return generated;
+    } catch (err) {
+      titlesError = isIpcAppError(err)
+        ? err
+        : resolveAppError("ErrUnknown", err instanceof Error ? err.message : null);
+      return [];
+    } finally {
+      isGeneratingTitles = false;
+    }
+  }
+
+  async function copyGeneratedTitle(index: number): Promise<void> {
+    const value = titles[index];
+    if (!value) {
+      return;
+    }
+    try {
+      await navigator.clipboard?.writeText(value);
+      copiedTitleIndex = index;
+    } catch {
+      // Clipboard unavailable in restricted test environments.
+    }
+  }
+
+  function applyGeneratedTitle(title: string): void {
+    const trimmed = title.trim();
+    if (!trimmed) {
+      return;
+    }
+    updateHeadline({ text: trimmed });
+    titlesDialogOpen = false;
+  }
+
+  function setExportFormat(format: ThumbnailExportFormat): void {
+    exportFormat = format;
+    exportError = null;
+  }
+
+  function updateEstimatedExportBytes(bytes: number): void {
+    estimatedExportBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  }
+
+  async function saveExport(
+    artifact: ThumbnailExportArtifact,
+    forceAutoOptimizeJpeg = false,
+  ): Promise<SaveImagesResult | null> {
+    if (isExporting) {
+      return null;
+    }
+
+    exportError = null;
+    estimatedExportBytes = artifact.estimatedBytes;
+
+    const useAutoJpeg = forceAutoOptimizeJpeg || artifact.format === "jpg";
+    if (
+      !useAutoJpeg &&
+      evaluateExportSizeStatus(artifact.estimatedBytes).requiresJpegOptimization
+    ) {
+      exportError = resolveAppError("ErrValidation");
+      return null;
+    }
+
+    const item = params.getItem();
+    const ext = useAutoJpeg ? "jpg" : "png";
+    const ratioTag = snapshot.aspectRatio === "9:16" ? "9x16" : "16x9";
+    const destinationPath = await pickSaveFileDialog({
+      defaultPath: `thumbnail-${item.index + 1}-${ratioTag}.${ext}`,
+      extensions: useAutoJpeg ? ["jpg", "jpeg"] : ["png", "jpg"],
+    });
+    if (!destinationPath) {
+      return null;
+    }
+
+    isExporting = true;
+    try {
+      const saved = await saveImages({
+        mode: "base64_file",
+        data_base64: stripDataUrlPrefix(artifact.dataUrl),
+        destination_path: destinationPath,
+        max_bytes: THUMBNAIL_MAX_EXPORT_BYTES,
+        auto_optimize_jpeg: useAutoJpeg,
+      });
+
+      if (saved.saved_count === 0 && saved.failures.length > 0) {
+        exportError = resolveAppError(
+          saved.failures[0].error_code,
+          saved.failures[0].message,
+        );
+      } else {
+        lastSaveResult = saved;
+        savedHistoryIndex = history.index;
+        const savedPath = saved.saved_paths[0] ?? saved.destination;
+        const dims = getThumbnailDimensions(snapshot.aspectRatio);
+        params.onResultUpdated?.(item.id, {
+          title: snapshot.headline.text.trim() || item.title,
+          output_path: savedPath,
+          preview_src: toAssetSrc(savedPath),
+          width: dims.width,
+          height: dims.height,
+          aspect_ratio: snapshot.aspectRatio,
+          template_id: snapshot.templateId,
+          blueprint: snapshot.blueprint,
+        });
+      }
+      return saved;
+    } catch (err) {
+      exportError = isIpcAppError(err)
+        ? err
+        : resolveAppError(
+            "ErrOutputNotWritable",
+            err instanceof Error ? err.message : null,
+          );
+      return null;
+    } finally {
+      isExporting = false;
+    }
+  }
+
+  async function revealSavedPath(path: string): Promise<void> {
+    try {
+      await revealInExplorer(path);
+    } catch {
+      // Non-fatal outside Tauri runtime.
+    }
+  }
+
+  return {
+    get snapshot() {
+      return snapshot;
+    },
+    get canUndo() {
+      return canUndo;
+    },
+    get canRedo() {
+      return canRedo;
+    },
+    get hasUnsavedChanges() {
+      return hasUnsavedChanges;
+    },
+    get toolMode() {
+      return toolMode;
+    },
+    get brushSize() {
+      return brushSize;
+    },
+    get maskCoverage() {
+      return maskCoverage;
+    },
+    get hasVlmModel() {
+      return hasVlmModel;
+    },
+    get hasInpaintModel() {
+      return hasInpaintModel;
+    },
+    get hasRemoveBgModel() {
+      return hasRemoveBgModel;
+    },
+    get aiPrompt() {
+      return aiPrompt;
+    },
+    set aiPrompt(value: string) {
+      aiPrompt = value;
+    },
+    get activeOperation() {
+      return activeOperation;
+    },
+    get activeJob() {
+      return activeJob;
+    },
+    get isBusy() {
+      return isBusy;
+    },
+    get cancelling() {
+      return cancelling;
+    },
+    get operationError() {
+      return operationError;
+    },
+    get titlesDialogOpen() {
+      return titlesDialogOpen;
+    },
+    set titlesDialogOpen(value: boolean) {
+      titlesDialogOpen = value;
+    },
+    get titles() {
+      return titles;
+    },
+    get isGeneratingTitles() {
+      return isGeneratingTitles;
+    },
+    get titlesError() {
+      return titlesError;
+    },
+    get copiedTitleIndex() {
+      return copiedTitleIndex;
+    },
+    get exportFormat() {
+      return exportFormat;
+    },
+    get estimatedExportBytes() {
+      return estimatedExportBytes;
+    },
+    get exportSizeEval() {
+      return exportSizeEval;
+    },
+    get isExporting() {
+      return isExporting;
+    },
+    get lastSaveResult() {
+      return lastSaveResult;
+    },
+    get exportError() {
+      return exportError;
+    },
+    setToolMode,
+    setBrushSize,
+    setMaskCoverage,
+    commitStroke,
+    clearMask,
+    undo,
+    redo,
+    setAspectRatio,
+    setTemplate,
+    updateHeadline,
+    updateFaceLayer,
+    toggleSubjectLayer,
+    setColorGrade,
+    updateColorAdjustments,
+    replaceFaceFile,
+    runAiEdit,
+    runDeleteObject,
+    runRemoveBg,
+    cancelActiveOperation,
+    generateTitles,
+    copyGeneratedTitle,
+    applyGeneratedTitle,
+    setExportFormat,
+    updateEstimatedExportBytes,
+    saveExport,
+    revealSavedPath,
+  };
+}

@@ -450,3 +450,91 @@ fn save_images_directory_records_partial_failures_without_aborting_batch() {
         b"good-jpg"
     );
 }
+
+fn encode_test_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[test]
+fn save_images_base64_file_writes_atomically_and_auto_optimizes_jpeg_under_max_bytes() {
+    let dir = TempTestDir::new();
+
+    // Build a noisy 320x180 PNG whose raw PNG bytes exceed a tight max_bytes cap.
+    let mut img = image::RgbImage::new(320, 180);
+    for (x, y, px) in img.enumerate_pixels_mut() {
+        *px = image::Rgb([
+            ((x * 37 + y * 13) % 256) as u8,
+            ((x * 11 + y * 53) % 256) as u8,
+            ((x * 29 + y * 7) % 256) as u8,
+        ]);
+    }
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("encode test png");
+    let png_data_url = format!("data:image/png;base64,{}", encode_test_base64(&png_bytes));
+
+    // 1. Direct PNG atomic write when within cap.
+    let png_dst = dir.path().join("export.png");
+    let ok_res = save_images_to_target(&SaveImagesTarget::Base64File {
+        data_base64: png_data_url.clone(),
+        destination_path: png_dst.to_string_lossy().into_owned(),
+        max_bytes: Some(2 * 1024 * 1024),
+        auto_optimize_jpeg: false,
+    })
+    .expect("save png within limit");
+    assert_eq!(ok_res.saved_count, 1);
+    assert_eq!(fs::read(&png_dst).expect("read png"), png_bytes);
+
+    // 2. Rejects PNG exceeding max_bytes when auto_optimize_jpeg is false.
+    let tight_cap = png_bytes.len().saturating_sub(100);
+    let err = save_images_to_target(&SaveImagesTarget::Base64File {
+        data_base64: png_data_url.clone(),
+        destination_path: dir
+            .path()
+            .join("too_big.png")
+            .to_string_lossy()
+            .into_owned(),
+        max_bytes: Some(tight_cap),
+        auto_optimize_jpeg: false,
+    })
+    .expect_err("must reject over-limit png without auto_optimize_jpeg");
+    assert_eq!(err.code(), "ErrValidation");
+
+    // 3. Auto-optimizes to JPEG strictly under max_bytes when auto_optimize_jpeg is true.
+    let jpg_dst = dir.path().join("optimized.jpg");
+    let opt_res = save_images_to_target(&SaveImagesTarget::Base64File {
+        data_base64: png_data_url,
+        destination_path: jpg_dst.to_string_lossy().into_owned(),
+        max_bytes: Some(tight_cap),
+        auto_optimize_jpeg: true,
+    })
+    .expect("auto-optimize jpeg under cap");
+    assert_eq!(opt_res.saved_count, 1);
+    let saved_jpg = fs::read(&jpg_dst).expect("read optimized jpg");
+    assert!(saved_jpg.len() < tight_cap);
+    assert_eq!(&saved_jpg[0..2], &[0xFF, 0xD8], "must be valid JPEG header");
+}

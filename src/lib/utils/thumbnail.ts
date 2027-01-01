@@ -14,6 +14,8 @@ import {
   type ExportSizeEvaluation,
   type ExportSizeStatus,
   type RemoveBgDisabledReason,
+  type ThumbnailAiEditOptions,
+  type ThumbnailAiEditResult,
   type ThumbnailAnalyzeJobResult,
   type ThumbnailAnalyzeOptions,
   type ThumbnailAnalyzeStage,
@@ -24,6 +26,10 @@ import {
   type ThumbnailTemplateSpec,
   type ThumbnailWizardStep,
   type YoutubeUrlValidationResult,
+  type YtBlueprintFacePlacement,
+  type YtBlueprintTemplateId,
+  type YtColorGrade,
+  type YtThumbnailBlueprint,
   type YtThumbnailQuality,
   type YtThumbnailVariant,
 } from "$lib/types/thumbnail";
@@ -412,6 +418,113 @@ function asTemplateId(value: unknown): ThumbnailTemplateId | undefined {
   return undefined;
 }
 
+function asBlueprintTemplateId(value: unknown): YtBlueprintTemplateId {
+  if (
+    value === "bold_left" ||
+    value === "bold_right" ||
+    value === "split_reaction" ||
+    value === "center_drama"
+  ) {
+    return value;
+  }
+  return "bold_left";
+}
+
+function asBlueprintFacePlacement(value: unknown): YtBlueprintFacePlacement {
+  if (value === "left" || value === "right" || value === "none") {
+    return value;
+  }
+  return "none";
+}
+
+function asColorGrade(value: unknown): YtColorGrade {
+  if (
+    value === "vibrant" ||
+    value === "cinematic_warm" ||
+    value === "high_contrast" ||
+    value === "cool_tech"
+  ) {
+    return value;
+  }
+  return "vibrant";
+}
+
+function parseBlueprint(
+  raw: unknown,
+  fallbackHeadline: string,
+): YtThumbnailBlueprint | undefined {
+  if (!raw || typeof raw !== "object") {
+    return undefined;
+  }
+  const obj = raw as Record<string, unknown>;
+  const headline = asNonEmptyString(obj.headline) ?? fallbackHeadline;
+  const accentHex = asNonEmptyString(obj.accent_hex) ?? "#FACC15";
+  const frameIndex = asNonNegativeNumber(obj.frame_index, 0);
+  return {
+    frame_index: Math.floor(frameIndex),
+    headline,
+    template_id: asBlueprintTemplateId(obj.template_id),
+    face_placement: asBlueprintFacePlacement(obj.face_placement),
+    color_grade: asColorGrade(obj.color_grade),
+    accent_hex: accentHex,
+  };
+}
+
+/** Build a typed `JobPayload` for `enqueueJob("yt_analyze", ...)` in `ai_edit` mode. */
+export function buildThumbnailAiEditPayload(
+  options: ThumbnailAiEditOptions,
+): JobPayload {
+  const previewPath = options.previewPath.trim();
+  const sourceFramePath = options.sourceFramePath?.trim() || previewPath;
+  const sessionId = options.sessionId?.trim() || "";
+
+  return {
+    inputs: [previewPath],
+    options: {
+      mode: "ai_edit",
+      session_id: sessionId,
+      blueprint: { ...options.blueprint },
+      preview_path: previewPath,
+      source_frame_path: sourceFramePath,
+      instruction: options.instruction.trim(),
+      aspect_ratio: options.aspectRatio,
+      language: options.language,
+      has_custom_face: options.hasCustomFace,
+    },
+  };
+}
+
+/** Parse a completed `yt_analyze` (`mode: "ai_edit"`) job result payload. */
+export function parseThumbnailAiEditResult(
+  result: Record<string, unknown> | null | undefined,
+): ThumbnailAiEditResult | null {
+  if (!result || typeof result !== "object") {
+    return null;
+  }
+  const blueprint = parseBlueprint(result.blueprint, "");
+  if (!blueprint) {
+    return null;
+  }
+  const outputPath = asNonEmptyString(result.output_path);
+  const width = asNonNegativeNumber(result.width, THUMBNAIL_DIMENSIONS["16:9"].width);
+  const height = asNonNegativeNumber(result.height, THUMBNAIL_DIMENSIONS["16:9"].height);
+  const sizeBytes = asNonNegativeNumber(result.size_bytes, 0);
+  const warnings = Array.isArray(result.warnings)
+    ? result.warnings.filter((w): w is string => typeof w === "string")
+    : [];
+
+  return {
+    blueprint,
+    output_path: outputPath,
+    width: width > 0 ? width : THUMBNAIL_DIMENSIONS["16:9"].width,
+    height: height > 0 ? height : THUMBNAIL_DIMENSIONS["16:9"].height,
+    size_bytes: sizeBytes,
+    model_id: asNonEmptyString(result.model_id),
+    used_cpu_fallback: result.used_cpu_fallback === true,
+    warnings,
+  };
+}
+
 /** Parse a completed `yt_analyze` job `result` payload into typed thumbnail result cards. */
 export function parseThumbnailJobResult(
   result: Record<string, unknown> | null | undefined,
@@ -458,6 +571,9 @@ export function parseThumbnailJobResult(
         ? `${fallbackTitle.trim()} #${i + 1}`
         : `Concept #${i + 1}`);
     const templateId = asTemplateId(record.template_id);
+    const backgroundPath = asNonEmptyString(record.background_path);
+    const faceLayerPath = asNonEmptyString(record.face_layer_path);
+    const blueprint = parseBlueprint(record.blueprint, title);
 
     items.push({
       id,
@@ -465,11 +581,24 @@ export function parseThumbnailJobResult(
       title,
       output_path: outputPath,
       preview_src: outputPath,
+      ...(backgroundPath
+        ? {
+            background_path: backgroundPath,
+            background_preview_src: backgroundPath,
+          }
+        : {}),
+      ...(faceLayerPath
+        ? {
+            face_layer_path: faceLayerPath,
+            face_layer_preview_src: faceLayerPath,
+          }
+        : {}),
       width: width > 0 ? width : defaultDims.width,
       height: height > 0 ? height : defaultDims.height,
       size_bytes: sizeBytes,
       aspect_ratio: aspectRatio,
       ...(templateId ? { template_id: templateId } : {}),
+      ...(blueprint ? { blueprint } : {}),
     });
   }
 
