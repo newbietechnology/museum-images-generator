@@ -1,4 +1,6 @@
-use crate::features::thumbnail::dto::{YtTranscript, YtTranscriptCue, YtTranscriptSource};
+use crate::features::thumbnail::dto::{
+    YtMetadata, YtTranscript, YtTranscriptCue, YtTranscriptSource,
+};
 use crate::model::error::AppError;
 use std::fs;
 use std::io;
@@ -6,6 +8,64 @@ use std::path::{Path, PathBuf};
 
 /// Upper bound on normalized plain-text transcript characters passed to downstream VLM context.
 pub const MAX_TRANSCRIPT_CHARS: usize = 16_000;
+
+const SPARSE_TRANSCRIPT_MIN_CHARS: usize = 120;
+const SPARSE_DESCRIPTION_MIN_CHARS: usize = 160;
+
+/// Returns `true` when both captions and video description are too sparse to give rich context,
+/// signaling that optional `P1` `whisper.cpp` audio transcription should run if installed (`FR-YT-05`).
+pub fn is_context_sparse(metadata: &YtMetadata, transcript: &YtTranscript) -> bool {
+    let transcript_len = transcript.full_text.trim().chars().count();
+    let description_len = metadata.description.trim().chars().count();
+    transcript_len < SPARSE_TRANSCRIPT_MIN_CHARS && description_len < SPARSE_DESCRIPTION_MIN_CHARS
+}
+
+/// Normalizes plain-text `whisper.cpp` stdout into a bounded [`YtTranscript`] tagged with
+/// [`YtTranscriptSource::Whisper`].
+pub fn parse_whisper_stdout_to_transcript(raw: &str, language: Option<&str>) -> YtTranscript {
+    let mut lines: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+    for raw_line in raw.lines() {
+        let cleaned = raw_line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if cleaned.is_empty() {
+            continue;
+        }
+        let line_chars = cleaned.chars().count();
+        if total_chars.saturating_add(line_chars) > MAX_TRANSCRIPT_CHARS {
+            let remaining = MAX_TRANSCRIPT_CHARS.saturating_sub(total_chars);
+            if remaining > 0 {
+                lines.push(cleaned.chars().take(remaining).collect());
+            }
+            break;
+        }
+        total_chars += line_chars + 1;
+        lines.push(cleaned);
+    }
+
+    if lines.is_empty() {
+        return YtTranscript::empty();
+    }
+
+    let full_text = lines.join(" ");
+    let cues = lines
+        .into_iter()
+        .enumerate()
+        .map(|(idx, text)| YtTranscriptCue {
+            start_sec: (idx as f64) * 5.0,
+            end_sec: ((idx + 1) as f64) * 5.0,
+            text,
+        })
+        .collect();
+
+    YtTranscript {
+        language: language
+            .map(|l| l.trim().to_ascii_lowercase())
+            .filter(|l| !l.is_empty()),
+        source: YtTranscriptSource::Whisper,
+        cues,
+        full_text,
+    }
+}
 
 /// Maximum subtitle file size read into memory (`4 MiB`) to guard against malformed huge files.
 const MAX_SUBTITLE_FILE_BYTES: u64 = 4 * 1024 * 1024;

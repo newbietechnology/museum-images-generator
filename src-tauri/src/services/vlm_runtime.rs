@@ -11,13 +11,12 @@ use crate::services::image_ops::{ExtractedMetadata, encode_jpeg_mozjpeg, open_va
 use crate::services::logger::{LogLevel, log_backend};
 use crate::services::model_manager::ModelManager;
 use crate::services::runtime_manager::RuntimeManager;
+use crate::utils::process::{BoundedProcessSpec, run_bounded_process};
 use image::imageops::{FilterType, resize};
 use std::fs;
 use std::future::Future;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -37,7 +36,6 @@ pub const DEFAULT_VLM_TIMEOUT_SECS: u64 = 180;
 const MAX_VLM_STDOUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_VLM_STDERR_BYTES: usize = 512 * 1024;
 const VLM_JPEG_QUALITY: u8 = 85;
-const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Curated OSI-permissive GGUF VLM model tiers supported within the `<= 6 GB` VRAM envelope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -326,126 +324,27 @@ impl VlmProcessRunner for LocalLlamaProcessRunner {
     }
 }
 
-fn kill_process_tree(pid: u32) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = pid;
-    }
-}
-
-fn read_bounded_stream<R: Read>(mut reader: R, limit: usize) -> Vec<u8> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                let remaining = limit.saturating_sub(buf.len());
-                if remaining > 0 {
-                    buf.extend_from_slice(&chunk[..n.min(remaining)]);
-                }
-            }
-            Err(_) => break,
-        }
-    }
-    buf
-}
-
 fn run_blocking_llama_process(
     invocation: VlmProcessInvocation,
     cancel: CancellationToken,
 ) -> Result<VlmProcessOutput, AppError> {
-    let mut command = Command::new(&invocation.binary_path);
-    command
-        .current_dir(&invocation.working_dir)
-        .args(&invocation.args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let mut child = command.spawn().map_err(|err| {
-        AppError::ErrValidation(format!(
-            "Failed to launch local llama.cpp binary '{}': {err}",
-            invocation.binary_path.display()
-        ))
-    })?;
-
-    let child_pid = child.id();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let stdout_handle = thread::spawn(move || {
-        stdout_pipe.map_or_else(Vec::new, |r| read_bounded_stream(r, MAX_VLM_STDOUT_BYTES))
-    });
-    let stderr_handle = thread::spawn(move || {
-        stderr_pipe.map_or_else(Vec::new, |r| read_bounded_stream(r, MAX_VLM_STDERR_BYTES))
-    });
-
-    let started = Instant::now();
-    let status = loop {
-        if cancel.is_cancelled() {
-            kill_process_tree(child_pid);
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stdout_handle.join();
-            let _ = stderr_handle.join();
-            return Err(AppError::ErrCancelled);
-        }
-
-        if started.elapsed() >= invocation.timeout {
-            kill_process_tree(child_pid);
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stdout_handle.join();
-            let _ = stderr_handle.join();
-            return Err(AppError::ErrValidation(format!(
-                "Local llama.cpp inference timed out after {}s",
-                invocation.timeout.as_secs()
-            )));
-        }
-
-        match child.try_wait() {
-            Ok(Some(exit_status)) => break exit_status,
-            Ok(None) => thread::sleep(PROCESS_POLL_INTERVAL),
-            Err(err) => {
-                kill_process_tree(child_pid);
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
-                return Err(AppError::ErrValidation(format!(
-                    "Failed waiting on local llama.cpp process: {err}"
-                )));
-            }
-        }
-    };
-
-    let stdout_bytes = stdout_handle.join().unwrap_or_default();
-    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    let out = run_bounded_process(
+        BoundedProcessSpec {
+            label: "llama.cpp",
+            binary_path: invocation.binary_path,
+            working_dir: invocation.working_dir,
+            args: invocation.args,
+            timeout: invocation.timeout,
+            max_stdout_bytes: MAX_VLM_STDOUT_BYTES,
+            max_stderr_bytes: MAX_VLM_STDERR_BYTES,
+        },
+        cancel,
+    )?;
 
     Ok(VlmProcessOutput {
-        status_code: status.code().unwrap_or(-1),
-        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+        status_code: out.status_code,
+        stdout: out.stdout,
+        stderr: out.stderr,
     })
 }
 
@@ -766,6 +665,7 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
         runtime_manager: RuntimeManager,
         runner: Arc<R>,
     ) -> Self {
+        let vram_gate = runtime_manager.vram_gate();
         Self {
             inner: Arc::new(VlmRuntimeInner {
                 config_store,
@@ -773,7 +673,7 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
                 runtime_manager,
                 runner,
                 active_sessions: Arc::new(AtomicUsize::new(0)),
-                vram_gate: Arc::new(tokio::sync::Mutex::new(())),
+                vram_gate,
             }),
         }
     }

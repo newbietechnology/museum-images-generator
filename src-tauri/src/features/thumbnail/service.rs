@@ -1,6 +1,9 @@
-use crate::features::thumbnail::captions::extract_best_transcript_from_dir;
+use crate::features::thumbnail::captions::{
+    extract_best_transcript_from_dir, is_context_sparse, parse_whisper_stdout_to_transcript,
+};
 use crate::features::thumbnail::dto::{
-    ValidatedYoutubeUrl, YT_DEFAULT_BLUEPRINT_COUNT, YT_MAX_BLUEPRINT_COUNT,
+    ValidatedYoutubeUrl, WARNING_GENERATIVE_UNAVAILABLE_FALLBACK,
+    WARNING_WHISPER_TRANSCRIPT_FAILED, YT_DEFAULT_BLUEPRINT_COUNT, YT_MAX_BLUEPRINT_COUNT,
     YT_MIN_BLUEPRINT_COUNT, YtAiEditRequest, YtAiEditResult, YtBlueprintPlanRequest,
     YtCanvasAspect, YtChapter, YtExtractedFrame, YtFaceHarmonizationConfig, YtFacePlacement,
     YtFrameScanConfig, YtFrameScoringConfig, YtFrameScoringResult, YtMetadata, YtPrepareProgress,
@@ -10,13 +13,17 @@ use crate::features::thumbnail::dto::{
 use crate::features::thumbnail::face_pipeline::{
     HarmonizedFaceOutput, PreparedUserFace, ThumbnailFaceOrtSession, prepare_user_face,
 };
-use crate::features::thumbnail::frames::scan_video_frames;
+use crate::features::thumbnail::frames::{
+    DEFAULT_WHISPER_AUDIO_MAX_SECS, extract_audio_wav_for_whisper, scan_video_frames,
+};
 use crate::features::thumbnail::harmonize::{composite_harmonized_face_rgb, harmonize_face_rgba};
-use crate::features::thumbnail::render::render_blueprint_variant;
+use crate::features::thumbnail::render::{
+    build_generative_prompt, finalize_generated_variant, render_blueprint_variant,
+};
 use crate::features::thumbnail::scoring::score_and_rank_frames;
 use crate::features::thumbnail::vlm::{
-    MAX_CONTEXT_SNIPPET_CHARS, build_context_snippet, edit_thumbnail_blueprint_with_ai,
-    generate_video_titles_with_vlm, plan_thumbnail_blueprints,
+    MAX_CONTEXT_SNIPPET_CHARS, build_context_snippet, build_heuristic_video_titles,
+    edit_thumbnail_blueprint_with_ai, generate_video_titles_with_vlm, plan_thumbnail_blueprints,
 };
 use crate::features::thumbnail::yunet::YuNetFaceSession;
 use crate::model::error::AppError;
@@ -32,12 +39,20 @@ use crate::services::logger::{LogLevel, log_backend};
 use crate::services::model_manager::ModelManager;
 use crate::services::model_manager::download::{DiskSpaceChecker, check_disk_space};
 use crate::services::ort_runtime::{OrtRuntimeCore, OrtSessionFactory};
+use crate::services::sd_runtime::{
+    DEFAULT_SD_TIMEOUT_SECS, LocalSdProcessRunner, SdGenerateRequest, SdProcessRunner,
+    SdRuntimeCore,
+};
 use crate::services::sidecar_yt::{
     CAPTION_TIMEOUT_SECS, DOWNLOAD_TIMEOUT_SECS, MAX_DOWNLOAD_FILESIZE_MB, SidecarKind,
     SidecarRunOptions, YtSessionTempDir, YtSidecarRunner, build_caption_args, build_download_args,
     build_metadata_args, map_ytdlp_stderr_to_error, parse_ytdlp_progress_line,
 };
 use crate::services::vlm_runtime::{VlmProcessRunner, VlmRuntimeCore};
+use crate::services::whisper_runtime::{
+    DEFAULT_WHISPER_TIMEOUT_SECS, LocalWhisperProcessRunner, WhisperProcessRunner,
+    WhisperRuntimeCore, WhisperTranscribeRequest,
+};
 use image::ImageFormat;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -1334,7 +1349,21 @@ pub async fn generate_video_titles_for_session<R: VlmProcessRunner>(
         YtVlmLanguage::parse(language)
     };
 
-    generate_video_titles_with_vlm(
+    if !vlm.is_available(None) {
+        log_backend(
+            LogLevel::Info,
+            "features::thumbnail::service",
+            Some("/thumbnail"),
+            "No local VLM installed; returning deterministic heuristic video title suggestions",
+        );
+        return Ok(build_heuristic_video_titles(
+            &ctx.metadata,
+            thumbnail_headline,
+            lang,
+        ));
+    }
+
+    match generate_video_titles_with_vlm(
         vlm,
         &ctx.metadata.title,
         &ctx.context_snippet,
@@ -1344,15 +1373,26 @@ pub async fn generate_video_titles_for_session<R: VlmProcessRunner>(
         cancel,
     )
     .await
+    {
+        Ok(titles) => Ok(titles),
+        Err(AppError::ErrModelMissing(_)) => Ok(build_heuristic_video_titles(
+            &ctx.metadata,
+            thumbnail_headline,
+            lang,
+        )),
+        Err(err) => Err(err),
+    }
 }
 
 /// Runtime dependencies bundled for executing `JobKind::YtAnalyze` (full pipeline + `Edit With AI`).
-pub struct YtJobDeps<S, F, R, D>
+pub struct YtJobDeps<S, F, R, D, W = LocalWhisperProcessRunner, G = LocalSdProcessRunner>
 where
     S: YtSidecarRunner,
     F: OrtSessionFactory,
     R: VlmProcessRunner,
     D: DiskSpaceChecker,
+    W: WhisperProcessRunner,
+    G: SdProcessRunner,
 {
     pub cache_dir: PathBuf,
     pub sidecar_runner: Arc<S>,
@@ -1361,15 +1401,31 @@ where
     pub model_manager: ModelManager,
     pub ort_runtime: OrtRuntimeCore<F>,
     pub vlm_runtime: VlmRuntimeCore<R>,
+    pub whisper_runtime: Option<WhisperRuntimeCore<W>>,
+    pub sd_runtime: Option<SdRuntimeCore<G>>,
     pub session_store: YtSessionStore,
 }
 
-/// Executes a `JobKind::YtAnalyze` background job (either full video analysis + VLM planning +
-/// rendering, or `options.mode == "ai_edit"` blueprint refinement) on the shared job queue.
-pub fn run_yt_analyze_job<S, F, R, D>(
+struct TempPathGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if self.path.is_dir() {
+            let _ = fs::remove_dir_all(&self.path);
+        } else {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Executes a `JobKind::YtAnalyze` background job (either full video analysis + VLM/heuristic
+/// planning + rendering, or `options.mode == "ai_edit"` refinement) on the shared job queue.
+pub fn run_yt_analyze_job<S, F, R, D, W, G>(
     ctx: JobContext,
     payload: JobPayload,
-    deps: YtJobDeps<S, F, R, D>,
+    deps: YtJobDeps<S, F, R, D, W, G>,
 ) -> Result<JobResultMap, AppError>
 where
     S: YtSidecarRunner + 'static,
@@ -1377,6 +1433,8 @@ where
     F::Session: YuNetFaceSession + ThumbnailFaceOrtSession,
     R: VlmProcessRunner + 'static,
     D: DiskSpaceChecker + 'static,
+    W: WhisperProcessRunner + 'static,
+    G: SdProcessRunner + 'static,
 {
     let mode = payload
         .options
@@ -1395,10 +1453,53 @@ where
     handle.block_on(run_yt_full_analyze_async(ctx, payload, deps))
 }
 
-async fn run_yt_ai_edit_async<S, F, R, D>(
+fn ensure_clean_vram_before_sd<S, F, R, D, W, G>(
+    deps: &YtJobDeps<S, F, R, D, W, G>,
+) -> Result<(), AppError>
+where
+    S: YtSidecarRunner,
+    F: OrtSessionFactory,
+    R: VlmProcessRunner,
+    D: DiskSpaceChecker,
+    W: WhisperProcessRunner,
+    G: SdProcessRunner,
+{
+    if deps.vlm_runtime.active_sessions() > 0 {
+        return Err(AppError::ErrGpuExecution(
+            "Cannot start FLUX.2-klein-4B while a VLM session is still active".to_string(),
+        ));
+    }
+    if deps
+        .whisper_runtime
+        .as_ref()
+        .is_some_and(|w| w.active_sessions() > 0)
+    {
+        return Err(AppError::ErrGpuExecution(
+            "Cannot start FLUX.2-klein-4B while a whisper.cpp session is still active".to_string(),
+        ));
+    }
+    let unloaded = deps.ort_runtime.unload_all();
+    let remaining = deps.ort_runtime.cached_session_count();
+    if remaining > 0 {
+        return Err(AppError::ErrGpuExecution(format!(
+            "Cannot start FLUX.2-klein-4B while {remaining} active ONNX session(s) remain resident in VRAM"
+        )));
+    }
+    if unloaded > 0 {
+        log_backend(
+            LogLevel::Info,
+            "features::thumbnail::service",
+            Some("/thumbnail"),
+            &format!("Cleared {unloaded} cached ORT session(s) before FLUX.2-klein-4B render"),
+        );
+    }
+    Ok(())
+}
+
+async fn run_yt_ai_edit_async<S, F, R, D, W, G>(
     ctx: JobContext,
     payload: JobPayload,
-    deps: YtJobDeps<S, F, R, D>,
+    deps: YtJobDeps<S, F, R, D, W, G>,
 ) -> Result<JobResultMap, AppError>
 where
     S: YtSidecarRunner,
@@ -1406,6 +1507,8 @@ where
     F::Session: ThumbnailFaceOrtSession,
     R: VlmProcessRunner,
     D: DiskSpaceChecker,
+    W: WhisperProcessRunner,
+    G: SdProcessRunner,
 {
     let cancel = ctx.token();
     if cancel.is_cancelled() {
@@ -1460,6 +1563,21 @@ where
         .get("has_custom_face")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let generative_requested = payload
+        .options
+        .get("generative_mode")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let sd_model_id = payload
+        .options
+        .get("sd_model_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let vlm_model_id = payload
+        .options
+        .get("model_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let settings = deps.config_store.get().unwrap_or_default();
     let language = payload
         .options
@@ -1477,39 +1595,66 @@ where
         deps.session_store.get(&session_id)
     };
     let context_snippet = session_ctx.as_ref().map(|s| s.context_snippet.as_str());
+    let sd_available = generative_requested
+        && deps
+            .sd_runtime
+            .as_ref()
+            .is_some_and(|sd| sd.is_available(sd_model_id.as_deref()));
 
-    let mut edit_res: YtAiEditResult = edit_thumbnail_blueprint_with_ai(
-        &deps.vlm_runtime,
-        &YtAiEditRequest {
-            session_id: session_id.clone(),
+    let mut edit_res: YtAiEditResult = if deps.vlm_runtime.is_available(vlm_model_id.as_deref()) {
+        edit_thumbnail_blueprint_with_ai(
+            &deps.vlm_runtime,
+            &YtAiEditRequest {
+                session_id: session_id.clone(),
+                blueprint,
+                preview_path,
+                instruction: instruction.clone(),
+                aspect_ratio,
+                language,
+                has_custom_face,
+                model_id: vlm_model_id,
+            },
+            context_snippet,
+            &cancel,
+        )
+        .await?
+    } else if sd_available {
+        if !source_frame_path.as_ref().is_some_and(|p| p.is_file()) {
+            return Err(AppError::ErrValidation(
+                "Edit With AI generative mode requires a valid preview or source frame image"
+                    .to_string(),
+            ));
+        }
+        let (width, height) = aspect_ratio.dimensions();
+        YtAiEditResult {
             blueprint,
-            preview_path,
-            instruction,
-            aspect_ratio,
-            language,
-            has_custom_face,
-            model_id: payload
-                .options
-                .get("model_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        },
-        context_snippet,
-        &cancel,
-    )
-    .await?;
+            output_path: None,
+            width,
+            height,
+            size_bytes: 0,
+            model_id: sd_model_id
+                .clone()
+                .unwrap_or_else(|| "flux2-klein-4b".to_string()),
+            used_cpu_fallback: false,
+        }
+    } else {
+        return Err(AppError::ErrModelMissing("yt_context_vlm".to_string()));
+    };
 
     ctx.report_progress(0.75, "rendering_variants", None, 0, 1);
 
+    let mut used_generative_mode = false;
+    let mut warnings: Vec<String> = Vec::new();
+    let preview_dir =
+        deps.cache_dir
+            .join(YT_RENDERED_PREVIEWS_SUBDIR)
+            .join(if session_id.is_empty() {
+                Uuid::new_v4().to_string()
+            } else {
+                session_id.clone()
+            });
+
     if let Some(frame_path) = source_frame_path.filter(|p| p.is_file()) {
-        let preview_dir =
-            deps.cache_dir
-                .join(YT_RENDERED_PREVIEWS_SUBDIR)
-                .join(if session_id.is_empty() {
-                    Uuid::new_v4().to_string()
-                } else {
-                    session_id.clone()
-                });
         fs::create_dir_all(&preview_dir).map_err(|err| {
             AppError::ErrOutputNotWritable(format!(
                 "Failed to create thumbnail preview dir '{}': {err}",
@@ -1517,17 +1662,85 @@ where
             ))
         })?;
         let out_path = preview_dir.join(format!("ai_edit_{}.jpg", Uuid::new_v4()));
-        let rendered = render_blueprint_variant(
-            &frame_path,
-            &edit_res.blueprint,
-            aspect_ratio,
-            None,
-            &YtFaceHarmonizationConfig::default(),
-            &out_path,
-            0,
-        )?;
-        edit_res.output_path = Some(out_path);
-        edit_res.size_bytes = rendered.size_bytes;
+
+        if generative_requested {
+            if let Some(sd) = deps
+                .sd_runtime
+                .as_ref()
+                .filter(|sd| sd.is_available(sd_model_id.as_deref()))
+            {
+                // Sequential <= 6 GB VRAM guard: VLM/Whisper idle and all ORT sessions evicted.
+                ensure_clean_vram_before_sd(&deps)?;
+
+                let raw_temp_dir = deps.cache_dir.join(format!(".sd_edit_{}", Uuid::new_v4()));
+                fs::create_dir_all(&raw_temp_dir).map_err(|err| {
+                    AppError::ErrOutputNotWritable(format!(
+                        "Failed creating temporary diffusion dir '{}': {err}",
+                        raw_temp_dir.display()
+                    ))
+                })?;
+                let _temp_guard = TempPathGuard {
+                    path: raw_temp_dir.clone(),
+                };
+                let raw_gen_path = raw_temp_dir.join("ai_edit_raw.png");
+                let video_title = session_ctx
+                    .as_ref()
+                    .map(|s| s.metadata.title.as_str())
+                    .unwrap_or(&edit_res.blueprint.headline);
+                let prompt = build_generative_prompt(
+                    &edit_res.blueprint,
+                    video_title,
+                    &instruction,
+                    aspect_ratio,
+                );
+                let (tw, th) = aspect_ratio.dimensions();
+                let gen_out = sd
+                    .generate(
+                        &SdGenerateRequest {
+                            model_id: sd_model_id.clone(),
+                            prompt,
+                            negative_prompt: "text, letters, watermark, logo, blurry".to_string(),
+                            reference_images: vec![frame_path.clone()],
+                            target_width: tw,
+                            target_height: th,
+                            output_path: raw_gen_path,
+                            seed: None,
+                            timeout: Duration::from_secs(DEFAULT_SD_TIMEOUT_SECS),
+                        },
+                        &cancel,
+                    )
+                    .await?;
+                let rendered = finalize_generated_variant(
+                    &gen_out.output_path,
+                    &edit_res.blueprint,
+                    aspect_ratio,
+                    &out_path,
+                    0,
+                )?;
+                edit_res.output_path = Some(out_path.clone());
+                edit_res.size_bytes = rendered.size_bytes;
+                edit_res.model_id = gen_out.model_id;
+                edit_res.used_cpu_fallback =
+                    edit_res.used_cpu_fallback || gen_out.used_cpu_fallback;
+                used_generative_mode = true;
+            } else {
+                warnings.push(WARNING_GENERATIVE_UNAVAILABLE_FALLBACK.to_string());
+            }
+        }
+
+        if !used_generative_mode {
+            let rendered = render_blueprint_variant(
+                &frame_path,
+                &edit_res.blueprint,
+                aspect_ratio,
+                None,
+                &YtFaceHarmonizationConfig::default(),
+                &out_path,
+                0,
+            )?;
+            edit_res.output_path = Some(out_path);
+            edit_res.size_bytes = rendered.size_bytes;
+        }
     }
 
     let mut result_map = Map::new();
@@ -1549,14 +1762,22 @@ where
         "used_cpu_fallback".to_string(),
         Value::Bool(edit_res.used_cpu_fallback),
     );
+    result_map.insert(
+        "used_generative_mode".to_string(),
+        Value::Bool(used_generative_mode),
+    );
+    result_map.insert(
+        "warnings".to_string(),
+        Value::Array(warnings.into_iter().map(Value::String).collect()),
+    );
 
     Ok(Some(result_map))
 }
 
-async fn run_yt_full_analyze_async<S, F, R, D>(
+async fn run_yt_full_analyze_async<S, F, R, D, W, G>(
     ctx: JobContext,
     payload: JobPayload,
-    deps: YtJobDeps<S, F, R, D>,
+    deps: YtJobDeps<S, F, R, D, W, G>,
 ) -> Result<JobResultMap, AppError>
 where
     S: YtSidecarRunner,
@@ -1564,6 +1785,8 @@ where
     F::Session: YuNetFaceSession + ThumbnailFaceOrtSession,
     R: VlmProcessRunner,
     D: DiskSpaceChecker,
+    W: WhisperProcessRunner,
+    G: SdProcessRunner,
 {
     let cancel = ctx.token();
     if cancel.is_cancelled() {
@@ -1599,6 +1822,16 @@ where
         .and_then(Value::as_u64)
         .map(|n| (n as usize).clamp(YT_MIN_BLUEPRINT_COUNT, YT_MAX_BLUEPRINT_COUNT))
         .unwrap_or(YT_DEFAULT_BLUEPRINT_COUNT);
+    let generative_requested = payload
+        .options
+        .get("generative_mode")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let sd_model_id = payload
+        .options
+        .get("sd_model_id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let settings = deps.config_store.get().unwrap_or_default();
     let language = payload
         .options
@@ -1610,18 +1843,30 @@ where
             Locale::En => YtVlmLanguage::En,
         });
 
+    let whisper_available = deps
+        .whisper_runtime
+        .as_ref()
+        .is_some_and(|w| w.is_available(None));
+
     let ctx_for_prepare = ctx.clone();
     let on_prepare: YtPrepareProgressCallback = Arc::new(move |progress: YtPrepareProgress| {
         let scaled = (progress.progress * 0.45).clamp(0.0, 0.45);
         ctx_for_prepare.report_progress(scaled, progress.stage.stage_key(), None, 0, output_count);
     });
 
-    let prepared = prepare_video_session(
+    // Retain video briefly only when optional P1 whisper.cpp is installed, then delete unconditionally.
+    let download_cfg = YtVideoDownloadConfig {
+        delete_video_after_scan: !whisper_available,
+        ..YtVideoDownloadConfig::default()
+    };
+
+    let mut prepared = prepare_video_session(
         deps.sidecar_runner.as_ref(),
         deps.disk_checker.as_ref(),
         &deps.cache_dir,
         &raw_url,
         YtPrepareOptions {
+            download: download_cfg,
             cancel: cancel.clone(),
             on_progress: Some(on_prepare),
             ..YtPrepareOptions::default()
@@ -1631,6 +1876,101 @@ where
 
     let session_id = prepared.session_id().to_string();
     let mut warnings: Vec<String> = Vec::new();
+
+    // Optional P1 Stage 0: Local whisper.cpp audio transcript when captions & description are sparse.
+    if whisper_available
+        && is_context_sparse(&prepared.metadata, &prepared.transcript)
+        && let Some(whisper) = deps.whisper_runtime.as_ref()
+    {
+        ctx.report_progress(0.46, "extracting_context", None, 0, output_count);
+        let media_dir = prepared.session_root_dir().join("media");
+        let wav_path = media_dir.join("whisper_audio.wav");
+        let _wav_guard = TempPathGuard {
+            path: wav_path.clone(),
+        };
+        match find_downloaded_video_file(&media_dir) {
+            Ok(video_path) => {
+                match extract_audio_wav_for_whisper(
+                    deps.sidecar_runner.as_ref(),
+                    &video_path,
+                    &wav_path,
+                    DEFAULT_WHISPER_AUDIO_MAX_SECS,
+                    cancel.clone(),
+                )
+                .await
+                {
+                    Ok(extracted_wav) => {
+                        match whisper
+                            .transcribe(
+                                &WhisperTranscribeRequest {
+                                    model_id: None,
+                                    audio_wav_path: extracted_wav,
+                                    language: Some(language.as_str().to_string()),
+                                    timeout: Duration::from_secs(DEFAULT_WHISPER_TIMEOUT_SECS),
+                                },
+                                &cancel,
+                            )
+                            .await
+                        {
+                            Ok(out) => {
+                                let parsed = parse_whisper_stdout_to_transcript(
+                                    &out.text,
+                                    Some(language.as_str()),
+                                );
+                                if !parsed.full_text.is_empty() {
+                                    prepared.transcript = parsed;
+                                }
+                            }
+                            Err(AppError::ErrCancelled) => return Err(AppError::ErrCancelled),
+                            Err(err) => {
+                                log_backend(
+                                    LogLevel::Warn,
+                                    "features::thumbnail::service",
+                                    Some("/thumbnail"),
+                                    &format!(
+                                        "Optional whisper.cpp transcription failed; continuing without audio transcript: {err}"
+                                    ),
+                                );
+                                warnings.push(WARNING_WHISPER_TRANSCRIPT_FAILED.to_string());
+                            }
+                        }
+                    }
+                    Err(AppError::ErrCancelled) => return Err(AppError::ErrCancelled),
+                    Err(err) => {
+                        log_backend(
+                            LogLevel::Warn,
+                            "features::thumbnail::service",
+                            Some("/thumbnail"),
+                            &format!(
+                                "Optional whisper.cpp audio extraction failed; continuing without audio transcript: {err}"
+                            ),
+                        );
+                        warnings.push(WARNING_WHISPER_TRANSCRIPT_FAILED.to_string());
+                    }
+                }
+            }
+            Err(err) => {
+                log_backend(
+                    LogLevel::Warn,
+                    "features::thumbnail::service",
+                    Some("/thumbnail"),
+                    &format!(
+                        "Downloaded video missing for optional whisper.cpp step; continuing without audio transcript: {err}"
+                    ),
+                );
+                warnings.push(WARNING_WHISPER_TRANSCRIPT_FAILED.to_string());
+            }
+        }
+    }
+    // Always delete downloaded raw video files before entering AI scoring/planning stages.
+    if let Err(err) = prepared.session.delete_video_files() {
+        log_backend(
+            LogLevel::Warn,
+            "features::thumbnail::service",
+            Some("/thumbnail"),
+            &format!("Early temp video deletion warning (will retry on session Drop): {err}"),
+        );
+    }
 
     // Stage 1: Local heuristic + YuNet ONNX frame scoring (immediately unloads YuNet).
     ctx.report_progress(0.48, "scoring_frames", None, 0, output_count);
@@ -1647,7 +1987,7 @@ where
         None,
     )?;
 
-    // Stage 2: Local llama.cpp VLM multi-output blueprint planning (immediately unloads VLM).
+    // Stage 2: Local llama.cpp VLM multi-output blueprint planning (or heuristic fallback when absent).
     ctx.report_progress(0.60, "analyzing_vlm", None, 0, output_count);
     let plan = plan_thumbnail_blueprints(
         &deps.vlm_runtime,
@@ -1655,7 +1995,7 @@ where
             metadata: prepared.metadata.clone(),
             transcript: prepared.transcript.clone(),
             candidates: scoring.candidates.clone(),
-            custom_instructions,
+            custom_instructions: custom_instructions.clone(),
             output_count,
             language,
             has_custom_face: face_path.is_some(),
@@ -1683,7 +2023,7 @@ where
         None
     };
 
-    // Stage 4: Deterministic Rust CIELAB harmonization & < 2 MB 16:9 variant rendering.
+    // Stage 4: Deterministic Rust CIELAB rendering OR optional P1 FLUX.2-klein-4B generative mode.
     let preview_dir = deps
         .cache_dir
         .join(YT_RENDERED_PREVIEWS_SUBDIR)
@@ -1694,6 +2034,34 @@ where
             preview_dir.display()
         ))
     })?;
+
+    let mut used_generative_mode = false;
+    let active_sd = if generative_requested {
+        match deps
+            .sd_runtime
+            .as_ref()
+            .filter(|sd| sd.is_available(sd_model_id.as_deref()))
+        {
+            Some(sd) => {
+                // Mandatory <= 6 GB VRAM sequential guard before entering generative loop.
+                ensure_clean_vram_before_sd(&deps)?;
+                used_generative_mode = true;
+                Some(sd)
+            }
+            None => {
+                log_backend(
+                    LogLevel::Warn,
+                    "features::thumbnail::service",
+                    Some("/thumbnail"),
+                    "Generative mode requested but FLUX.2-klein-4B / stable-diffusion.cpp is not installed; falling back to deterministic renderer",
+                );
+                warnings.push(WARNING_GENERATIVE_UNAVAILABLE_FALLBACK.to_string());
+                None
+            }
+        }
+    } else {
+        None
+    };
 
     let harmonization_cfg = YtFaceHarmonizationConfig::default();
     let mut rendered_items: Vec<YtRenderedVariant> = Vec::with_capacity(plan.concepts.len());
@@ -1714,18 +2082,110 @@ where
                 )
             })?;
         let out_path = preview_dir.join(format!("variant_{:02}.jpg", idx + 1));
-        let variant = render_blueprint_variant(
-            &frame.path,
-            blueprint,
-            YtCanvasAspect::Landscape16x9,
-            prepared_face.as_ref(),
-            &harmonization_cfg,
-            &out_path,
-            idx,
-        )?;
+
+        let variant = if let Some(sd) = active_sd {
+            // Re-verify sequential <= 6 GB VRAM envelope before each variant generation pass.
+            ensure_clean_vram_before_sd(&deps)?;
+            let sd_temp_dir = deps
+                .cache_dir
+                .join(format!(".sd_var_{}_{}", session_id, idx));
+            fs::create_dir_all(&sd_temp_dir).map_err(|err| {
+                AppError::ErrOutputNotWritable(format!(
+                    "Failed creating temporary diffusion dir '{}': {err}",
+                    sd_temp_dir.display()
+                ))
+            })?;
+            let _sd_temp_guard = TempPathGuard {
+                path: sd_temp_dir.clone(),
+            };
+
+            let mut refs = vec![frame.path.clone()];
+            if let (Some(face), Some(placement)) = (
+                prepared_face.as_ref(),
+                blueprint.face_placement.to_face_placement(),
+            ) {
+                match open_validated_reader(&frame.path)
+                    .and_then(|r| {
+                        r.decode()
+                            .map_err(|e| AppError::ErrImageDecode(e.to_string()))
+                    })
+                    .and_then(|d| {
+                        harmonize_face_rgba(
+                            &face.cutout_rgba,
+                            &d.to_rgb8(),
+                            placement,
+                            &harmonization_cfg,
+                        )
+                    }) {
+                    Ok(harmonized) => {
+                        let face_ref_path = sd_temp_dir.join("harmonized_face.png");
+                        if let Err(err) = harmonized.save(&face_ref_path) {
+                            log_backend(
+                                LogLevel::Warn,
+                                "features::thumbnail::service",
+                                Some("/thumbnail"),
+                                &format!("Failed writing harmonized face reference PNG: {err}"),
+                            );
+                        } else {
+                            refs.push(face_ref_path);
+                        }
+                    }
+                    Err(err) => {
+                        log_backend(
+                            LogLevel::Warn,
+                            "features::thumbnail::service",
+                            Some("/thumbnail"),
+                            &format!("Skipping face reference image for FLUX variant {idx}: {err}"),
+                        );
+                    }
+                }
+            }
+
+            let raw_gen_path = sd_temp_dir.join("generated_raw.png");
+            let prompt = build_generative_prompt(
+                blueprint,
+                &prepared.metadata.title,
+                &custom_instructions,
+                YtCanvasAspect::Landscape16x9,
+            );
+            let gen_out = sd
+                .generate(
+                    &SdGenerateRequest {
+                        model_id: sd_model_id.clone(),
+                        prompt,
+                        negative_prompt: "text, letters, watermark, logo, blurry".to_string(),
+                        reference_images: refs,
+                        target_width: 1280,
+                        target_height: 720,
+                        output_path: raw_gen_path,
+                        seed: Some((idx as i64) + 1),
+                        timeout: Duration::from_secs(DEFAULT_SD_TIMEOUT_SECS),
+                    },
+                    &cancel,
+                )
+                .await?;
+            finalize_generated_variant(
+                &gen_out.output_path,
+                blueprint,
+                YtCanvasAspect::Landscape16x9,
+                &out_path,
+                idx,
+            )?
+        } else {
+            render_blueprint_variant(
+                &frame.path,
+                blueprint,
+                YtCanvasAspect::Landscape16x9,
+                prepared_face.as_ref(),
+                &harmonization_cfg,
+                &out_path,
+                idx,
+            )?
+        };
         rendered_items.push(variant);
     }
 
+    let transcript_source = prepared.transcript.source.as_str().to_string();
     let snippet = build_context_snippet(
         &prepared.metadata,
         &prepared.transcript,
@@ -1750,6 +2210,14 @@ where
         serde_json::to_value(&rendered_items).unwrap_or(Value::Array(Vec::new())),
     );
     result_map.insert("used_vlm_fallback".to_string(), Value::Bool(!plan.used_vlm));
+    result_map.insert(
+        "used_generative_mode".to_string(),
+        Value::Bool(used_generative_mode),
+    );
+    result_map.insert(
+        "transcript_source".to_string(),
+        Value::String(transcript_source),
+    );
     result_map.insert(
         "warnings".to_string(),
         Value::Array(warnings.into_iter().map(Value::String).collect()),

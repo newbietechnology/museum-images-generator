@@ -16,8 +16,10 @@ use crate::services::ort_runtime::{DEFAULT_IDLE_SWEEP_INTERVAL, OrtRuntime};
 use crate::services::runtime_manager::{
     DEFAULT_RUNTIMES_SUBDIR, RuntimeManager, TauriRuntimeDownloadEmitter,
 };
+use crate::services::sd_runtime::SdRuntime;
 use crate::services::sidecar_yt::sweep_stale_yt_sessions;
 use crate::services::vlm_runtime::VlmRuntime;
+use crate::services::whisper_runtime::WhisperRuntime;
 use std::sync::Arc;
 use tauri::Manager;
 use tokio_util::sync::CancellationToken;
@@ -72,9 +74,20 @@ pub fn run() {
             let runtime_manager = RuntimeManager::new(default_runtimes_dir, runtime_emitter);
             app.manage(runtime_manager.clone());
 
-            let vlm_runtime =
-                VlmRuntime::new(store.clone(), model_manager.clone(), runtime_manager);
+            let vlm_runtime = VlmRuntime::new(
+                store.clone(),
+                model_manager.clone(),
+                runtime_manager.clone(),
+            );
             app.manage(vlm_runtime);
+            let whisper_runtime = WhisperRuntime::new(
+                store.clone(),
+                model_manager.clone(),
+                runtime_manager.clone(),
+            );
+            app.manage(whisper_runtime);
+            let sd_runtime = SdRuntime::new(store.clone(), model_manager.clone(), runtime_manager);
+            app.manage(sd_runtime);
             app.manage(YtSessionStore::default());
 
             let ort_runtime = OrtRuntime::new(store, model_manager.clone());

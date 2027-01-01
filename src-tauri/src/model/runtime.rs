@@ -37,6 +37,8 @@ impl RuntimeChannel {
 pub enum RuntimeFormat {
     #[default]
     Gguf,
+    Whisper,
+    StableDiffusion,
 }
 
 impl RuntimeFormat {
@@ -44,6 +46,18 @@ impl RuntimeFormat {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Gguf => "gguf",
+            Self::Whisper => "whisper",
+            Self::StableDiffusion => "stable_diffusion",
+        }
+    }
+
+    /// Parses a snake_case runtime format identifier.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "gguf" => Some(Self::Gguf),
+            "whisper" => Some(Self::Whisper),
+            "stable_diffusion" => Some(Self::StableDiffusion),
+            _ => None,
         }
     }
 }

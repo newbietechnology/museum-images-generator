@@ -50,6 +50,8 @@
         return m.settings_model_feature_yt_context_vlm();
       case "yt_transcript":
         return m.settings_model_feature_yt_transcript();
+      case "yt_generative":
+        return m.settings_model_feature_yt_generative();
     }
   }
 

@@ -11,6 +11,105 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 const FFMPEG_VERSION_TIMEOUT_SECS: u64 = 10;
+const FFMPEG_AUDIO_EXTRACT_TIMEOUT_SECS: u64 = 60;
+
+/// Default upper cap (`10 min`) on extracted WAV duration for optional `P1` `whisper.cpp` transcription.
+pub const DEFAULT_WHISPER_AUDIO_MAX_SECS: u64 = 600;
+
+/// Builds LGPL `ffmpeg` arguments extracting 16 kHz mono 16-bit PCM WAV audio for `whisper.cpp`.
+pub fn build_ffmpeg_extract_audio_args(
+    video_path: &Path,
+    wav_path: &Path,
+    max_duration_sec: u64,
+) -> Vec<String> {
+    let capped_secs = max_duration_sec.clamp(10, 1800);
+    vec![
+        "-hide_banner".to_string(),
+        "-nostats".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-y".to_string(),
+        "-i".to_string(),
+        video_path.to_string_lossy().into_owned(),
+        "-vn".to_string(),
+        "-ac".to_string(),
+        "1".to_string(),
+        "-ar".to_string(),
+        "16000".to_string(),
+        "-c:a".to_string(),
+        "pcm_s16le".to_string(),
+        "-t".to_string(),
+        capped_secs.to_string(),
+        wav_path.to_string_lossy().into_owned(),
+    ]
+}
+
+/// Extracts bounded 16 kHz mono WAV audio from `video_path` using the LGPL-verified `ffmpeg`
+/// sidecar for optional `P1` `whisper.cpp` transcription (`FR-YT-05`).
+pub async fn extract_audio_wav_for_whisper(
+    runner: &dyn YtSidecarRunner,
+    video_path: &Path,
+    wav_path: &Path,
+    max_duration_sec: u64,
+    cancel: CancellationToken,
+) -> Result<PathBuf, AppError> {
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    let version_args = vec!["-version".to_string()];
+    let version_out = runner
+        .run_sidecar(
+            SidecarKind::Ffmpeg,
+            &version_args,
+            SidecarRunOptions {
+                timeout: Duration::from_secs(FFMPEG_VERSION_TIMEOUT_SECS),
+                cancel: cancel.clone(),
+                on_line: None,
+            },
+        )
+        .await?;
+    if version_out.exit_code != 0 {
+        return Err(AppError::ErrValidation(
+            "Failed to verify LGPL ffmpeg sidecar version banner".to_string(),
+        ));
+    }
+    verify_ffmpeg_lgpl_banner(&version_out.stdout)?;
+
+    let args = build_ffmpeg_extract_audio_args(video_path, wav_path, max_duration_sec);
+    let output = runner
+        .run_sidecar(
+            SidecarKind::Ffmpeg,
+            &args,
+            SidecarRunOptions {
+                timeout: Duration::from_secs(FFMPEG_AUDIO_EXTRACT_TIMEOUT_SECS),
+                cancel: cancel.clone(),
+                on_line: None,
+            },
+        )
+        .await?;
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+    if output.exit_code != 0 {
+        let summary = output
+            .stderr
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("ffmpeg audio extraction failed");
+        return Err(AppError::ErrValidation(format!(
+            "Failed extracting audio for whisper.cpp: {summary}"
+        )));
+    }
+    if !wav_path.is_file() {
+        return Err(AppError::ErrValidation(
+            "ffmpeg did not produce a WAV file for whisper.cpp".to_string(),
+        ));
+    }
+    Ok(wav_path.to_path_buf())
+}
 
 /// Computes deterministic adaptive sampling parameters for LGPL `ffmpeg` frame extraction
 /// so short, standard, and long videos all yield a bounded `20–40` candidate set.
