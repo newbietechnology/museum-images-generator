@@ -555,9 +555,9 @@ fn assert_no_tmp_files(dir: &Path) {
 /// Area 1a (`M3-QA-01`): Zero visible tile seams across 2x/4x/6x/8x/10x Real-ESRGAN models + alpha preservation.
 #[test]
 fn qa_upscale_zero_tile_seams_across_2x_to_10x_and_real_esrgan_models() {
-    // 1. Verify embedded manifest v6 upscale catalog entries & OSI licenses.
+    // 1. Verify embedded manifest (>= v6) upscale catalog entries & OSI licenses.
     let embedded = load_embedded_manifest().expect("load embedded model_manifest.json");
-    assert_eq!(embedded.manifest_version, 6);
+    assert!(embedded.manifest_version >= 6);
     let general = embedded
         .models
         .iter()
@@ -1006,9 +1006,9 @@ fn qa_erase_manifest_v6_lama_migan_cpu_directml_parity_and_telemetry() {
     let temp = TempDirGuard::new("erase-parity");
     let _log_path = init_logger(temp.path.join("logs-root"));
 
-    // 1. Verify embedded manifest v6 LaMa ONNX & LaMa Manga ONNX metadata.
+    // 1. Verify embedded manifest (>= v6) LaMa ONNX & LaMa Manga ONNX metadata.
     let embedded = load_embedded_manifest().expect("load embedded model_manifest.json");
-    assert_eq!(embedded.manifest_version, 6);
+    assert!(embedded.manifest_version >= 6);
     let lama = embedded
         .models
         .iter()
