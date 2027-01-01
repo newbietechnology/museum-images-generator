@@ -1,6 +1,5 @@
 use crate::model::catalog::{ModelFeature, ModelFormat, ModelInfo, ModelInstallStatus};
 use crate::model::error::AppError;
-use crate::model::provider::ExecutionProvider;
 use crate::model::runtime::{RuntimeBackendType, RuntimeFormat};
 use crate::model::settings::{AppSettings, PerformanceProfile};
 use crate::services::config_store::ConfigStore;
@@ -484,6 +483,10 @@ impl<R: SdProcessRunner> SdRuntimeCore<R> {
             .map(PathBuf::from)
             .ok_or_else(|| AppError::ErrModelMissing(active_runtime_id.clone()))?;
         let primary_binary = resolve_sd_cli_binary(&installed_dir, &entrypoint_path)?;
+        let primary_working_dir = primary_binary
+            .parent()
+            .unwrap_or(&installed_dir)
+            .to_path_buf();
 
         let storage_dir = self.inner.model_manager.resolve_storage_dir()?;
         let companions = resolve_flux_companion_paths(&model_path, &storage_dir);
@@ -515,7 +518,7 @@ impl<R: SdProcessRunner> SdRuntimeCore<R> {
             .run(
                 SdProcessInvocation {
                     binary_path: primary_binary,
-                    working_dir: installed_dir,
+                    working_dir: primary_working_dir,
                     args: primary_args,
                     timeout: request.timeout,
                 },
@@ -536,21 +539,23 @@ impl<R: SdProcessRunner> SdRuntimeCore<R> {
 
         if let Some(reason) = primary_failure {
             let is_gpu_backend = active_backend != RuntimeBackendType::Cpu;
-            if is_gpu_backend && settings.execution_provider == ExecutionProvider::Auto {
-                let mut cpu_settings = settings.clone();
-                cpu_settings.execution_provider = ExecutionProvider::Cpu;
+            if is_gpu_backend {
                 let cpu_pack = self
                     .inner
                     .runtime_manager
-                    .resolve_active_runtime(RuntimeFormat::StableDiffusion, &cpu_settings)
+                    .resolve_cpu_fallback_runtime(
+                        RuntimeFormat::StableDiffusion,
+                        settings.runtime_update_channel,
+                    )
                     .ok()
-                    .and_then(|cpu_sel| {
-                        let cpu_id = cpu_sel.pack.id.clone();
-                        let cdir = cpu_sel.pack.installed_path.as_deref().map(PathBuf::from)?;
-                        let centry = cpu_sel.pack.entrypoint_path.as_deref().map(PathBuf::from)?;
+                    .and_then(|cpu_pack| {
+                        let cpu_id = cpu_pack.id.clone();
+                        let cdir = cpu_pack.installed_path.as_deref().map(PathBuf::from)?;
+                        let centry = cpu_pack.entrypoint_path.as_deref().map(PathBuf::from)?;
                         let cbin = resolve_sd_cli_binary(&cdir, &centry).ok()?;
+                        let working_dir = cbin.parent().unwrap_or(&cdir).to_path_buf();
                         let lease = self.inner.runtime_manager.acquire_lease(&cpu_id).ok()?;
-                        Some((cpu_id, cbin, cdir, lease))
+                        Some((cpu_id, cbin, working_dir, lease))
                     });
 
                 let Some((cpu_id, retry_binary, retry_dir, _cpu_lease)) = cpu_pack else {
@@ -602,10 +607,6 @@ impl<R: SdProcessRunner> SdRuntimeCore<R> {
                         )
                     )));
                 }
-            } else if is_gpu_backend {
-                return Err(AppError::ErrGpuExecution(format!(
-                    "stable-diffusion.cpp GPU backend '{active_runtime_id}' failed ({reason})"
-                )));
             } else {
                 return Err(AppError::ErrValidation(format!(
                     "stable-diffusion.cpp failed ({reason})"

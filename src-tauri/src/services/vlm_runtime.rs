@@ -440,10 +440,19 @@ pub fn resolve_llama_cli_binary(
         }
     };
 
-    for name in candidates {
-        let candidate = installed_dir.join(name);
-        if candidate.is_file() {
-            return Ok(candidate);
+    let mut search_dirs = vec![installed_dir];
+    if let Some(entry_parent) = entrypoint_path.parent()
+        && entry_parent != installed_dir
+    {
+        search_dirs.push(entry_parent);
+    }
+
+    for dir in search_dirs {
+        for name in candidates {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
         }
     }
 
@@ -785,13 +794,13 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
         };
         let used_multimodal = mmproj_path.is_some() && !prepared_images.image_paths.is_empty();
 
-        let mut installed_dir = runtime_selection
+        let installed_dir = runtime_selection
             .pack
             .installed_path
             .as_deref()
             .map(PathBuf::from)
             .ok_or_else(|| AppError::ErrModelMissing(primary_runtime_id.clone()))?;
-        let mut entrypoint_path = runtime_selection
+        let entrypoint_path = runtime_selection
             .pack
             .entrypoint_path
             .as_deref()
@@ -799,95 +808,149 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
             .ok_or_else(|| AppError::ErrModelMissing(primary_runtime_id.clone()))?;
         let mut primary_binary =
             resolve_llama_cli_binary(&installed_dir, &entrypoint_path, used_multimodal)?;
+        let mut primary_working_dir = primary_binary
+            .parent()
+            .unwrap_or(&installed_dir)
+            .to_path_buf();
+
+        let mut zero_device_cpu_fallback = false;
 
         // If the selected GPU pack reports zero usable devices (e.g. ROCm on an unsupported
-        // Windows GPU), switch to an installed compatible GPU pack (e.g. Vulkan) that exposes one.
-        if settings.execution_provider != ExecutionProvider::Cpu
-            && primary_backend != RuntimeBackendType::Cpu
+        // Windows GPU), promote to an installed compatible GPU pack (preferring Vulkan) that
+        // exposes one, or fall back cleanly to CPU when no working GPU pack is available.
+        if primary_backend != RuntimeBackendType::Cpu
             && self
                 .inner
                 .runner
-                .has_gpu_device(&primary_binary, &installed_dir, cancel.clone())
+                .has_gpu_device(&primary_binary, &primary_working_dir, cancel.clone())
                 .await
                 == Some(false)
-            && let Ok(packs) = self
+        {
+            let mut promoted = false;
+            if let Ok(packs) = self
                 .inner
                 .runtime_manager
                 .list_runtimes(Some(settings.runtime_update_channel), None)
-        {
-            let mut alternatives: Vec<_> = packs
-                .into_iter()
-                .filter(|pack| {
-                    pack.format == RuntimeFormat::Gguf
-                        && pack.id != primary_runtime_id
-                        && pack.backend_type != RuntimeBackendType::Cpu
-                        && pack.compatibility == RuntimeCompatibility::Compatible
-                        && matches!(
-                            pack.status,
-                            RuntimeInstallStatus::Installed | RuntimeInstallStatus::UpdateAvailable
-                        )
-                        && pack.installed_path.is_some()
-                        && pack.entrypoint_path.is_some()
-                })
-                .collect();
-            alternatives.sort_by_key(|pack| {
-                if pack.backend_type == RuntimeBackendType::Vulkan {
-                    0u8
-                } else {
-                    1u8
-                }
-            });
+            {
+                let mut alternatives: Vec<_> = packs
+                    .into_iter()
+                    .filter(|pack| {
+                        pack.format == RuntimeFormat::Gguf
+                            && pack.id != primary_runtime_id
+                            && pack.backend_type != RuntimeBackendType::Cpu
+                            && pack.compatibility == RuntimeCompatibility::Compatible
+                            && matches!(
+                                pack.status,
+                                RuntimeInstallStatus::Installed
+                                    | RuntimeInstallStatus::UpdateAvailable
+                            )
+                            && pack.installed_path.is_some()
+                            && pack.entrypoint_path.is_some()
+                    })
+                    .collect();
+                alternatives.sort_by_key(|pack| {
+                    if pack.backend_type == RuntimeBackendType::Vulkan {
+                        0u8
+                    } else {
+                        1u8
+                    }
+                });
 
-            for alt in alternatives {
-                let Some(alt_dir) = alt.installed_path.as_deref().map(PathBuf::from) else {
-                    continue;
-                };
-                let Some(alt_entry) = alt.entrypoint_path.as_deref().map(PathBuf::from) else {
-                    continue;
-                };
-                let Ok(alt_bin) = resolve_llama_cli_binary(&alt_dir, &alt_entry, used_multimodal)
-                else {
-                    continue;
-                };
-                if self
-                    .inner
-                    .runner
-                    .has_gpu_device(&alt_bin, &alt_dir, cancel.clone())
-                    .await
-                    == Some(true)
-                    && let Ok(alt_lease) = self.inner.runtime_manager.acquire_lease(&alt.id)
+                for alt in alternatives {
+                    let Some(alt_dir) = alt.installed_path.as_deref().map(PathBuf::from) else {
+                        continue;
+                    };
+                    let Some(alt_entry) = alt.entrypoint_path.as_deref().map(PathBuf::from) else {
+                        continue;
+                    };
+                    let Ok(alt_bin) =
+                        resolve_llama_cli_binary(&alt_dir, &alt_entry, used_multimodal)
+                    else {
+                        continue;
+                    };
+                    let alt_working_dir = alt_bin.parent().unwrap_or(&alt_dir).to_path_buf();
+                    if self
+                        .inner
+                        .runner
+                        .has_gpu_device(&alt_bin, &alt_working_dir, cancel.clone())
+                        .await
+                        == Some(true)
+                        && let Ok(alt_lease) = self.inner.runtime_manager.acquire_lease(&alt.id)
+                    {
+                        log_backend(
+                            LogLevel::Warn,
+                            "services::vlm_runtime",
+                            Some("/thumbnail"),
+                            &format!(
+                                "GPU VLM pack '{}' reported 0 GPU devices; promoting to '{}' ({})",
+                                primary_runtime_id,
+                                alt.id,
+                                alt.backend_type.as_str()
+                            ),
+                        );
+                        primary_runtime_id = alt.id;
+                        primary_backend = alt.backend_type;
+                        primary_binary = alt_bin;
+                        primary_working_dir = alt_working_dir;
+                        _primary_runtime_lease = alt_lease;
+                        promoted = true;
+                        break;
+                    }
+                }
+            }
+
+            if !promoted {
+                if let Some((cpu_id, cbin, cdir, cpu_lease)) = self
+                    .resolve_leased_cpu_fallback(settings.runtime_update_channel, used_multimodal)
                 {
                     log_backend(
                         LogLevel::Warn,
                         "services::vlm_runtime",
                         Some("/thumbnail"),
                         &format!(
-                            "GPU VLM pack '{}' reported no GPU devices; switching to '{}' ({})",
-                            primary_runtime_id,
-                            alt.id,
-                            alt.backend_type.as_str()
+                            "GPU VLM pack '{primary_runtime_id}' reported 0 GPU devices and no working Vulkan/GPU pack is installed; falling back to CPU pack '{cpu_id}'"
                         ),
                     );
-                    primary_runtime_id = alt.id;
-                    primary_backend = alt.backend_type;
-                    installed_dir = alt_dir;
-                    entrypoint_path = alt_entry;
-                    primary_binary = alt_bin;
-                    _primary_runtime_lease = alt_lease;
-                    break;
+                    primary_runtime_id = cpu_id;
+                    primary_backend = RuntimeBackendType::Cpu;
+                    primary_binary = cbin;
+                    primary_working_dir = cdir;
+                    _primary_runtime_lease = cpu_lease;
+                } else {
+                    log_backend(
+                        LogLevel::Warn,
+                        "services::vlm_runtime",
+                        Some("/thumbnail"),
+                        &format!(
+                            "GPU VLM pack '{primary_runtime_id}' reported 0 GPU devices and no CPU pack is installed; forcing CPU layers (-ngl 0)"
+                        ),
+                    );
+                    primary_backend = RuntimeBackendType::Cpu;
                 }
+                zero_device_cpu_fallback = true;
             }
         }
 
+        let detected_vram_mb = survey.vram_mb.unwrap_or(0);
         let budget = compute_vlm_budget(
             tier,
             primary_backend,
-            settings.execution_provider,
+            ExecutionProvider::Auto,
             settings.performance_profile,
-            survey.vram_mb.unwrap_or(0),
+            detected_vram_mb,
             logical_cores,
             request.max_tokens,
         );
+        if primary_backend != RuntimeBackendType::Cpu && budget.gpu_layers == 0 {
+            log_backend(
+                LogLevel::Warn,
+                "services::vlm_runtime",
+                Some("/thumbnail"),
+                &format!(
+                    "Detected host VRAM ({detected_vram_mb} MB < 1536 MB) is below VLM GPU offload threshold; forcing CPU layers (-ngl 0) for '{primary_runtime_id}'"
+                ),
+            );
+        }
 
         let primary_args = build_llama_cli_args(
             &model_path,
@@ -905,8 +968,8 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
             .runner
             .run(
                 VlmProcessInvocation {
-                    binary_path: primary_binary.clone(),
-                    working_dir: installed_dir.clone(),
+                    binary_path: primary_binary,
+                    working_dir: primary_working_dir,
                     args: primary_args,
                     timeout: request.timeout,
                 },
@@ -917,7 +980,7 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
         let mut active_runtime_id = primary_runtime_id.clone();
         let mut active_backend = primary_backend;
         let mut active_budget = budget;
-        let mut used_cpu_fallback = runtime_selection.fallback_to_cpu;
+        let mut used_cpu_fallback = runtime_selection.fallback_to_cpu || zero_device_cpu_fallback;
 
         let process_output = match primary_result {
             Ok(out) if out.status_code == 0 => out,
@@ -925,23 +988,30 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
             primary_failure => {
                 let failure_detail = describe_vlm_failure(&primary_failure);
 
-                let can_retry_cpu = settings.execution_provider == ExecutionProvider::Auto
-                    && primary_backend != RuntimeBackendType::Cpu
-                    && !is_vlm_cli_error(&failure_detail);
+                let cpu_fallback_pack = if primary_backend != RuntimeBackendType::Cpu
+                    && !is_vlm_cli_error(&failure_detail)
+                {
+                    self.resolve_leased_cpu_fallback(
+                        settings.runtime_update_channel,
+                        used_multimodal,
+                    )
+                } else {
+                    None
+                };
 
-                if !can_retry_cpu {
+                let Some((cpu_id, retry_binary, retry_dir, _cpu_lease)) = cpu_fallback_pack else {
                     return Err(classify_vlm_error(
                         primary_backend,
                         &format!("llama.cpp ({primary_runtime_id}) failed: {failure_detail}"),
                     ));
-                }
+                };
 
                 log_backend(
                     LogLevel::Warn,
                     "services::vlm_runtime",
                     Some("/thumbnail"),
                     &format!(
-                        "GPU VLM pack '{primary_runtime_id}' failed ({failure_detail}); retrying on CPU (-ngl 0)"
+                        "GPU VLM pack '{primary_runtime_id}' failed ({failure_detail}); retrying on CPU pack '{cpu_id}' (-ngl 0)"
                     ),
                 );
 
@@ -955,36 +1025,7 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
                     request.max_tokens,
                 );
 
-                let mut cpu_settings = settings.clone();
-                cpu_settings.execution_provider = ExecutionProvider::Cpu;
-                let (retry_binary, retry_dir, _cpu_lease) = match self
-                    .inner
-                    .runtime_manager
-                    .resolve_active_runtime(RuntimeFormat::Gguf, &cpu_settings)
-                {
-                    Ok(cpu_sel) => {
-                        let cpu_id = cpu_sel.pack.id.clone();
-                        let lease = self.inner.runtime_manager.acquire_lease(&cpu_id).ok();
-                        let cdir = cpu_sel
-                            .pack
-                            .installed_path
-                            .as_deref()
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| installed_dir.clone());
-                        let centry = cpu_sel
-                            .pack
-                            .entrypoint_path
-                            .as_deref()
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| entrypoint_path.clone());
-                        let cbin = resolve_llama_cli_binary(&cdir, &centry, used_multimodal)
-                            .unwrap_or_else(|_| primary_binary.clone());
-                        active_runtime_id = cpu_id;
-                        (cbin, cdir, lease)
-                    }
-                    Err(_) => (primary_binary.clone(), installed_dir.clone(), None),
-                };
-
+                active_runtime_id = cpu_id;
                 active_backend = RuntimeBackendType::Cpu;
                 active_budget = cpu_budget;
                 used_cpu_fallback = true;
@@ -1055,6 +1096,33 @@ impl<R: VlmProcessRunner> VlmRuntimeCore<R> {
             budget: active_budget,
             inference_ms,
         })
+    }
+
+    fn resolve_leased_cpu_fallback(
+        &self,
+        channel: crate::model::runtime::RuntimeChannel,
+        used_multimodal: bool,
+    ) -> Option<(
+        String,
+        PathBuf,
+        PathBuf,
+        crate::services::runtime_manager::RuntimeLease,
+    )> {
+        let cpu_pack = self
+            .inner
+            .runtime_manager
+            .resolve_cpu_fallback_runtime(RuntimeFormat::Gguf, channel)
+            .ok()?;
+        let cdir = cpu_pack.installed_path.as_deref().map(PathBuf::from)?;
+        let centry = cpu_pack.entrypoint_path.as_deref().map(PathBuf::from)?;
+        let cbin = resolve_llama_cli_binary(&cdir, &centry, used_multimodal).ok()?;
+        let working_dir = cbin.parent().unwrap_or(&cdir).to_path_buf();
+        let lease = self
+            .inner
+            .runtime_manager
+            .acquire_lease(&cpu_pack.id)
+            .ok()?;
+        Some((cpu_pack.id, cbin, working_dir, lease))
     }
 
     fn resolve_vlm_model(

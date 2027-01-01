@@ -55,7 +55,7 @@ export function getModelHardwareRecommendation(
     case "yt_face_scoring":
       return { device: "cpu", minVramGb: null, minCpuCores: 2 };
     case "yt_transcript":
-      return { device: "cpu", minVramGb: null, minCpuCores: 4 };
+      return { device: "gpu", minVramGb: 2, minCpuCores: 4 };
     case "yt_generative":
       return { device: "gpu", minVramGb: 6, minCpuCores: 6 };
     case "yt_context_vlm":

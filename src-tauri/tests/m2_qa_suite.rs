@@ -386,7 +386,7 @@ fn build_deflate_zip_via_tar(temp_root: &Path, filename: &str, payload: &[u8]) -
 async fn qa_runtime_deflate_zip_extraction_and_http_410_and_channels() {
     // 1. Verify Stable (b13718) & Beta (b13721) channels in embedded manifest
     let embedded = load_embedded_runtime_manifest().expect("embedded runtime manifest");
-    assert_eq!(embedded.manifest_version, 2);
+    assert!(embedded.manifest_version >= 2);
     let stable_cpu = embedded
         .runtimes
         .iter()

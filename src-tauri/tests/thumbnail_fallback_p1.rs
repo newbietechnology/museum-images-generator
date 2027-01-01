@@ -732,13 +732,17 @@ async fn whisper_runtime_transcribes_wav_with_leases_gpu_to_cpu_fallback_and_imm
         assert!(args[1].contains(&"--no-gpu".to_string()));
     }
 
-    // Explicit CPU mode forces --no-gpu immediately on first invocation.
+    // Explicit active CPU Whisper pack forces --no-gpu regardless of ONNX ExecutionProvider.
     config
         .update(PartialAppSettings {
-            execution_provider: Some(ExecutionProvider::Cpu),
+            execution_provider: Some(ExecutionProvider::DirectMl),
+            active_runtimes: Some(BTreeMap::from([(
+                "whisper".to_string(),
+                "whisper-cpp-cpu-win-x64".to_string(),
+            )])),
             ..Default::default()
         })
-        .expect("set cpu mode");
+        .expect("set active whisper cpu pack");
     let cpu_out = whisper
         .transcribe(
             &WhisperTranscribeRequest {
@@ -752,6 +756,7 @@ async fn whisper_runtime_transcribes_wav_with_leases_gpu_to_cpu_fallback_and_imm
         .await
         .expect("cpu whisper ok");
     assert!(!cpu_out.used_cpu_fallback);
+    assert_eq!(cpu_out.runtime_id, "whisper-cpp-cpu-win-x64");
     assert_eq!(whisper.active_sessions(), 0);
 
     // Pre-cancelled token returns ErrCancelled immediately without leaking sessions.

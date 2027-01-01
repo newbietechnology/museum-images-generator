@@ -1,6 +1,6 @@
 {
-  "manifest_version": 2,
-  "updated_at": "2026-12-26T10:00:00Z",
+  "manifest_version": 3,
+  "updated_at": "2027-01-01T16:00:00Z",
   "runtimes": [
     {
       "id": "llama-cpp-cpu-win-x64",
@@ -145,6 +145,42 @@
       "entrypoint_binary": "llama-server.exe",
       "required_simd": ["x86_64"],
       "min_vram_mb": 4096
+    },
+    {
+      "id": "whisper-cpp-cpu-win-x64",
+      "name": "CPU whisper.cpp (Windows)",
+      "format": "whisper",
+      "backend_type": "cpu",
+      "channel": "stable",
+      "version": "b5907",
+      "description": "Universal x86_64 CPU runtime for local whisper.cpp audio transcription when YouTube captions are sparse.",
+      "release_notes": "Official ggml-org/whisper.cpp b5907 Windows x64 CPU build.",
+      "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
+      "sha256": "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+      "size_bytes": 9168428,
+      "license": "MIT",
+      "archive_filename": "whisper-bin-x64.zip",
+      "entrypoint_binary": "whisper-cli.exe",
+      "required_simd": ["x86_64"],
+      "min_vram_mb": 0
+    },
+    {
+      "id": "whisper-cpp-cuda-win-x64",
+      "name": "CUDA whisper.cpp (Windows)",
+      "format": "whisper",
+      "backend_type": "cuda",
+      "channel": "stable",
+      "version": "b5907",
+      "description": "NVIDIA CUDA 12.4 GPU-accelerated runtime for fast local whisper.cpp audio transcription.",
+      "release_notes": "Official ggml-org/whisper.cpp b5907 Windows x64 CUDA 12.4 runtime pack.",
+      "url": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip",
+      "sha256": "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039",
+      "size_bytes": 735571214,
+      "license": "MIT",
+      "archive_filename": "whisper-bin-win-cuda-12.4.0-x64.zip",
+      "entrypoint_binary": "whisper-cli.exe",
+      "required_simd": ["x86_64"],
+      "min_vram_mb": 2048
     }
   ]
 }
