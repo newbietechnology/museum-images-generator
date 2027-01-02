@@ -23,7 +23,7 @@
 | `0` | Preview Slider & Konva Editors | Reset zoom to Fit-to-Screen |
 | `[` / `]` | Erase (`MaskEditor`) & Thumbnail `Edit` (Selection Mode) | Decrease / Increase brush size (`5px–200px`) |
 | `V` / `B` / `M` / `E` / `H` | Erase (`MaskEditor`: `B`/`E`) & Thumbnail `Edit` | Switch between Select Object (`V`), Brush (`B`), Select Area marquee (`M`), Eraser (`E`), and Hand pan (`H`) modes (`Delete`/`Backspace` removes the selected object in `Select` mode) |
-| `Space` / `←` `→` / `T` / `Delete` | Thumbnail `Video Edit` (Step 1, planned) | Play/Pause video preview (`Space`), scrub timeline playhead (`←`/`→`), capture timeline take (`T`, max `6`), remove focused take marker (`Delete`/`Backspace`) |
+| `Space` / `←` `→` / `T` / `Delete` / `Double-Click` | Thumbnail `Video Edit` (Step 1) | Play/Pause video preview (`Space`), scrub timeline playhead (`←`/`→`, `Shift` for `5s`), capture timeline take (`T` or **double-click timeline track**, max `6`), remove focused take marker (`Delete`/`Backspace` or **double-click take marker line** with `stopPropagation()`) |
 
 ---
 
@@ -31,7 +31,7 @@
 
 - **Contrast**: Minimum `4.5:1` text contrast and `3:1` UI component/focus-ring contrast across both Light and Dark themes (verified specifically on pastel tool cards).
 - **Keyboard Navigation**: Every interactive control (category tabs, tool cards, sliders, dropzone buttons, modal actions, settings tabs) reachable via `Tab` / `Shift+Tab` with clear `:focus-visible` rings.
-- **Screen Reader & Semantics**: Proper `aria-label` on icon-only buttons, `role="progressbar"` with `aria-valuenow` on active jobs, `aria-busy="true"` on the thumbnail canvas during active AI operations, and `aria-live="polite"` announcements for job completion or errors. In `/thumbnail` Step 1 (`Video Edit`, planned), provide a keyboard-accessible local video dropzone button, expose the timeline scrubber as `role="slider"` with `aria-valuemin`/`aria-valuemax`/`aria-valuenow` and formatted timestamp `aria-valuetext`, render captured take lines/markers (`1..=6`) as focusable controls with jump and remove actions, and announce take capture, removal, and the `6/6` cap via `aria-live="polite"`. In `/thumbnail` `Edit`, expose **`Select`**, **`Brush`**, **`Select Area`**, **`Eraser`**, and **`Hand`** as a labeled `role="group"` with `aria-pressed`, and place **`Remove Selected`** (when an object is selected), **`Delete Object`**, and **`Remove BG`** in an adjacent labeled `role="group"` using `disabled` + `aria-describedby` whenever mask coverage is `0` or the required ONNX model is not installed.
+- **Screen Reader & Semantics**: Proper `aria-label` on icon-only buttons, `role="progressbar"` with `aria-valuenow` on active jobs and Step 1 YouTube preview downloads, `aria-busy="true"` on the thumbnail canvas during active AI operations, and `aria-live="polite"` announcements for job completion or errors. In `/thumbnail` Step 1 (`Video Edit`), provide a dismissible 3-step onboarding cue (`role="region"`, `localStorage` key `mig_thumbnail_video_edit_tour_dismissed`, `motion-safe` pulse highlights respecting `prefers-reduced-motion`), a keyboard-accessible local video dropzone button, a shared `<video>` preview player with `role="slider"` timeline scrubber (`aria-valuemin`/`aria-valuemax`/`aria-valuenow`/`aria-valuetext`), focusable take lines/markers (`1..=6`) supporting click-to-jump and double-click-to-remove (`stopPropagation()`), `aria-live="polite"` announcements on take capture/removal/`6/6` cap, and an inline `role="alert"` strict **Continue →** gate warning (`aria-disabled="true"` when prerequisites are unmet). In `/thumbnail` `Edit`, expose **`Select`**, **`Brush`**, **`Select Area`**, **`Eraser`**, and **`Hand`** as a labeled `role="group"` with `aria-pressed`, and place **`Remove Selected`** (when an object is selected), **`Delete Object`**, and **`Remove BG`** in an adjacent labeled `role="group"` using `disabled` + `aria-describedby` whenever mask coverage is `0` or the required ONNX model is not installed.
 
 ---
 
@@ -206,7 +206,7 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_erase_large_mask_hint` | Tip: Switch to LaMa for cleaner results on large masked areas. | Tip: Gunakan model LaMa untuk hasil lebih rapi pada area objek yang besar. |
 | **YouTube Thumbnail** (`/thumbnail`) | `tools_thumbnail_page_title` | Thumbnail Generator | Thumbnail Generator |
 | | `tools_thumbnail_stepper_aria` | Thumbnail generator steps | Langkah pembuatan thumbnail |
-| | `tools_thumbnail_step_url_label` | Video Edit *(renamed from Video URL)* | Edit Video *(sebelumnya URL Video)* |
+| | `tools_thumbnail_step_url_label` | Video Edit | Edit Video |
 | | `tools_thumbnail_step_face_label` | Custom Face | Foto Wajah |
 | | `tools_thumbnail_step_instructions_label` | Instructions | Instruksi |
 | | `tools_thumbnail_step_analyzing_label` | Analyze | Analisis |
@@ -214,15 +214,22 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_thumbnail_url_placeholder` | Paste a public or unlisted YouTube link… | Tempel tautan YouTube publik atau tidak publik… |
 | | `tools_thumbnail_disclaimer_hint` | For your own creator content or permitted use only. Temporary video files are deleted automatically. | Hanya untuk konten kreator sendiri atau penggunaan yang diizinkan. File video sementara dihapus otomatis. |
 | | `tools_thumbnail_official_title` | Official Thumbnails | Thumbnail Resmi |
-| | `tools_thumbnail_local_video_dropzone_title` *(planned)* | Drag & Drop Local Video or Browse | Seret & Lepas Video Lokal atau Pilih File |
-| | `tools_thumbnail_local_video_dropzone_hint` *(planned)* | Supports MP4, MKV, WebM, MOV. Original file is never modified. | Mendukung MP4, MKV, WebM, MOV. File asli tidak akan diubah. |
-| | `tools_thumbnail_local_video_invalid_error` *(planned)* | Unsupported or unreadable video file. Use MP4, MKV, WebM, or MOV. | File video tidak didukung atau rusak. Gunakan MP4, MKV, WebM, atau MOV. |
-| | `tools_thumbnail_timeline_scrubber_aria` *(planned)* | Video timeline scrubber | Penggeser linimasa video |
-| | `tools_thumbnail_timeline_take_action` *(planned)* | Take Frame ({count}/6) | Ambil Frame ({count}/6) |
-| | `tools_thumbnail_timeline_takes_aria` *(planned)* | Captured timeline takes | Frame linimasa yang diambil |
-| | `tools_thumbnail_timeline_take_jump_aria` *(planned)* | Jump to take {index} at {time} | Lompat ke tangkapan {index} pada {time} |
-| | `tools_thumbnail_timeline_take_remove_aria` *(planned)* | Remove take {index} | Hapus tangkapan {index} |
-| | `tools_thumbnail_timeline_take_limit_hint` *(planned)* | Maximum 6 takes reached — remove a marker to capture another frame. | Maksimal 6 tangkapan tercapai — hapus satu penanda untuk mengambil frame lain. |
+| | `tools_thumbnail_local_video_dropzone_title` | Drag & Drop Local Video or Browse | Seret & Lepas Video Lokal atau Pilih File |
+| | `tools_thumbnail_local_video_dropzone_hint` | Supports MP4, MKV, WebM, MOV. Original file is never modified. | Mendukung MP4, MKV, WebM, MOV. File asli tidak akan diubah. |
+| | `tools_thumbnail_local_video_invalid_error` | Unsupported or unreadable video file. Use MP4, MKV, WebM, or MOV. | File video tidak didukung atau rusak. Gunakan MP4, MKV, WebM, atau MOV. |
+| | `tools_thumbnail_preview_downloading_title` | Downloading video preview (up to 720p)… | Mengunduh pratinjau video (hingga 720p)… |
+| | `tools_thumbnail_preview_cancel_action` | Cancel Download | Batalkan Unduhan |
+| | `tools_thumbnail_timeline_scrubber_aria` | Video timeline scrubber | Penggeser linimasa video |
+| | `tools_thumbnail_timeline_take_action` | Take Frame ({count}/6) | Ambil Frame ({count}/6) |
+| | `tools_thumbnail_timeline_takes_aria` | Captured timeline takes | Frame linimasa yang diambil |
+| | `tools_thumbnail_timeline_take_jump_aria` | Jump to take {index} at {time} | Lompat ke tangkapan {index} pada {time} |
+| | `tools_thumbnail_timeline_take_remove_aria` | Remove take {index} | Hapus tangkapan {index} |
+| | `tools_thumbnail_timeline_take_limit_hint` | Maximum 6 takes reached — remove a marker to capture another frame. | Maksimal 6 tangkapan tercapai — hapus satu penanda untuk mengambil frame lain. |
+| | `tools_thumbnail_continue_gate_youtube_video` | Fetch & download the YouTube video first, then capture at least 1 frame on the timeline. | Ambil & unduh video YouTube terlebih dahulu, lalu tangkap minimal 1 frame pada linimasa. |
+| | `tools_thumbnail_continue_gate_local_video` | Drop or browse a local video first, then capture at least 1 frame on the timeline. | Pilih atau seret video lokal terlebih dahulu, lalu tangkap minimal 1 frame pada linimasa. |
+| | `tools_thumbnail_continue_gate_takes` | Capture at least 1 frame on the timeline (double-click the bar or press Take Frame / T) before continuing. | Tangkap minimal 1 frame pada linimasa (klik ganda bilah atau tekan Ambil Frame / T) sebelum melanjutkan. |
+| | `tools_thumbnail_tour_title` | Quick Guide | Panduan Singkat |
+| | `tools_thumbnail_tour_dismiss_action` | Got it | Mengerti |
 | | `tools_thumbnail_face_title` | Add Your Custom Face (Optional) | Tambah Foto Wajah Kustom (Opsional) |
 | | `tools_thumbnail_face_hint` | Upload a face photo (JPEG, PNG, WebP) to blend into your thumbnails. | Unggah foto wajah (JPEG, PNG, WebP) untuk dipadukan ke thumbnail. |
 | | `tools_thumbnail_instructions_title` | Custom Instructions | Instruksi Kustom |

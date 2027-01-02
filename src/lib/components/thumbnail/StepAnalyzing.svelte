@@ -66,6 +66,8 @@
       return m.common_status_cancelling();
     }
     switch (stage) {
+      case "staging_video":
+        return m.tools_thumbnail_stage_staging_video();
       case "downloading_video":
         return m.tools_thumbnail_stage_downloading_video();
       case "scanning_frames":

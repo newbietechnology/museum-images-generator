@@ -277,16 +277,16 @@ where
             config.min_sharpness_score,
             config.min_exposure_score,
         )?;
-        if heuristics.rejected_as_transition {
+        if heuristics.rejected_as_transition && !frame.is_manual_take {
             filtered_transition_count += 1;
         }
 
         let mut faces: Vec<YtFaceBox> = Vec::new();
         let mut face_score = 0.0_f32;
 
-        // Skip YuNet inference on rejected pitch-black/white transition frames to save compute.
+        // Skip YuNet inference on rejected pitch-black/white auto-scanned transition frames to save compute.
         if yunet_active
-            && !heuristics.rejected_as_transition
+            && (frame.is_manual_take || !heuristics.rejected_as_transition)
             && let Some(ref model_id) = yunet_model_id
         {
             match ort_runtime.run_session(model_id, |session| {
@@ -338,6 +338,7 @@ where
             faces,
             face_score,
             composite_score: 0.0,
+            is_manual_take: frame.is_manual_take,
         });
 
         if let Some(cb) = on_progress {
@@ -358,7 +359,8 @@ where
             combine_frame_score(&item.heuristics, effective_face, consistent_yunet);
     }
 
-    let all_transitions = filtered_transition_count == total;
+    let manual_count = scored.iter().filter(|f| f.is_manual_take).count();
+    let all_transitions = manual_count == 0 && filtered_transition_count == total;
     if all_transitions {
         push_unique_warning(
             &mut warnings,
@@ -366,11 +368,16 @@ where
         );
     }
 
-    // Rank clean candidates strictly ahead of transition frames, then descending composite score.
+    // Prioritize user-captured timeline takes (`1..=6`) strictly ahead of auto-scanned frames,
+    // then clean auto-scanned candidates ahead of transition frames by descending composite score.
     scored.sort_by(|a, b| {
-        a.heuristics
-            .rejected_as_transition
-            .cmp(&b.heuristics.rejected_as_transition)
+        b.is_manual_take
+            .cmp(&a.is_manual_take)
+            .then_with(|| {
+                let a_rejected = !a.is_manual_take && a.heuristics.rejected_as_transition;
+                let b_rejected = !b.is_manual_take && b.heuristics.rejected_as_transition;
+                a_rejected.cmp(&b_rejected)
+            })
             .then_with(|| b.composite_score.total_cmp(&a.composite_score))
             .then_with(|| a.index.cmp(&b.index))
     });
@@ -378,7 +385,7 @@ where
     let target_k = config.top_k.clamp(1, MAX_TOP_CANDIDATE_COUNT).min(total);
     let clean_count = total.saturating_sub(filtered_transition_count);
     let keep_count = if clean_count > 0 {
-        clean_count.min(target_k)
+        clean_count.max(manual_count).min(target_k)
     } else {
         // Review Focus #1: never return an empty list when all frames are dark/blurry.
         target_k

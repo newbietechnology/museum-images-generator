@@ -11,6 +11,248 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 const FFMPEG_VERSION_TIMEOUT_SECS: u64 = 10;
+const FFMPEG_PROBE_TIMEOUT_SECS: u64 = 20;
+const FFMPEG_SINGLE_FRAME_TIMEOUT_SECS: u64 = 30;
+
+/// Metadata probed from a local video file using bundled LGPL `ffmpeg -hide_banner -i`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalVideoProbe {
+    pub duration_sec: f64,
+    pub width: u32,
+    pub height: u32,
+    pub codec: String,
+}
+
+/// Parses duration, pixel dimensions, and primary video codec from `ffmpeg -hide_banner -i` stderr.
+pub fn parse_ffmpeg_probe_output(stderr: &str) -> Result<LocalVideoProbe, AppError> {
+    let mut duration_sec: Option<f64> = None;
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut codec: Option<String> = None;
+
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        if duration_sec.is_none()
+            && let Some((_, rest)) = trimmed.split_once("Duration:")
+        {
+            let token = rest.split(',').next().map(str::trim).unwrap_or("");
+            if let Some(secs) = parse_hms_duration(token) {
+                duration_sec = Some(secs);
+            }
+        }
+        if codec.is_none()
+            && let Some((_, rest)) = trimmed.split_once("Video:")
+        {
+            let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
+            if let Some(first) = parts.first() {
+                let raw_codec = first
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
+                if !raw_codec.is_empty() {
+                    codec = Some(raw_codec.to_ascii_lowercase());
+                }
+            }
+            for part in &parts {
+                if let Some((w, h)) = parse_dimensions_token(part) {
+                    width = Some(w);
+                    height = Some(h);
+                    break;
+                }
+            }
+        }
+    }
+
+    let (Some(w), Some(h), Some(codec_name)) = (width, height, codec) else {
+        return Err(AppError::ErrValidation(
+            "Unsupported or unreadable video file: no valid video stream found".to_string(),
+        ));
+    };
+
+    Ok(LocalVideoProbe {
+        duration_sec: duration_sec.unwrap_or(0.0).max(0.0),
+        width: w,
+        height: h,
+        codec: codec_name,
+    })
+}
+
+fn parse_hms_duration(token: &str) -> Option<f64> {
+    if token.is_empty() || token.eq_ignore_ascii_case("N/A") {
+        return None;
+    }
+    let mut parts = token.split(':');
+    let hours: f64 = parts.next()?.trim().parse().ok()?;
+    let mins: f64 = parts.next()?.trim().parse().ok()?;
+    let secs: f64 = parts.next()?.trim().parse().ok()?;
+    if parts.next().is_some() || !hours.is_finite() || !mins.is_finite() || !secs.is_finite() {
+        return None;
+    }
+    if hours < 0.0 || mins < 0.0 || secs < 0.0 {
+        return None;
+    }
+    Some(hours * 3600.0 + mins * 60.0 + secs)
+}
+
+fn parse_dimensions_token(part: &str) -> Option<(u32, u32)> {
+    let token = part.split_whitespace().next()?;
+    let (w_str, h_str) = token.split_once('x')?;
+    if !w_str.bytes().all(|b| b.is_ascii_digit()) || !h_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let w: u32 = w_str.parse().ok()?;
+    let h: u32 = h_str.parse().ok()?;
+    if (16..=16_384).contains(&w) && (16..=16_384).contains(&h) {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+async fn verify_lgpl_ffmpeg(
+    runner: &dyn YtSidecarRunner,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    let version_args = vec!["-version".to_string()];
+    let version_out = runner
+        .run_sidecar(
+            SidecarKind::Ffmpeg,
+            &version_args,
+            SidecarRunOptions {
+                timeout: Duration::from_secs(FFMPEG_VERSION_TIMEOUT_SECS),
+                cancel: cancel.clone(),
+                on_line: None,
+            },
+        )
+        .await?;
+    if version_out.exit_code != 0 {
+        return Err(AppError::ErrValidation(
+            "Failed to verify LGPL ffmpeg sidecar version banner".to_string(),
+        ));
+    }
+    verify_ffmpeg_lgpl_banner(&version_out.stdout)
+}
+
+/// Probes a local video file via bundled LGPL `ffmpeg` (no `ffprobe` sidecar needed) to confirm
+/// stream readability and extract duration, resolution, and codec (`FR-YT-01`, `FR-YT-02`).
+pub async fn probe_video_file(
+    runner: &dyn YtSidecarRunner,
+    video_path: &Path,
+    cancel: CancellationToken,
+) -> Result<LocalVideoProbe, AppError> {
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+    verify_lgpl_ffmpeg(runner, &cancel).await?;
+
+    let args = vec![
+        "-hide_banner".to_string(),
+        "-i".to_string(),
+        video_path.to_string_lossy().into_owned(),
+    ];
+    let out = runner
+        .run_sidecar(
+            SidecarKind::Ffmpeg,
+            &args,
+            SidecarRunOptions {
+                timeout: Duration::from_secs(FFMPEG_PROBE_TIMEOUT_SECS),
+                cancel,
+                on_line: None,
+            },
+        )
+        .await?;
+
+    // `ffmpeg -i <file>` without an output exits non-zero even on valid files; parse stderr directly.
+    parse_ffmpeg_probe_output(&out.stderr)
+}
+
+/// Extracts a single high-quality JPEG frame at `timestamp_sec` via bundled LGPL `ffmpeg`
+/// for Step 1 `Video Edit` timeline takes (`1..=6`) and marks it as `is_manual_take: true`.
+pub async fn extract_single_frame_at_timestamp(
+    runner: &dyn YtSidecarRunner,
+    video_path: &Path,
+    output_path: &Path,
+    timestamp_sec: f64,
+    index: usize,
+    cancel: CancellationToken,
+) -> Result<YtExtractedFrame, AppError> {
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+    if !timestamp_sec.is_finite() || timestamp_sec < 0.0 {
+        return Err(AppError::ErrValidation(
+            "Timeline take timestamp must be a non-negative finite number".to_string(),
+        ));
+    }
+    verify_lgpl_ffmpeg(runner, &cancel).await?;
+
+    let ts_str = format!("{timestamp_sec:.3}");
+    let args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-ss".to_string(),
+        ts_str,
+        "-i".to_string(),
+        video_path.to_string_lossy().into_owned(),
+        "-frames:v".to_string(),
+        "1".to_string(),
+        "-vf".to_string(),
+        "scale='min(1280,iw)':-2".to_string(),
+        "-q:v".to_string(),
+        "2".to_string(),
+        "-y".to_string(),
+        output_path.to_string_lossy().into_owned(),
+    ];
+
+    let out = runner
+        .run_sidecar(
+            SidecarKind::Ffmpeg,
+            &args,
+            SidecarRunOptions {
+                timeout: Duration::from_secs(FFMPEG_SINGLE_FRAME_TIMEOUT_SECS),
+                cancel: cancel.clone(),
+                on_line: None,
+            },
+        )
+        .await?;
+
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+    if out.exit_code != 0 || !output_path.is_file() {
+        let summary = out
+            .stderr
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("ffmpeg failed to capture timeline frame");
+        return Err(AppError::ErrImageDecode(format!(
+            "Failed capturing timeline take at {timestamp_sec:.2}s: {summary}"
+        )));
+    }
+
+    let out_owned = output_path.to_path_buf();
+    let (width, height) = tokio::task::spawn_blocking(move || image::image_dimensions(&out_owned))
+        .await
+        .map_err(|err| AppError::ErrImageDecode(format!("Frame probe task failed: {err}")))?
+        .map_err(|err| {
+            AppError::ErrImageDecode(format!(
+                "Captured timeline frame is not a valid image: {err}"
+            ))
+        })?;
+
+    Ok(YtExtractedFrame {
+        index,
+        path: output_path.to_path_buf(),
+        timestamp_sec,
+        width,
+        height,
+        is_manual_take: true,
+    })
+}
 
 /// Computes deterministic adaptive sampling parameters for LGPL `ffmpeg` frame extraction
 /// so short, standard, and long videos all yield a bounded `20–40` candidate set.
@@ -118,24 +360,7 @@ pub async fn scan_video_frames(
         return Err(AppError::ErrCancelled);
     }
 
-    let version_args = vec!["-version".to_string()];
-    let version_out = runner
-        .run_sidecar(
-            SidecarKind::Ffmpeg,
-            &version_args,
-            SidecarRunOptions {
-                timeout: Duration::from_secs(FFMPEG_VERSION_TIMEOUT_SECS),
-                cancel: cancel.clone(),
-                on_line: None,
-            },
-        )
-        .await?;
-    if version_out.exit_code != 0 {
-        return Err(AppError::ErrValidation(
-            "Failed to verify LGPL ffmpeg sidecar version banner".to_string(),
-        ));
-    }
-    verify_ffmpeg_lgpl_banner(&version_out.stdout)?;
+    verify_lgpl_ffmpeg(runner, &cancel).await?;
 
     let plan = compute_frame_scan_plan(duration_sec, config);
     let args = build_ffmpeg_scan_args(video_path, frames_dir, &plan);
@@ -248,6 +473,7 @@ fn collect_scanned_frames(
             timestamp_sec,
             width,
             height,
+            is_manual_take: false,
         });
     }
 

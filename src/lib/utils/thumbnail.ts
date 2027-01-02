@@ -3,8 +3,10 @@ import {
   THUMBNAIL_DEFAULT_COUNT,
   THUMBNAIL_DIMENSIONS,
   THUMBNAIL_FACE_EXTENSIONS,
+  THUMBNAIL_LOCAL_VIDEO_EXTENSIONS,
   THUMBNAIL_MAX_COUNT,
   THUMBNAIL_MAX_EXPORT_BYTES,
+  THUMBNAIL_MAX_TIMELINE_TAKES,
   THUMBNAIL_MIN_COUNT,
   THUMBNAIL_NEAR_LIMIT_RATIO,
   THUMBNAIL_WIZARD_STEPS,
@@ -42,6 +44,7 @@ const YOUTUBE_WATCH_HOSTS = new Set([
 ]);
 const YOUTUBE_SHORT_HOSTS = new Set(["youtu.be", "www.youtu.be"]);
 const FACE_EXTENSION_SET = new Set(THUMBNAIL_FACE_EXTENSIONS);
+const LOCAL_VIDEO_EXTENSION_SET = new Set(THUMBNAIL_LOCAL_VIDEO_EXTENSIONS);
 
 const THUMBNAIL_TEMPLATES: readonly ThumbnailTemplateSpec[] = [
   {
@@ -216,6 +219,40 @@ export function isSupportedFaceFile(filePath: string): boolean {
   return FACE_EXTENSION_SET.has(ext);
 }
 
+/** Check whether a local path has a supported Step 1 `Video Edit` extension (`MP4`, `MKV`, `WebM`, `MOV`). */
+export function isSupportedLocalVideoFile(filePath: string): boolean {
+  const trimmed = filePath.trim();
+  if (!trimmed) {
+    return false;
+  }
+  const baseName = trimmed.split(/[\\/]/).pop() ?? "";
+  const dotIndex = baseName.lastIndexOf(".");
+  if (dotIndex <= 0 || dotIndex === baseName.length - 1) {
+    return false;
+  }
+  const ext = baseName.slice(dotIndex + 1).toLowerCase();
+  return LOCAL_VIDEO_EXTENSION_SET.has(ext);
+}
+
+/** Normalize and cap manual timeline take timestamps to `0..=6` finite non-negative seconds. */
+export function normalizeManualTakeTimestamps(
+  timestamps: readonly number[] | undefined,
+): number[] {
+  if (!timestamps || timestamps.length === 0) {
+    return [];
+  }
+  const valid: number[] = [];
+  for (const ts of timestamps) {
+    if (typeof ts === "number" && Number.isFinite(ts) && ts >= 0) {
+      valid.push(Math.round(ts * 1000) / 1000);
+      if (valid.length >= THUMBNAIL_MAX_TIMELINE_TAKES) {
+        break;
+      }
+    }
+  }
+  return valid;
+}
+
 /** Return logical pixel dimensions for `16:9` (`1280×720`) or `9:16` (`720×1280`). */
 export function getThumbnailDimensions(
   aspectRatio: ThumbnailAspectRatio,
@@ -335,6 +372,8 @@ const OFFICIAL_QUALITY_PRIORITY: readonly YtThumbnailQuality[] = [
 ];
 
 const ANALYZE_STAGE_KEYS: Readonly<Record<string, ThumbnailAnalyzeStage>> = {
+  staging_video: "staging_video",
+  job_yt_staging_video: "staging_video",
   downloading_video: "downloading_video",
   job_yt_downloading_video: "downloading_video",
   scanning_frames: "scanning_frames",
@@ -384,18 +423,30 @@ export function pickBestOfficialThumbnail(
 export function buildThumbnailAnalyzePayload(
   options: ThumbnailAnalyzeOptions,
 ): JobPayload {
-  const validated = validateYoutubeUrl(options.url);
-  const normalizedUrl = validated.valid
-    ? validated.normalizedUrl
-    : options.url.trim();
+  const localVideoPath = options.local_video_path?.trim() || null;
+  const sessionId = options.session_id?.trim() || null;
+  const rawUrl = options.url?.trim() || "";
+  const validated = rawUrl ? validateYoutubeUrl(rawUrl) : null;
+  const normalizedUrl = validated?.valid ? validated.normalizedUrl : rawUrl;
   const facePath = options.face_path?.trim() || null;
   const trimmedInstructions = options.instructions.trim();
+  const manualTakes = normalizeManualTakeTimestamps(
+    options.manual_take_timestamps,
+  );
+
+  const primaryInput = localVideoPath ?? normalizedUrl;
 
   return {
-    // YtAnalyze is single-URL (non-batch); optional face_path travels in options.
-    inputs: [normalizedUrl],
+    // YtAnalyze is single-source (non-batch); optional face_path & timeline takes travel in options.
+    inputs: [primaryInput],
     options: {
-      url: normalizedUrl,
+      ...(localVideoPath
+        ? { local_video_path: localVideoPath }
+        : { url: normalizedUrl }),
+      ...(sessionId ? { session_id: sessionId } : {}),
+      ...(manualTakes.length > 0
+        ? { manual_take_timestamps: manualTakes }
+        : {}),
       face_path: facePath,
       instructions: trimmedInstructions,
       output_count: clampThumbnailCount(options.output_count),

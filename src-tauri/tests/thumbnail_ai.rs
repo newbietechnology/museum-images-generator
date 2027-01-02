@@ -95,6 +95,7 @@ fn test_m4_ai_01_dto_defaults_and_canvas_dimensions() {
         }],
         face_score: 0.88,
         composite_score: 0.86,
+        is_manual_take: false,
     };
 
     let json = serde_json::to_string(&scored).expect("serialize YtScoredFrame");
@@ -540,6 +541,7 @@ fn save_test_frame(dir: &Path, idx: usize, img: &DynamicImage) -> YtExtractedFra
         timestamp_sec: (idx as f64) * 3.0,
         width: img.width(),
         height: img.height(),
+        is_manual_take: false,
     }
 }
 
@@ -618,6 +620,45 @@ fn test_score_and_rank_frames_unloads_yunet_after_batch_and_returns_top_k() {
     let logged = progress_log.lock().expect("lock progress");
     assert!(!logged.is_empty());
     assert!((*logged.last().expect("last progress") - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn test_score_and_rank_frames_prioritizes_manual_takes_ahead_of_auto_frames() {
+    let temp = TempTestDir::new("scoring-manual-priority");
+    let frames_dir = temp.path().join("frames");
+    fs::create_dir_all(&frames_dir).expect("create frames dir");
+
+    let dark_manual = DynamicImage::ImageRgb8(RgbImage::from_pixel(320, 180, Rgb([10, 10, 10])));
+    let mut manual_frame = save_test_frame(&frames_dir, 0, &dark_manual);
+    manual_frame.is_manual_take = true;
+
+    let mut frames = vec![manual_frame];
+    for idx in 1..=12 {
+        frames.push(save_test_frame(
+            &frames_dir,
+            idx,
+            &make_crisp_pattern_image(320, 180, 90),
+        ));
+    }
+
+    let (cfg, mm, runtime) = setup_test_runtime_with_models(temp.path(), vec![]);
+    let result = score_and_rank_frames(
+        &frames,
+        &YtFrameScoringConfig::default(),
+        &cfg,
+        &mm,
+        &runtime,
+        &CancellationToken::new(),
+        None,
+    )
+    .expect("manual priority scoring must succeed");
+
+    assert_eq!(result.filtered_transition_count, 0);
+    assert!(
+        result.candidates[0].is_manual_take,
+        "manual timeline take must rank strictly ahead of auto-scanned frames"
+    );
+    assert_eq!(result.candidates[0].index, 0);
 }
 
 #[test]

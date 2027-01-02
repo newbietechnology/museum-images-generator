@@ -1,7 +1,8 @@
 use crate::features::thumbnail::captions::extract_best_transcript_from_dir;
 use crate::features::thumbnail::dto::{
-    ValidatedYoutubeUrl, WARNING_GENERATIVE_UNAVAILABLE_FALLBACK, YT_DEFAULT_BLUEPRINT_COUNT,
-    YT_MAX_BLUEPRINT_COUNT, YT_MIN_BLUEPRINT_COUNT, YtAiEditRequest, YtAiEditResult,
+    LocalVideoSession, TimelineTake, ValidatedYoutubeUrl, WARNING_GENERATIVE_UNAVAILABLE_FALLBACK,
+    YT_DEFAULT_BLUEPRINT_COUNT, YT_LOCAL_VIDEO_EXTENSIONS, YT_MAX_BLUEPRINT_COUNT,
+    YT_MAX_MANUAL_TAKES, YT_MIN_BLUEPRINT_COUNT, YtAiEditRequest, YtAiEditResult,
     YtBlueprintPlanRequest, YtCanvasAspect, YtChapter, YtExtractedFrame, YtFaceHarmonizationConfig,
     YtFacePlacement, YtFrameScanConfig, YtFrameScoringConfig, YtFrameScoringResult, YtMetadata,
     YtPrepareProgress, YtPrepareStage, YtRenderedVariant, YtSessionContext, YtThumbnailBlueprint,
@@ -10,7 +11,9 @@ use crate::features::thumbnail::dto::{
 use crate::features::thumbnail::face_pipeline::{
     HarmonizedFaceOutput, PreparedUserFace, ThumbnailFaceOrtSession, prepare_user_face,
 };
-use crate::features::thumbnail::frames::scan_video_frames;
+use crate::features::thumbnail::frames::{
+    extract_single_frame_at_timestamp, probe_video_file, scan_video_frames,
+};
 use crate::features::thumbnail::harmonize::{composite_harmonized_face_rgb, harmonize_face_rgba};
 use crate::features::thumbnail::render::{
     build_generative_prompt, build_masked_generative_prompt, decode_mask_alpha_map,
@@ -774,8 +777,105 @@ pub type YtPrepareProgressCallback = Arc<dyn Fn(YtPrepareProgress) + Send + Sync
 pub struct YtPrepareOptions {
     pub download: YtVideoDownloadConfig,
     pub scan: YtFrameScanConfig,
+    pub manual_take_timestamps: Vec<f64>,
     pub cancel: CancellationToken,
     pub on_progress: Option<YtPrepareProgressCallback>,
+}
+
+/// Returns `true` when `path` has a supported Step 1 `Video Edit` local video extension
+/// (`.mp4`, `.mkv`, `.webm`, `.mov`).
+pub fn is_supported_local_video_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            YT_LOCAL_VIDEO_EXTENSIONS
+                .iter()
+                .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+        })
+}
+
+/// Validates and normalizes Step 1 `Video Edit` timeline take timestamps (capped at `6`,
+/// finite and non-negative).
+pub fn validate_manual_take_timestamps(raw: &[f64]) -> Result<Vec<f64>, AppError> {
+    if raw.len() > YT_MAX_MANUAL_TAKES {
+        return Err(AppError::ErrValidation(format!(
+            "At most {YT_MAX_MANUAL_TAKES} timeline takes are allowed (received {})",
+            raw.len()
+        )));
+    }
+    let mut validated = Vec::with_capacity(raw.len());
+    for &ts in raw {
+        if !ts.is_finite() || ts < 0.0 {
+            return Err(AppError::ErrValidation(
+                "Manual timeline take timestamps must be finite non-negative numbers".to_string(),
+            ));
+        }
+        validated.push(ts);
+    }
+    Ok(validated)
+}
+
+/// Extracts up to `YT_MAX_MANUAL_TAKES` priority frames at user-requested timestamps via LGPL `ffmpeg`.
+async fn extract_manual_take_frames(
+    runner: &dyn YtSidecarRunner,
+    video_path: &Path,
+    frames_dir: &Path,
+    timestamps: &[f64],
+    duration_sec: f64,
+    cancel: &CancellationToken,
+) -> Result<Vec<YtExtractedFrame>, AppError> {
+    let valid_ts = validate_manual_take_timestamps(timestamps)?;
+    let mut takes = Vec::with_capacity(valid_ts.len());
+    for (idx, &raw_ts) in valid_ts.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Err(AppError::ErrCancelled);
+        }
+        let clamped_ts = if duration_sec > 0.0 {
+            raw_ts.min((duration_sec - 0.05).max(0.0))
+        } else {
+            raw_ts
+        };
+        let out_path = frames_dir.join(format!("manual_take_{:02}.jpg", idx + 1));
+        match extract_single_frame_at_timestamp(
+            runner,
+            video_path,
+            &out_path,
+            clamped_ts,
+            idx,
+            cancel.clone(),
+        )
+        .await
+        {
+            Ok(frame) => takes.push(frame),
+            Err(AppError::ErrCancelled) => return Err(AppError::ErrCancelled),
+            Err(err) => {
+                log_backend(
+                    LogLevel::Warn,
+                    "features::thumbnail::service",
+                    Some("/thumbnail"),
+                    &format!("Skipping manual take at {clamped_ts:.2}s due to decode error: {err}"),
+                );
+            }
+        }
+    }
+    Ok(takes)
+}
+
+fn merge_priority_and_scanned_frames(
+    mut priority: Vec<YtExtractedFrame>,
+    mut scanned: Vec<YtExtractedFrame>,
+) -> Vec<YtExtractedFrame> {
+    let offset = priority.len();
+    for (i, frame) in priority.iter_mut().enumerate() {
+        frame.index = i;
+        frame.is_manual_take = true;
+    }
+    for (i, frame) in scanned.iter_mut().enumerate() {
+        frame.index = offset + i;
+        frame.is_manual_take = false;
+    }
+    priority.extend(scanned);
+    priority
 }
 
 /// Orchestrates `M4-BE-02` media ingestion inside an isolated RAII UUID temp session:
@@ -795,9 +895,11 @@ pub async fn prepare_video_session(
     let YtPrepareOptions {
         download: download_cfg,
         scan: scan_cfg,
+        manual_take_timestamps,
         cancel,
         on_progress,
     } = options;
+    let validated_manual_ts = validate_manual_take_timestamps(&manual_take_timestamps)?;
     let validated = validate_youtube_url(raw_url)?;
     if cancel.is_cancelled() {
         return Err(AppError::ErrCancelled);
@@ -826,6 +928,7 @@ pub async fn prepare_video_session(
         Arc::new(move |stage: YtPrepareStage, stage_progress: f32| {
             let clamped_stage = stage_progress.clamp(0.0, 1.0);
             let mapped = match stage {
+                YtPrepareStage::StagingVideo => clamped_stage * 0.35,
                 YtPrepareStage::DownloadingVideo => clamped_stage * 0.55,
                 YtPrepareStage::ExtractingContext => 0.55 + clamped_stage * 0.10,
                 YtPrepareStage::ScanningFrames => 0.65 + clamped_stage * 0.35,
@@ -960,7 +1063,20 @@ pub async fn prepare_video_session(
         (segments.len() as u64).saturating_mul(LONG_VIDEO_SEGMENT_WINDOW_SECS)
     };
     let emit_scan = Arc::clone(&emit_progress);
-    let frames = scan_video_frames(
+    let priority_takes = if validated_manual_ts.is_empty() {
+        Vec::new()
+    } else {
+        extract_manual_take_frames(
+            runner,
+            &video_path,
+            &frames_dir,
+            &validated_manual_ts,
+            effective_duration_sec as f64,
+            &cancel,
+        )
+        .await?
+    };
+    let scanned_frames = scan_video_frames(
         runner,
         &video_path,
         &frames_dir,
@@ -972,6 +1088,7 @@ pub async fn prepare_video_session(
         })),
     )
     .await?;
+    let frames = merge_priority_and_scanned_frames(priority_takes, scanned_frames);
 
     if download_cfg.delete_video_after_scan {
         let _ = session.delete_video_files()?;
@@ -1232,14 +1349,42 @@ pub const DEFAULT_YT_SESSION_CAPACITY: usize = 16;
 /// Subdirectory under `$APPCACHE` storing rendered thumbnail variant previews for `result` & `Edit`.
 pub const YT_RENDERED_PREVIEWS_SUBDIR: &str = "yt_previews";
 
+/// Active staged video session (local file or Step 1 YouTube preview) held in [`YtSessionStore`]
+/// until consumed by `JobKind::YtAnalyze`, explicitly discarded, or dropped on app shutdown.
+#[derive(Debug)]
+pub struct StagedLocalVideoEntry {
+    pub session: YtSessionTempDir,
+    pub staged_video_path: PathBuf,
+    pub source_url: Option<String>,
+    pub metadata: YtMetadata,
+    pub duration_sec: f64,
+    pub width: u32,
+    pub height: u32,
+    pub codec: String,
+    pub takes: Vec<TimelineTake>,
+}
+
+/// Snapshot metadata returned from [`YtSessionStore`] when validating timeline take capture.
+#[derive(Debug, Clone)]
+pub struct StagedSessionSnapshot {
+    pub staged_video_path: PathBuf,
+    pub frames_dir: PathBuf,
+    pub duration_sec: f64,
+    pub take_count: usize,
+}
+
 struct YtSessionStoreInner {
     capacity: usize,
     order: VecDeque<String>,
     sessions: HashMap<String, YtSessionContext>,
+    staged_order: VecDeque<String>,
+    staged: HashMap<String, StagedLocalVideoEntry>,
+    preview_seq: u64,
+    active_preview_cancel: Option<(u64, CancellationToken)>,
 }
 
 /// Bounded in-memory registry of active `/thumbnail` session metadata & blueprints (zero temp
-/// videos retained) serving `yt_generate_video_titles` and `Edit With AI`.
+/// videos retained post-generation) plus RAII-guarded staged video sessions for Step 1.
 #[derive(Clone)]
 pub struct YtSessionStore {
     inner: Arc<Mutex<YtSessionStoreInner>>,
@@ -1259,8 +1404,144 @@ impl YtSessionStore {
                 capacity: capacity.max(1),
                 order: VecDeque::new(),
                 sessions: HashMap::new(),
+                staged_order: VecDeque::new(),
+                staged: HashMap::new(),
+                preview_seq: 0,
+                active_preview_cancel: None,
             })),
         }
+    }
+
+    /// Starts a new cancellable Step 1 preview download, cancelling any prior in-flight download.
+    pub fn begin_preview_download(&self) -> (u64, CancellationToken) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, prev_token)) = guard.active_preview_cancel.take() {
+            prev_token.cancel();
+        }
+        guard.preview_seq = guard.preview_seq.saturating_add(1);
+        let seq = guard.preview_seq;
+        let token = CancellationToken::new();
+        guard.active_preview_cancel = Some((seq, token.clone()));
+        (seq, token)
+    }
+
+    /// Cancels any active Step 1 YouTube preview download, returning `true` if one was active.
+    pub fn cancel_preview_download(&self) -> bool {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((_, token)) = guard.active_preview_cancel.take() {
+            token.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clears the active preview download token if it still matches `seq`.
+    pub fn finish_preview_download(&self, seq: u64) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard
+            .active_preview_cancel
+            .as_ref()
+            .is_some_and(|(active_seq, _)| *active_seq == seq)
+        {
+            guard.active_preview_cancel = None;
+        }
+    }
+
+    /// Registers an active Step 1 staged video session, evicting the oldest FIFO beyond 4 entries.
+    pub fn insert_staged(&self, entry: StagedLocalVideoEntry) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let id = entry.session.session_id().to_string();
+        if guard.staged.contains_key(&id) {
+            guard.staged_order.retain(|existing| existing != &id);
+        } else {
+            while guard.staged.len() >= 4 {
+                if let Some(oldest_key) = guard.staged_order.pop_front() {
+                    // Dropping the removed StagedLocalVideoEntry triggers YtSessionTempDir::drop cleanup.
+                    guard.staged.remove(&oldest_key);
+                } else {
+                    break;
+                }
+            }
+        }
+        guard.staged_order.push_back(id.clone());
+        guard.staged.insert(id, entry);
+    }
+
+    /// Returns a lightweight snapshot of a staged local video session for take capture.
+    pub fn get_staged_snapshot(&self, session_id: &str) -> Option<StagedSessionSnapshot> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .staged
+            .get(session_id.trim())
+            .map(|entry| StagedSessionSnapshot {
+                staged_video_path: entry.staged_video_path.clone(),
+                frames_dir: entry.session.frames_dir(),
+                duration_sec: entry.duration_sec,
+                take_count: entry.takes.len(),
+            })
+    }
+
+    /// Atomically appends a captured take while enforcing the `YT_MAX_MANUAL_TAKES` cap.
+    pub fn add_staged_take(
+        &self,
+        session_id: &str,
+        take: TimelineTake,
+    ) -> Result<TimelineTake, AppError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = guard.staged.get_mut(session_id.trim()).ok_or_else(|| {
+            AppError::ErrValidation(format!(
+                "Staged video session '{session_id}' was not found or has expired"
+            ))
+        })?;
+        if entry.takes.len() >= YT_MAX_MANUAL_TAKES {
+            return Err(AppError::ErrValidation(format!(
+                "Maximum {YT_MAX_MANUAL_TAKES} timeline takes reached"
+            )));
+        }
+        entry.takes.push(take.clone());
+        Ok(take)
+    }
+
+    /// Removes a captured timeline take from a staged session and returns its preview path.
+    pub fn remove_staged_take(&self, session_id: &str, take_id: &str) -> Option<String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = guard.staged.get_mut(session_id.trim())?;
+        let pos = entry.takes.iter().position(|t| t.take_id == take_id)?;
+        Some(entry.takes.remove(pos).preview_path)
+    }
+
+    /// Moves ownership of a staged session (and its RAII [`YtSessionTempDir`]) out of the store
+    /// into `JobKind::YtAnalyze` so completion/cancel/error/drop deletes all temp artifacts.
+    pub fn take_staged(&self, session_id: &str) -> Option<StagedLocalVideoEntry> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let trimmed = session_id.trim();
+        guard.staged_order.retain(|existing| existing != trimmed);
+        guard.staged.remove(trimmed)
     }
 
     /// Inserts or updates a lightweight [`YtSessionContext`], evicting the oldest entry if full.
@@ -1312,6 +1593,512 @@ impl YtSessionStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.sessions.get(session_id.trim()).cloned()
     }
+}
+
+/// Validates a local video file (`.mp4`, `.mkv`, `.webm`, `.mov`), copies it read-only into an
+/// isolated `$APPCACHE/yt_sessions/<uuid>/media/` session (never modifying or deleting the user's
+/// original file), probes its metadata via LGPL `ffmpeg`, and registers the RAII session in `store`.
+pub async fn prepare_local_video(
+    runner: &dyn YtSidecarRunner,
+    disk_checker: &dyn DiskSpaceChecker,
+    cache_root: &Path,
+    store: &YtSessionStore,
+    source_path: &Path,
+    cancel: &CancellationToken,
+) -> Result<LocalVideoSession, AppError> {
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+    let raw_str = source_path.to_string_lossy();
+    if raw_str.trim().is_empty() || raw_str.contains('\0') {
+        return Err(AppError::ErrValidation(
+            "Local video file path must not be empty".to_string(),
+        ));
+    }
+    if !is_supported_local_video_extension(source_path) {
+        return Err(AppError::ErrValidation(
+            "Unsupported local video format. Use MP4, MKV, WebM, or MOV.".to_string(),
+        ));
+    }
+
+    let meta = fs::symlink_metadata(source_path).map_err(|err| {
+        AppError::ErrValidation(format!("Local video file could not be read: {err}"))
+    })?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() == 0 {
+        return Err(AppError::ErrValidation(
+            "Local video path must point to a non-empty regular video file".to_string(),
+        ));
+    }
+
+    let required_bytes = meta.len().saturating_add(64 * 1024 * 1024);
+    check_disk_space(disk_checker, cache_root, required_bytes)?;
+
+    // RAII guard: any probe/copy failure deletes the isolated UUID temp folder automatically.
+    let session = YtSessionTempDir::create(cache_root)?;
+    let ext = source_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_else(|| "mp4".to_string());
+    let staged_video_path = session.media_dir().join(format!("local_source.{ext}"));
+    let src_owned = source_path.to_path_buf();
+    let dst_owned = staged_video_path.clone();
+
+    tokio::task::spawn_blocking(move || fs::copy(&src_owned, &dst_owned))
+        .await
+        .map_err(|err| AppError::ErrOutputNotWritable(format!("Video staging task failed: {err}")))?
+        .map_err(|err| {
+            AppError::ErrOutputNotWritable(format!(
+                "Failed staging local video into isolated session cache: {err}"
+            ))
+        })?;
+
+    let probe = probe_video_file(runner, &staged_video_path, cancel.clone()).await?;
+    let file_name = source_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("video.{ext}"));
+    let title = source_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Local Video")
+        .to_string();
+
+    let session_id = session.session_id().to_string();
+    let staged_str = staged_video_path.to_string_lossy().into_owned();
+    let metadata = YtMetadata {
+        id: format!("local-{session_id}"),
+        title,
+        description: String::new(),
+        duration_sec: probe.duration_sec.round().max(0.0) as u64,
+        chapters: Vec::new(),
+        captions_available: false,
+        caption_languages: Vec::new(),
+        thumbnails: Vec::new(),
+    };
+
+    store.insert_staged(StagedLocalVideoEntry {
+        session,
+        staged_video_path,
+        source_url: None,
+        metadata,
+        duration_sec: probe.duration_sec,
+        width: probe.width,
+        height: probe.height,
+        codec: probe.codec.clone(),
+        takes: Vec::new(),
+    });
+
+    Ok(LocalVideoSession {
+        session_id,
+        staged_video_path: staged_str,
+        duration_sec: probe.duration_sec,
+        width: probe.width,
+        height: probe.height,
+        codec: probe.codec,
+        file_name,
+    })
+}
+
+/// Downloads a controlled `<= 720p` YouTube video-only stream (captions strictly decoupled so
+/// `HTTP 429` never aborts preview download) into `$APPCACHE/yt_sessions/<uuid>/media/`, probes
+/// it via bundled LGPL `ffmpeg`, and registers the RAII-guarded staged session in `store`.
+pub async fn prepare_youtube_video_preview(
+    runner: &dyn YtSidecarRunner,
+    disk_checker: &dyn DiskSpaceChecker,
+    cache_root: &Path,
+    store: &YtSessionStore,
+    raw_url: &str,
+    cancel: &CancellationToken,
+    on_progress: Option<Arc<dyn Fn(f32) + Send + Sync>>,
+) -> Result<LocalVideoSession, AppError> {
+    let validated = validate_youtube_url(raw_url)?;
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    let download_cfg = YtVideoDownloadConfig::default();
+    let required_bytes = download_cfg
+        .max_filesize_mb
+        .clamp(32, MAX_DOWNLOAD_FILESIZE_MB)
+        .saturating_mul(1024 * 1024);
+    check_disk_space(disk_checker, cache_root, required_bytes)?;
+
+    let metadata = fetch_metadata(runner, &validated.normalized_url).await?;
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    // RAII guard: any download/probe failure or cancel deletes the UUID dir automatically.
+    let session = YtSessionTempDir::create(cache_root)?;
+    let media_dir = session.media_dir();
+
+    if let Some(cb) = &on_progress {
+        cb(0.0);
+    }
+
+    let segments = compute_long_video_segments(metadata.duration_sec, &metadata.chapters);
+    let ffmpeg_dir = runner.ffmpeg_binary_dir();
+    let dl_args = build_download_args(
+        &validated.normalized_url,
+        &media_dir,
+        &segments,
+        download_cfg.max_height,
+        download_cfg.max_filesize_mb,
+        ffmpeg_dir.as_deref(),
+    );
+
+    let dl_progress_cb = on_progress.clone();
+    let dl_out = runner
+        .run_sidecar(
+            SidecarKind::YtDlp,
+            &dl_args,
+            SidecarRunOptions {
+                timeout: Duration::from_secs(DOWNLOAD_TIMEOUT_SECS),
+                cancel: cancel.clone(),
+                on_line: dl_progress_cb.map(|cb| {
+                    Arc::new(move |line: &str| {
+                        if let Some(frac) = parse_ytdlp_progress_line(line) {
+                            cb(frac.clamp(0.0, 0.95));
+                        }
+                    }) as Arc<dyn Fn(&str) + Send + Sync>
+                }),
+            },
+        )
+        .await?;
+
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+    if dl_out.exit_code != 0 {
+        return Err(map_ytdlp_stderr_to_error(&dl_out.stderr));
+    }
+
+    let staged_video_path = find_downloaded_video_file(&media_dir)?;
+    let (duration_sec, width, height, codec) =
+        match probe_video_file(runner, &staged_video_path, cancel.clone()).await {
+            Ok(probe) => (
+                if probe.duration_sec > 0.0 {
+                    probe.duration_sec
+                } else {
+                    metadata.duration_sec as f64
+                },
+                probe.width,
+                probe.height,
+                probe.codec,
+            ),
+            Err(AppError::ErrCancelled) => return Err(AppError::ErrCancelled),
+            Err(_) => (metadata.duration_sec as f64, 1280, 720, "mp4".to_string()),
+        };
+
+    if let Some(cb) = &on_progress {
+        cb(1.0);
+    }
+
+    let session_id = session.session_id().to_string();
+    let staged_str = staged_video_path.to_string_lossy().into_owned();
+    let file_name = metadata.title.clone();
+
+    store.insert_staged(StagedLocalVideoEntry {
+        session,
+        staged_video_path,
+        source_url: Some(validated.normalized_url),
+        metadata,
+        duration_sec,
+        width,
+        height,
+        codec: codec.clone(),
+        takes: Vec::new(),
+    });
+
+    Ok(LocalVideoSession {
+        session_id,
+        staged_video_path: staged_str,
+        duration_sec,
+        width,
+        height,
+        codec,
+        file_name,
+    })
+}
+
+/// Captures a timeline frame preview ("take") inside a staged Step 1 session via LGPL `ffmpeg`,
+/// enforcing the backend `YT_MAX_MANUAL_TAKES` (`6`) limit.
+pub async fn capture_timeline_take(
+    runner: &dyn YtSidecarRunner,
+    store: &YtSessionStore,
+    session_id: &str,
+    timestamp_sec: f64,
+    cancel: &CancellationToken,
+) -> Result<TimelineTake, AppError> {
+    if !is_safe_session_id(session_id) {
+        return Err(AppError::ErrValidation(
+            "session_id contains invalid path characters".to_string(),
+        ));
+    }
+    if !timestamp_sec.is_finite() || timestamp_sec < 0.0 {
+        return Err(AppError::ErrValidation(
+            "Timeline take timestamp must be a finite non-negative number".to_string(),
+        ));
+    }
+
+    let snapshot = store.get_staged_snapshot(session_id).ok_or_else(|| {
+        AppError::ErrValidation(format!(
+            "Staged video session '{session_id}' was not found or has expired"
+        ))
+    })?;
+    if snapshot.take_count >= YT_MAX_MANUAL_TAKES {
+        return Err(AppError::ErrValidation(format!(
+            "Maximum {YT_MAX_MANUAL_TAKES} timeline takes reached"
+        )));
+    }
+
+    let clamped_ts = if snapshot.duration_sec > 0.0 {
+        timestamp_sec.min((snapshot.duration_sec - 0.05).max(0.0))
+    } else {
+        timestamp_sec
+    };
+    let take_id = Uuid::new_v4().simple().to_string();
+    let preview_path = snapshot.frames_dir.join(format!("take_{take_id}.jpg"));
+
+    let _extracted = extract_single_frame_at_timestamp(
+        runner,
+        &snapshot.staged_video_path,
+        &preview_path,
+        clamped_ts,
+        snapshot.take_count,
+        cancel.clone(),
+    )
+    .await?;
+
+    let take = TimelineTake {
+        take_id,
+        timestamp_sec: clamped_ts,
+        preview_path: preview_path.to_string_lossy().into_owned(),
+    };
+
+    match store.add_staged_take(session_id, take) {
+        Ok(stored) => Ok(stored),
+        Err(err) => {
+            let _ = fs::remove_file(&preview_path);
+            Err(err)
+        }
+    }
+}
+
+/// Removes a captured timeline take from a staged session and deletes its preview JPEG.
+pub fn remove_timeline_take(
+    store: &YtSessionStore,
+    session_id: &str,
+    take_id: &str,
+) -> Result<bool, AppError> {
+    if !is_safe_session_id(session_id) || !is_safe_session_id(take_id) {
+        return Err(AppError::ErrValidation(
+            "Invalid session_id or take_id".to_string(),
+        ));
+    }
+    if let Some(preview_path) = store.remove_staged_take(session_id, take_id) {
+        let _ = fs::remove_file(preview_path);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+/// Immediately discards a staged Step 1 session and deletes `$APPCACHE/yt_sessions/<uuid>/`.
+pub fn discard_staged_session(store: &YtSessionStore, session_id: &str) -> Result<u64, AppError> {
+    if !is_safe_session_id(session_id) {
+        return Err(AppError::ErrValidation(
+            "session_id contains invalid path characters".to_string(),
+        ));
+    }
+    if let Some(entry) = store.take_staged(session_id) {
+        entry.session.cleanup()
+    } else {
+        Ok(0)
+    }
+}
+
+/// Prepares a staged local video entry for `process 4`, extracting/reusing priority manual
+/// timeline takes (`1..=6`), scanning automatic frames, and deleting the cached video file
+/// immediately after scanning (while RAII `Drop` cleans up the entire session dir).
+pub async fn prepare_local_video_session(
+    runner: &dyn YtSidecarRunner,
+    staged: StagedLocalVideoEntry,
+    manual_take_timestamps: &[f64],
+    scan_cfg: &YtFrameScanConfig,
+    cancel: CancellationToken,
+    on_progress: Option<YtPrepareProgressCallback>,
+) -> Result<YtPreparedSession, AppError> {
+    let StagedLocalVideoEntry {
+        session,
+        staged_video_path,
+        source_url,
+        metadata,
+        duration_sec,
+        takes,
+        ..
+    } = staged;
+
+    if cancel.is_cancelled() {
+        return Err(AppError::ErrCancelled);
+    }
+
+    let valid_ts = validate_manual_take_timestamps(manual_take_timestamps)?;
+    let media_dir = session.media_dir();
+    let frames_dir = session.frames_dir();
+
+    let emit = |stage: YtPrepareStage, stage_progress: f32, overall: f32| {
+        if let Some(cb) = &on_progress {
+            cb(YtPrepareProgress {
+                stage,
+                progress: overall.clamp(0.0, 1.0),
+                stage_progress: stage_progress.clamp(0.0, 1.0),
+            });
+        }
+    };
+
+    emit(YtPrepareStage::StagingVideo, 1.0, 0.25);
+
+    // For staged YouTube previews, fetch captions separately (best-effort, non-fatal on HTTP 429).
+    let transcript = if let Some(ref normalized_url) = source_url {
+        emit(YtPrepareStage::ExtractingContext, 0.0, 0.30);
+        let preferred_langs = YtVideoDownloadConfig::default().preferred_languages;
+        if metadata.captions_available
+            && let Some(sub_lang) =
+                select_single_caption_language(&metadata.caption_languages, &preferred_langs)
+        {
+            let cap_args = build_caption_args(normalized_url, &media_dir, &sub_lang);
+            match runner
+                .run_sidecar(
+                    SidecarKind::YtDlp,
+                    &cap_args,
+                    SidecarRunOptions {
+                        timeout: Duration::from_secs(CAPTION_TIMEOUT_SECS),
+                        cancel: cancel.clone(),
+                        on_line: None,
+                    },
+                )
+                .await
+            {
+                Ok(out) if out.exit_code == 0 => {}
+                Ok(out) => {
+                    let mapped = map_ytdlp_stderr_to_error(&out.stderr);
+                    log_backend(
+                        LogLevel::Warn,
+                        "features::thumbnail::service",
+                        Some("/thumbnail"),
+                        &format!(
+                            "Caption fetch for staged session lang='{sub_lang}' failed (exit={}); continuing without transcript: {mapped}",
+                            out.exit_code
+                        ),
+                    );
+                }
+                Err(AppError::ErrCancelled) => return Err(AppError::ErrCancelled),
+                Err(err) => {
+                    log_backend(
+                        LogLevel::Warn,
+                        "features::thumbnail::service",
+                        Some("/thumbnail"),
+                        &format!(
+                            "Caption fetch for staged session lang='{sub_lang}' errored; continuing without transcript: {err}"
+                        ),
+                    );
+                }
+            }
+            if cancel.is_cancelled() {
+                return Err(AppError::ErrCancelled);
+            }
+        }
+        let media_dir_for_captions = media_dir.clone();
+        let extracted = tokio::task::spawn_blocking(move || {
+            extract_best_transcript_from_dir(&media_dir_for_captions, &preferred_langs)
+        })
+        .await
+        .map_err(|err| {
+            AppError::ErrYtUnavailable(format!("Caption extraction task failed: {err}"))
+        })??;
+        emit(YtPrepareStage::ExtractingContext, 1.0, 0.40);
+        extracted
+    } else {
+        YtTranscript::empty()
+    };
+
+    emit(YtPrepareStage::ScanningFrames, 0.0, 0.40);
+
+    // Reuse already-captured take JPEGs when timestamps match; extract any missing ones via ffmpeg.
+    let mut priority_frames: Vec<YtExtractedFrame> = Vec::with_capacity(valid_ts.len());
+    let mut missing_ts: Vec<f64> = Vec::new();
+    for &ts in &valid_ts {
+        if let Some(existing) = takes
+            .iter()
+            .find(|t| (t.timestamp_sec - ts).abs() < 0.05 && Path::new(&t.preview_path).is_file())
+        {
+            let p = PathBuf::from(&existing.preview_path);
+            if let Ok((width, height)) = image::image_dimensions(&p) {
+                priority_frames.push(YtExtractedFrame {
+                    index: priority_frames.len(),
+                    path: p,
+                    timestamp_sec: existing.timestamp_sec,
+                    width,
+                    height,
+                    is_manual_take: true,
+                });
+                continue;
+            }
+        }
+        missing_ts.push(ts);
+    }
+
+    if !missing_ts.is_empty() {
+        let extracted = extract_manual_take_frames(
+            runner,
+            &staged_video_path,
+            &frames_dir,
+            &missing_ts,
+            duration_sec,
+            &cancel,
+        )
+        .await?;
+        priority_frames.extend(extracted);
+    }
+
+    let on_progress_scan = on_progress.clone();
+    let scanned_frames = scan_video_frames(
+        runner,
+        &staged_video_path,
+        &frames_dir,
+        duration_sec.round().max(1.0) as u64,
+        scan_cfg,
+        cancel.clone(),
+        Some(Arc::new(move |frac: f32| {
+            if let Some(cb) = &on_progress_scan {
+                let stage_p = frac.clamp(0.0, 0.95);
+                cb(YtPrepareProgress {
+                    stage: YtPrepareStage::ScanningFrames,
+                    progress: 0.40 + stage_p * 0.60,
+                    stage_progress: stage_p,
+                });
+            }
+        })),
+    )
+    .await?;
+
+    let frames = merge_priority_and_scanned_frames(priority_frames, scanned_frames);
+
+    // Delete the cached local video copy immediately after frame extraction.
+    let _ = session.delete_video_files()?;
+    emit(YtPrepareStage::ScanningFrames, 1.0, 1.0);
+
+    Ok(YtPreparedSession {
+        session,
+        metadata,
+        transcript,
+        frames,
+    })
 }
 
 /// Generates 3–5 YouTube video title candidates for a tracked `/thumbnail` session (`FR-YT-07`).
@@ -1823,6 +2610,27 @@ where
         return Err(AppError::ErrCancelled);
     }
 
+    let raw_session_id = payload
+        .options
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let raw_local_video_path = payload
+        .options
+        .get("local_video_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let manual_take_timestamps = parse_manual_takes_option(&payload.options)?;
+
+    let is_local_video = raw_local_video_path.is_some()
+        || raw_session_id
+            .as_deref()
+            .is_some_and(|id| deps.session_store.get_staged_snapshot(id).is_some());
+
     let raw_url = payload
         .options
         .get("url")
@@ -1831,7 +2639,9 @@ where
         .unwrap_or("")
         .trim()
         .to_string();
-    let _validated = validate_youtube_url(&raw_url)?;
+    if !is_local_video {
+        let _validated = validate_youtube_url(&raw_url)?;
+    }
 
     let face_path = payload
         .options
@@ -1879,25 +2689,66 @@ where
         ctx_for_prepare.report_progress(scaled, progress.stage.stage_key(), None, 0, output_count);
     });
 
-    // Always delete temporary downloaded video immediately after LGPL ffmpeg frame scanning.
-    let download_cfg = YtVideoDownloadConfig {
-        delete_video_after_scan: true,
-        ..YtVideoDownloadConfig::default()
-    };
+    let prepared = if is_local_video {
+        let staged_entry = if let Some(sid) = raw_session_id.as_deref()
+            && let Some(existing) = deps.session_store.take_staged(sid)
+        {
+            existing
+        } else if let Some(ref local_path) = raw_local_video_path {
+            ctx.report_progress(0.05, "staging_video", None, 0, output_count);
+            let staged = prepare_local_video(
+                deps.sidecar_runner.as_ref(),
+                deps.disk_checker.as_ref(),
+                &deps.cache_dir,
+                &deps.session_store,
+                local_path,
+                &cancel,
+            )
+            .await?;
+            deps.session_store
+                .take_staged(&staged.session_id)
+                .ok_or_else(|| {
+                    AppError::ErrOutputNotWritable(
+                        "Staged local video session could not be retrieved".to_string(),
+                    )
+                })?
+        } else {
+            return Err(AppError::ErrValidation(
+                "Staged local video session expired; please re-select your video file".to_string(),
+            ));
+        };
 
-    let prepared = prepare_video_session(
-        deps.sidecar_runner.as_ref(),
-        deps.disk_checker.as_ref(),
-        &deps.cache_dir,
-        &raw_url,
-        YtPrepareOptions {
-            download: download_cfg,
-            cancel: cancel.clone(),
-            on_progress: Some(on_prepare),
-            ..YtPrepareOptions::default()
-        },
-    )
-    .await?;
+        prepare_local_video_session(
+            deps.sidecar_runner.as_ref(),
+            staged_entry,
+            &manual_take_timestamps,
+            &YtFrameScanConfig::default(),
+            cancel.clone(),
+            Some(on_prepare),
+        )
+        .await?
+    } else {
+        // Always delete temporary downloaded video immediately after LGPL ffmpeg frame scanning.
+        let download_cfg = YtVideoDownloadConfig {
+            delete_video_after_scan: true,
+            ..YtVideoDownloadConfig::default()
+        };
+
+        prepare_video_session(
+            deps.sidecar_runner.as_ref(),
+            deps.disk_checker.as_ref(),
+            &deps.cache_dir,
+            &raw_url,
+            YtPrepareOptions {
+                download: download_cfg,
+                manual_take_timestamps,
+                cancel: cancel.clone(),
+                on_progress: Some(on_prepare),
+                ..YtPrepareOptions::default()
+            },
+        )
+        .await?
+    };
 
     let session_id = prepared.session_id().to_string();
     let mut warnings: Vec<String> = Vec::new();
@@ -2163,4 +3014,24 @@ where
         Value::Array(warnings.into_iter().map(Value::String).collect()),
     );
     Ok(Some(result_map))
+}
+
+/// Extracts and validates optional `options.manual_take_timestamps` (`Vec<f64>`, capped at `6`).
+pub fn parse_manual_takes_option(options: &Map<String, Value>) -> Result<Vec<f64>, AppError> {
+    let Some(raw_val) = options.get("manual_take_timestamps") else {
+        return Ok(Vec::new());
+    };
+    let arr = raw_val.as_array().ok_or_else(|| {
+        AppError::ErrValidation("manual_take_timestamps must be an array of numbers".to_string())
+    })?;
+    let mut parsed = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let ts = entry.as_f64().ok_or_else(|| {
+            AppError::ErrValidation(
+                "Each manual_take_timestamps entry must be a finite number".to_string(),
+            )
+        })?;
+        parsed.push(ts);
+    }
+    validate_manual_take_timestamps(&parsed)
 }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { resolve } from "$app/paths";
   import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
+  import CameraIcon from "@lucide/svelte/icons/camera";
   import InfoIcon from "@lucide/svelte/icons/info";
   import MinusIcon from "@lucide/svelte/icons/minus";
   import PlusIcon from "@lucide/svelte/icons/plus";
@@ -14,6 +15,7 @@
   import {
     THUMBNAIL_MAX_COUNT,
     THUMBNAIL_MIN_COUNT,
+    type LocalVideoSession,
     type ThumbnailFaceFile,
     type YtMetadata,
   } from "$lib/types/thumbnail";
@@ -24,6 +26,8 @@
     outputCount: number;
     hasVlmModel: boolean;
     metadata: YtMetadata | null;
+    localVideo?: LocalVideoSession | null;
+    timelineTakeCount?: number;
     faceFile: ThumbnailFaceFile | null;
     disabled?: boolean;
     onInstructionsChange: (value: string) => void;
@@ -38,6 +42,8 @@
     outputCount,
     hasVlmModel,
     metadata,
+    localVideo = null,
+    timelineTakeCount = 0,
     faceFile,
     disabled = false,
     onInstructionsChange,
@@ -67,14 +73,22 @@
 
   <form onsubmit={handleSubmit} class="flex flex-col gap-4">
     <Card.Content class="flex flex-col gap-4">
-      {#if metadata || faceFile}
+      {#if metadata || localVideo || timelineTakeCount > 0 || faceFile}
         <div class="flex flex-wrap items-center gap-2 text-xs">
-          {#if metadata}
+          {#if localVideo || metadata}
             <span
               class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 font-medium text-foreground"
             >
               <VideoIcon class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              <span class="truncate">{metadata.title}</span>
+              <span class="truncate">{localVideo ? localVideo.file_name : metadata?.title}</span>
+            </span>
+          {/if}
+          {#if timelineTakeCount > 0}
+            <span
+              class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 font-medium text-foreground tabular-nums"
+            >
+              <CameraIcon class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+              <span>{m.tools_thumbnail_timeline_takes_badge({ count: timelineTakeCount })}</span>
             </span>
           {/if}
           {#if faceFile}

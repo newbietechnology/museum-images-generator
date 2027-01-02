@@ -322,6 +322,7 @@ fn create_scored_frames(dir: &Path, count: usize) -> Vec<YtScoredFrame> {
                 faces: Vec::new(),
                 face_score: 0.7,
                 composite_score: 0.85 - (i as f32 * 0.05),
+                is_manual_take: false,
             }
         })
         .collect()

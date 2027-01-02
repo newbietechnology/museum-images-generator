@@ -164,10 +164,37 @@ impl YtTranscript {
     }
 }
 
-/// Progress stages emitted during `M4-BE-02` media preparation (`job://progress` aligned).
+/// Maximum manual timeline frame captures ("takes") allowed per Step 1 `Video Edit` session.
+pub const YT_MAX_MANUAL_TAKES: usize = 6;
+
+/// Supported local video file extensions for Step 1 `Video Edit` Drag & Drop / Browse.
+pub const YT_LOCAL_VIDEO_EXTENSIONS: [&str; 4] = ["mp4", "mkv", "webm", "mov"];
+
+/// Staged local video session returned by `yt_prepare_local_video` (`FR-YT-01`, `FR-YT-02`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocalVideoSession {
+    pub session_id: String,
+    pub staged_video_path: String,
+    pub duration_sec: f64,
+    pub width: u32,
+    pub height: u32,
+    pub codec: String,
+    pub file_name: String,
+}
+
+/// Manual frame capture ("take") created in Step 1 `Video Edit` (`1..=6` per session).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimelineTake {
+    pub take_id: String,
+    pub timestamp_sec: f64,
+    pub preview_path: String,
+}
+
+/// Progress stages emitted during `M4-BE-02` / `M4-BE-03` media preparation (`job://progress` aligned).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum YtPrepareStage {
+    StagingVideo,
     DownloadingVideo,
     ExtractingContext,
     ScanningFrames,
@@ -177,6 +204,7 @@ impl YtPrepareStage {
     /// Returns the PRD stage key matching `docs/prd/backend/ipc-commands-and-events.md`.
     pub fn stage_key(self) -> &'static str {
         match self {
+            Self::StagingVideo => "staging_video",
             Self::DownloadingVideo => "downloading_video",
             Self::ExtractingContext => "extracting_context",
             Self::ScanningFrames => "scanning_frames",
@@ -200,6 +228,8 @@ pub struct YtExtractedFrame {
     pub timestamp_sec: f64,
     pub width: u32,
     pub height: u32,
+    #[serde(default)]
+    pub is_manual_take: bool,
 }
 
 /// Configuration for controlled `<= 720p` video & captions download (`FR-YT-02`).
@@ -300,6 +330,8 @@ pub struct YtScoredFrame {
     pub faces: Vec<YtFaceBox>,
     pub face_score: f32,
     pub composite_score: f32,
+    #[serde(default)]
+    pub is_manual_take: bool,
 }
 
 /// Configuration controlling local heuristic & `YuNet` frame scoring (`FR-YT-03`).

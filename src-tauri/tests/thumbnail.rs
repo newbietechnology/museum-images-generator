@@ -1,27 +1,32 @@
 use image::{ImageFormat, Rgb, RgbImage};
+use museum_image_generator_lib::commands::thumbnail::validate_yt_analyze_payload;
 use museum_image_generator_lib::features::thumbnail::captions::{
     MAX_TRANSCRIPT_CHARS, extract_best_transcript_from_dir, parse_srt_cues, parse_vtt_cues,
 };
 use museum_image_generator_lib::features::thumbnail::dto::{
-    YtChapter, YtFrameScanConfig, YtPrepareProgress, YtPrepareStage, YtThumbnailQuality,
-    YtThumbnailVariant, YtTranscriptSource,
+    YT_MAX_MANUAL_TAKES, YtChapter, YtFrameScanConfig, YtPrepareProgress, YtPrepareStage,
+    YtThumbnailQuality, YtThumbnailVariant, YtTranscriptSource,
 };
 use museum_image_generator_lib::features::thumbnail::frames::{
-    build_ffmpeg_scan_args, compute_frame_scan_plan, parse_ffmpeg_progress_out_time_sec,
-    parse_ffmpeg_showinfo_pts_time, scan_video_frames,
+    build_ffmpeg_scan_args, compute_frame_scan_plan, parse_ffmpeg_probe_output,
+    parse_ffmpeg_progress_out_time_sec, parse_ffmpeg_showinfo_pts_time, scan_video_frames,
 };
 use museum_image_generator_lib::features::thumbnail::service::{
     DownloadedThumbnail, LONG_VIDEO_THRESHOLD_SECS, OfficialThumbnailDownloader, YtPrepareOptions,
-    compute_long_video_segments, download_official_thumbnail, fetch_metadata,
-    is_allowed_youtube_thumbnail_url, parse_ytdlp_metadata_json, prepare_video_session,
-    validate_youtube_url,
+    YtSessionStore, capture_timeline_take, compute_long_video_segments, discard_staged_session,
+    download_official_thumbnail, fetch_metadata, is_allowed_youtube_thumbnail_url,
+    is_supported_local_video_extension, parse_ytdlp_metadata_json, prepare_local_video,
+    prepare_local_video_session, prepare_video_session, prepare_youtube_video_preview,
+    remove_timeline_take, validate_manual_take_timestamps, validate_youtube_url,
 };
 use museum_image_generator_lib::model::error::AppError;
+use museum_image_generator_lib::model::job::JobPayload;
 use museum_image_generator_lib::services::model_manager::download::DiskSpaceChecker;
 use museum_image_generator_lib::services::sidecar_yt::{
     SidecarKind, SidecarOutput, SidecarRunOptions, YT_SESSIONS_SUBDIR, YtSidecarRunner,
     run_binary_with_options,
 };
+use serde_json::{Map, Value};
 use std::fs;
 use std::future::Future;
 use std::io::Cursor;
@@ -1190,4 +1195,341 @@ async fn real_bundled_lgpl_ffmpeg_scans_synthetic_video_offline() {
     assert!(frames[0].path.exists());
 
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn local_video_extension_and_manual_takes_validation_enforces_constraints() {
+    assert!(is_supported_local_video_extension(Path::new("clip.mp4")));
+    assert!(is_supported_local_video_extension(Path::new("CLIP.MKV")));
+    assert!(is_supported_local_video_extension(Path::new("demo.webm")));
+    assert!(is_supported_local_video_extension(Path::new("movie.mov")));
+    assert!(!is_supported_local_video_extension(Path::new("photo.png")));
+    assert!(!is_supported_local_video_extension(Path::new("notes.txt")));
+
+    let parsed = parse_ffmpeg_probe_output(
+        "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'sample.mp4':\n  Duration: 00:02:15.50, start: 0.000000\n  Stream #0:0[0x1]: Video: h264 (High), yuv420p, 1920x1080 [SAR 1:1], 30 fps\n",
+    )
+    .expect("valid ffmpeg stderr must parse");
+    assert!((parsed.duration_sec - 135.5).abs() < 0.05);
+    assert_eq!((parsed.width, parsed.height), (1920, 1080));
+    assert_eq!(parsed.codec, "h264");
+
+    assert!(parse_ffmpeg_probe_output("Invalid data found when processing input").is_err());
+
+    let ok_takes = validate_manual_take_timestamps(&[1.2, 5.0, 10.5, 15.0, 20.0, 25.0])
+        .expect("6 takes allowed");
+    assert_eq!(ok_takes.len(), YT_MAX_MANUAL_TAKES);
+
+    assert!(
+        validate_manual_take_timestamps(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]).is_err(),
+        "7th take must be rejected"
+    );
+    assert!(validate_manual_take_timestamps(&[-0.5]).is_err());
+    assert!(validate_manual_take_timestamps(&[f64::NAN]).is_err());
+}
+
+#[test]
+fn validate_yt_analyze_payload_accepts_local_video_and_caps_takes_at_6() {
+    let mut opts = Map::new();
+    opts.insert(
+        "local_video_path".to_string(),
+        Value::String("C:/cache/yt_sessions/abc/media/local_source.mp4".to_string()),
+    );
+    opts.insert(
+        "session_id".to_string(),
+        Value::String("session-123".to_string()),
+    );
+    opts.insert(
+        "manual_take_timestamps".to_string(),
+        Value::Array(vec![Value::from(1.5), Value::from(4.2)]),
+    );
+    let payload = JobPayload {
+        inputs: vec!["C:/cache/yt_sessions/abc/media/local_source.mp4".to_string()],
+        output_dir: None,
+        options: opts.clone(),
+    };
+    validate_yt_analyze_payload(&payload).expect("local video payload with 2 takes must validate");
+
+    let mut too_many = opts;
+    too_many.insert(
+        "manual_take_timestamps".to_string(),
+        Value::Array((0..7).map(|n| Value::from(n as f64)).collect()),
+    );
+    let bad_payload = JobPayload {
+        inputs: vec!["C:/cache/yt_sessions/abc/media/local_source.mp4".to_string()],
+        output_dir: None,
+        options: too_many,
+    };
+    assert!(matches!(
+        validate_yt_analyze_payload(&bad_payload),
+        Err(AppError::ErrValidation(_))
+    ));
+}
+
+#[tokio::test]
+async fn local_video_staging_max_6_takes_priority_handoff_and_auto_cleanup() {
+    let ffmpeg_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("binaries")
+        .join("ffmpeg-x86_64-pc-windows-msvc.exe");
+    if !ffmpeg_path.is_file() {
+        return;
+    }
+
+    let source_dir = make_temp_dir("mig-local-video-src");
+    let cache_root = make_temp_dir("mig-local-video-cache");
+    let source_video = source_dir.join("creator_clip.mp4");
+
+    let gen_args = vec![
+        "-y".to_string(),
+        "-f".to_string(),
+        "lavfi".to_string(),
+        "-i".to_string(),
+        "testsrc2=size=320x180:rate=10:duration=4".to_string(),
+        "-c:v".to_string(),
+        "mpeg4".to_string(),
+        "-q:v".to_string(),
+        "5".to_string(),
+        source_video.to_string_lossy().into_owned(),
+    ];
+    let gen_out = run_binary_with_options(&ffmpeg_path, &gen_args, SidecarRunOptions::default())
+        .expect("generate synthetic local video");
+    assert_eq!(
+        gen_out.exit_code, 0,
+        "ffmpeg gen failed: {}",
+        gen_out.stderr
+    );
+    let original_bytes = fs::read(&source_video).expect("read original source video");
+
+    let runner = DirectFfmpegRunner { ffmpeg_path };
+    let disk = FixedDiskChecker {
+        available_bytes: 2 * 1024 * 1024 * 1024,
+    };
+    let store = YtSessionStore::default();
+    let cancel = CancellationToken::new();
+
+    // Unsupported extension rejected without leaving cache artifacts.
+    let bad_path = source_dir.join("not_video.txt");
+    fs::write(&bad_path, b"hello").expect("write txt");
+    assert!(matches!(
+        prepare_local_video(&runner, &disk, &cache_root, &store, &bad_path, &cancel).await,
+        Err(AppError::ErrValidation(_))
+    ));
+
+    // Valid local video staged into isolated $APPCACHE/yt_sessions/<uuid>/.
+    let staged = prepare_local_video(&runner, &disk, &cache_root, &store, &source_video, &cancel)
+        .await
+        .expect("prepare_local_video must succeed");
+    assert_eq!(staged.file_name, "creator_clip.mp4");
+    assert_eq!((staged.width, staged.height), (320, 180));
+    assert!(staged.duration_sec >= 3.0);
+    let staged_file = PathBuf::from(&staged.staged_video_path);
+    assert!(staged_file.exists());
+    assert!(staged_file.starts_with(cache_root.join(YT_SESSIONS_SUBDIR)));
+
+    // Capture 6 timeline takes, verify 7th is rejected, remove one, capture replacement.
+    let mut takes = Vec::new();
+    for i in 0..YT_MAX_MANUAL_TAKES {
+        let ts = 0.4 + (i as f64) * 0.5;
+        let take = capture_timeline_take(&runner, &store, &staged.session_id, ts, &cancel)
+            .await
+            .expect("capture take within limit");
+        assert!(Path::new(&take.preview_path).exists());
+        takes.push(take);
+    }
+    assert!(matches!(
+        capture_timeline_take(&runner, &store, &staged.session_id, 3.5, &cancel).await,
+        Err(AppError::ErrValidation(_))
+    ));
+
+    let removed_take = takes.pop().expect("pop 6th take");
+    assert!(
+        remove_timeline_take(&store, &staged.session_id, &removed_take.take_id)
+            .expect("remove take")
+    );
+    assert!(!Path::new(&removed_take.preview_path).exists());
+
+    let replacement = capture_timeline_take(&runner, &store, &staged.session_id, 3.2, &cancel)
+        .await
+        .expect("6th take succeeds again after removing one");
+    takes.push(replacement);
+
+    // Prepare local session for process 4 -> priority takes prepended + cached video deleted + session dir cleaned on Drop.
+    let session_root;
+    {
+        let entry = store
+            .take_staged(&staged.session_id)
+            .expect("staged session must be in store");
+        let requested_ts: Vec<f64> = takes.iter().map(|t| t.timestamp_sec).collect();
+        let prepared = prepare_local_video_session(
+            &runner,
+            entry,
+            &requested_ts,
+            &YtFrameScanConfig::default(),
+            cancel.clone(),
+            None,
+        )
+        .await
+        .expect("prepare_local_video_session must succeed");
+
+        session_root = prepared.session_root_dir().to_path_buf();
+        assert!(
+            !staged_file.exists(),
+            "cached staged video must be deleted after scan"
+        );
+        let manual_count = prepared.frames.iter().filter(|f| f.is_manual_take).count();
+        assert_eq!(manual_count, YT_MAX_MANUAL_TAKES);
+        assert!(prepared.frames[0].is_manual_take);
+    }
+
+    assert!(
+        !session_root.exists(),
+        "dropping YtPreparedSession must delete entire UUID temp dir"
+    );
+
+    // User's original local video file must remain untouched!
+    assert!(source_video.exists());
+    assert_eq!(
+        fs::read(&source_video).expect("re-read source video"),
+        original_bytes
+    );
+
+    // Also test explicit discard_staged_session cleanup.
+    let staged2 = prepare_local_video(&runner, &disk, &cache_root, &store, &source_video, &cancel)
+        .await
+        .expect("second prepare_local_video");
+    let staged2_dir = cache_root
+        .join(YT_SESSIONS_SUBDIR)
+        .join(&staged2.session_id);
+    assert!(staged2_dir.exists());
+    let freed = discard_staged_session(&store, &staged2.session_id).expect("discard staged");
+    assert!(freed > 0);
+    assert!(!staged2_dir.exists());
+    assert!(
+        source_video.exists(),
+        "discard must never touch user's original source file"
+    );
+
+    let _ = fs::remove_dir_all(&source_dir);
+    let _ = fs::remove_dir_all(&cache_root);
+}
+
+#[tokio::test]
+async fn prepare_youtube_video_preview_downloads_video_only_supports_cancel_and_reuses_in_process4()
+{
+    let cache_root = make_temp_dir("mig-yt-preview-stage");
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let runner = PipelineMockRunner {
+        mode: MockPipelineMode::Success,
+        metadata_json: r#"{
+            "id": "dQw4w9WgXcQ",
+            "title": "Museum Preview Demo",
+            "description": "Guided tour",
+            "duration": 45,
+            "subtitles": { "en": [{ "ext": "vtt" }] }
+        }"#
+        .to_string(),
+        calls: Arc::clone(&calls),
+    };
+    let disk = FixedDiskChecker {
+        available_bytes: 2 * 1024 * 1024 * 1024,
+    };
+    let store = YtSessionStore::default();
+
+    // Verify begin_preview_download cancels prior token and cancel_preview_download works.
+    let (_seq1, tok1) = store.begin_preview_download();
+    let (seq2, tok2) = store.begin_preview_download();
+    assert!(
+        tok1.is_cancelled(),
+        "starting a new download must cancel prior token"
+    );
+    assert!(!tok2.is_cancelled());
+    assert!(store.cancel_preview_download());
+    assert!(tok2.is_cancelled());
+    store.finish_preview_download(seq2);
+
+    // Pre-cancelled download returns ErrCancelled with zero leftover session dirs.
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    let cancel_err = prepare_youtube_video_preview(
+        &runner,
+        &disk,
+        &cache_root,
+        &store,
+        "https://youtu.be/dQw4w9WgXcQ",
+        &cancelled,
+        None,
+    )
+    .await
+    .expect_err("cancelled preview download must fail with ErrCancelled");
+    assert_eq!(cancel_err, AppError::ErrCancelled);
+
+    // Successful Step 1 YouTube preview download (video-only, no --write-subs).
+    let progress_log = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let progress_cb = Arc::clone(&progress_log);
+    let active_cancel = CancellationToken::new();
+    let staged = prepare_youtube_video_preview(
+        &runner,
+        &disk,
+        &cache_root,
+        &store,
+        "https://youtu.be/dQw4w9WgXcQ",
+        &active_cancel,
+        Some(Arc::new(move |p| {
+            progress_cb.lock().expect("lock progress").push(p);
+        })),
+    )
+    .await
+    .expect("prepare_youtube_video_preview must succeed");
+
+    assert_eq!(staged.file_name, "Museum Preview Demo");
+    assert!(Path::new(&staged.staged_video_path).exists());
+    assert!(
+        !progress_log.lock().expect("lock progress").is_empty(),
+        "preview download must emit progress"
+    );
+
+    // Confirm Step 1 preview download NEVER bundled --write-subs or --write-auto-subs.
+    {
+        let recorded = calls.lock().expect("lock calls");
+        let has_subs_flag = recorded.iter().any(|(kind, args)| {
+            *kind == SidecarKind::YtDlp
+                && args
+                    .iter()
+                    .any(|a| a == "--write-subs" || a == "--write-auto-subs")
+        });
+        assert!(
+            !has_subs_flag,
+            "yt_prepare_youtube_video must keep captions strictly decoupled"
+        );
+    }
+
+    // Reuse staged YouTube session in process 4 -> fetches captions separately and auto-cleans on Drop.
+    let session_root;
+    {
+        let entry = store
+            .take_staged(&staged.session_id)
+            .expect("staged YouTube preview session must exist in store");
+        let prepared = prepare_local_video_session(
+            &runner,
+            entry,
+            &[],
+            &YtFrameScanConfig::default(),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .expect("reusing staged YouTube session must succeed");
+        session_root = prepared.session_root_dir().to_path_buf();
+        assert_eq!(prepared.transcript.source, YtTranscriptSource::Captions);
+        assert!(
+            !Path::new(&staged.staged_video_path).exists(),
+            "cached YouTube video must be deleted after frame scan"
+        );
+    }
+    assert!(
+        !session_root.exists(),
+        "dropping YtPreparedSession must clean entire UUID temp dir"
+    );
+
+    let _ = fs::remove_dir_all(&cache_root);
 }

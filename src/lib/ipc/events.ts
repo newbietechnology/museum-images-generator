@@ -65,6 +65,26 @@ export function listenModelManifestUpdated(
   );
 }
 
+export interface YtPreviewDownloadProgressEvent {
+  readonly url: string;
+  readonly progress: number;
+}
+
+export const YT_PREVIEW_DOWNLOAD_PROGRESS_EVENT =
+  "yt://preview-download-progress" as const;
+
+/**
+ * Subscribes to Rust `yt://preview-download-progress` events during Step 1 YouTube preview download.
+ */
+export function listenYtPreviewDownloadProgress(
+  handler: (event: YtPreviewDownloadProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return safeListen<YtPreviewDownloadProgressEvent>(
+    YT_PREVIEW_DOWNLOAD_PROGRESS_EVENT,
+    handler,
+  );
+}
+
 /**
  * Subscribes to Rust `runtime://download-progress` events.
  * Returns a safe no-op cleanup function outside the Tauri runtime.

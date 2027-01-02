@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import ThumbnailPage from "../../routes/thumbnail/+page.svelte";
 import { setLocale } from "$lib/paraglide/runtime";
@@ -68,6 +68,31 @@ function makeModel(overrides: Partial<ModelInfo>): ModelInfo {
   };
 }
 
+const SAMPLE_YT_PREVIEW = {
+  session_id: "sess-yt-preview-1",
+  staged_video_path: "C:\\cache\\yt_sessions\\sess-yt-preview-1\\media\\video.mp4",
+  duration_sec: 754,
+  width: 1280,
+  height: 720,
+  codec: "h264",
+  file_name: "Inside the Modern Museum Restoration Lab",
+};
+
+async function completeStep1YoutubeVideoEdit(url: string): Promise<void> {
+  await fireEvent.input(screen.getByLabelText("YouTube Video URL"), {
+    target: { value: url },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Fetch Video" }));
+  await waitFor(() => {
+    expect(screen.getByTestId("video-edit-player")).toBeInTheDocument();
+  });
+  await fireEvent.click(screen.getByTestId("timeline-take-button"));
+  await waitFor(() => {
+    expect(screen.getAllByTestId("timeline-take-card")).toHaveLength(1);
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+}
+
 describe("/thumbnail route", () => {
   let unsubscribeJobs: (() => void) | null = null;
 
@@ -94,6 +119,9 @@ describe("/thumbnail route", () => {
     mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
       if (cmd === "yt_fetch_metadata") {
         return Promise.resolve(SAMPLE_METADATA);
+      }
+      if (cmd === "yt_prepare_youtube_video") {
+        return Promise.resolve(SAMPLE_YT_PREVIEW);
       }
       if (cmd === "yt_download_official_thumbnail") {
         const req = args as { quality: string; outputDir: string };
@@ -136,7 +164,9 @@ describe("/thumbnail route", () => {
     expect(
       screen.getByText("Inside the Modern Museum Restoration Lab"),
     ).toBeInTheDocument();
-    expect(screen.getByText("12:34")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("thumbnail-video-metadata")).getByText("12:34"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Captions available")).toBeInTheDocument();
     expect(screen.getByText("2 chapters")).toBeInTheDocument();
 
@@ -176,6 +206,19 @@ describe("/thumbnail route", () => {
       if (cmd === "yt_fetch_metadata") {
         return Promise.resolve(SAMPLE_METADATA);
       }
+      if (cmd === "yt_prepare_youtube_video") {
+        return Promise.resolve(SAMPLE_YT_PREVIEW);
+      }
+      if (cmd === "yt_capture_timeline_take") {
+        return Promise.resolve({
+          take_id: "take-yt-1",
+          timestamp_sec: 0,
+          preview_path: "C:\\cache\\yt_sessions\\sess-yt-preview-1\\frames\\take_1.jpg",
+        });
+      }
+      if (cmd === "yt_cancel_preview_download") {
+        return Promise.resolve(false);
+      }
       if (cmd === "get_image_info") {
         return Promise.resolve({
           width: 800,
@@ -210,9 +253,27 @@ describe("/thumbnail route", () => {
 
     render(ThumbnailPage);
 
-    // process 1: URL -> Continue (auto-fetches metadata)
+    // process 1: Continue before Fetch & Take is blocked with inline warning
     await fireEvent.input(screen.getByLabelText("YouTube Video URL"), {
       target: { value: "https://www.youtube.com/watch?v=dQw4w9WgXcQ" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByTestId("video-edit-continue-warning")).toBeInTheDocument();
+
+    // Fetch Video -> auto-downloads preview <video> -> Continue still blocked until >=1 take
+    await fireEvent.click(screen.getByRole("button", { name: "Fetch Video" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("video-edit-player")).toBeInTheDocument();
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByTestId("video-edit-continue-warning")).toHaveTextContent(
+      /Capture at least 1 frame/i,
+    );
+
+    // Capture 1 take -> Continue advances to Step 2
+    await fireEvent.click(screen.getByTestId("timeline-take-button"));
+    await waitFor(() => {
+      expect(screen.getAllByTestId("timeline-take-card")).toHaveLength(1);
     });
     await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 
@@ -261,6 +322,8 @@ describe("/thumbnail route", () => {
         inputs: ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
         options: {
           url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+          session_id: "sess-yt-preview-1",
+          manual_take_timestamps: [0],
           face_path: "C:\\faces\\creator.png",
           instructions: "High contrast museum reveal",
           output_count: 6,
@@ -368,6 +431,16 @@ describe("/thumbnail route", () => {
       if (cmd === "yt_fetch_metadata") {
         return Promise.resolve(SAMPLE_METADATA);
       }
+      if (cmd === "yt_prepare_youtube_video") {
+        return Promise.resolve(SAMPLE_YT_PREVIEW);
+      }
+      if (cmd === "yt_capture_timeline_take") {
+        return Promise.resolve({
+          take_id: "take-yt-cancel-1",
+          timestamp_sec: 0,
+          preview_path: "C:\\cache\\yt_sessions\\sess-yt-preview-1\\frames\\take_1.jpg",
+        });
+      }
       if (cmd === "enqueue_job") {
         return Promise.resolve({ job_id: "yt-job-cancel" });
       }
@@ -379,10 +452,7 @@ describe("/thumbnail route", () => {
 
     render(ThumbnailPage);
 
-    await fireEvent.input(screen.getByLabelText("YouTube Video URL"), {
-      target: { value: "https://youtu.be/dQw4w9WgXcQ" },
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await completeStep1YoutubeVideoEdit("https://youtu.be/dQw4w9WgXcQ");
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Skip" })).toBeInTheDocument();
@@ -426,6 +496,16 @@ describe("/thumbnail route", () => {
       if (cmd === "yt_fetch_metadata") {
         return Promise.resolve(SAMPLE_METADATA);
       }
+      if (cmd === "yt_prepare_youtube_video") {
+        return Promise.resolve(SAMPLE_YT_PREVIEW);
+      }
+      if (cmd === "yt_capture_timeline_take") {
+        return Promise.resolve({
+          take_id: "take-yt-retry-1",
+          timestamp_sec: 0,
+          preview_path: "C:\\cache\\yt_sessions\\sess-yt-preview-1\\frames\\take_1.jpg",
+        });
+      }
       if (cmd === "enqueue_job") {
         attempt += 1;
         return Promise.resolve({ job_id: `yt-job-retry-${attempt}` });
@@ -435,10 +515,7 @@ describe("/thumbnail route", () => {
 
     render(ThumbnailPage);
 
-    await fireEvent.input(screen.getByLabelText("YouTube Video URL"), {
-      target: { value: "https://youtu.be/dQw4w9WgXcQ" },
-    });
-    await fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await completeStep1YoutubeVideoEdit("https://youtu.be/dQw4w9WgXcQ");
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Skip" })).toBeInTheDocument();
     });

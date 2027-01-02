@@ -155,6 +155,12 @@ pub fn run() {
             commands::thumbnail::yt_fetch_metadata,
             commands::thumbnail::yt_download_official_thumbnail,
             commands::thumbnail::yt_generate_video_titles,
+            commands::thumbnail::yt_prepare_local_video,
+            commands::thumbnail::yt_prepare_youtube_video,
+            commands::thumbnail::yt_cancel_preview_download,
+            commands::thumbnail::yt_capture_timeline_take,
+            commands::thumbnail::yt_remove_timeline_take,
+            commands::thumbnail::yt_discard_staged_session,
             commands::thumbnail::update_ytdlp
         ])
         .run(tauri::generate_context!())

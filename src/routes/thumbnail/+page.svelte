@@ -41,6 +41,7 @@
       {:else}
         <ThumbnailStepper
           step={workspace.wizardStep}
+          sourceMode={workspace.sourceMode}
           url={workspace.urlInput}
           urlTouched={workspace.urlTouched}
           urlValidation={workspace.urlValidation}
@@ -50,6 +51,18 @@
           downloadingQuality={workspace.downloadingQuality}
           officialSavedPath={workspace.officialSavedPath}
           officialError={workspace.officialError}
+          localVideo={workspace.localVideo}
+          localVideoPreviewSrc={workspace.localVideoPreviewSrc}
+          isStagingLocalVideo={workspace.isStagingLocalVideo}
+          localVideoError={workspace.localVideoError}
+          youtubeVideo={workspace.youtubeVideo}
+          youtubeVideoPreviewSrc={workspace.youtubeVideoPreviewSrc}
+          isDownloadingYoutubePreview={workspace.isDownloadingYoutubePreview}
+          youtubePreviewProgress={workspace.youtubePreviewProgress}
+          youtubePreviewError={workspace.youtubePreviewError}
+          timelineTakes={workspace.timelineTakes}
+          isCapturingTake={workspace.isCapturingTake}
+          continueGateWarning={workspace.continueGateWarning}
           faceFile={workspace.faceFile}
           faceSkippedCount={workspace.faceSkippedCount}
           hasRemoveBgModel={workspace.hasRemoveBgModel}
@@ -62,9 +75,16 @@
           jobError={workspace.jobError}
           emptyResultWarning={workspace.emptyResultWarning}
           onSelectStep={workspace.goToStep}
+          onSourceModeChange={workspace.setSourceMode}
           onUrlChange={workspace.setUrl}
           onUrlBlur={workspace.markUrlTouched}
           onFetchMetadata={workspace.fetchVideoMetadata}
+          onCancelYoutubePreview={workspace.cancelYoutubePreviewDownload}
+          onRetryYoutubePreview={workspace.retryYoutubePreviewDownload}
+          onLocalVideoSelected={workspace.selectLocalVideoFiles}
+          onClearLocalVideo={workspace.clearLocalVideo}
+          onCaptureTake={workspace.captureTimelineTake}
+          onRemoveTake={workspace.removeTimelineTake}
           onContinueFromUrl={workspace.continueFromUrl}
           onDownloadOfficial={workspace.downloadOfficialThumbnail}
           onRevealPath={workspace.revealSavedPath}

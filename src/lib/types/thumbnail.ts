@@ -145,7 +145,27 @@ export interface YtMetadata {
   readonly thumbnails: YtThumbnailVariant[];
 }
 
+export type ThumbnailVideoSourceMode = "youtube" | "local";
+
+export interface LocalVideoSession {
+  readonly session_id: string;
+  readonly staged_video_path: string;
+  readonly duration_sec: number;
+  readonly width: number;
+  readonly height: number;
+  readonly codec: string;
+  readonly file_name: string;
+}
+
+export interface TimelineTake {
+  readonly take_id: string;
+  readonly timestamp_sec: number;
+  readonly preview_path: string;
+  readonly preview_src?: string;
+}
+
 export type ThumbnailAnalyzeStage =
+  | "staging_video"
   | "downloading_video"
   | "scanning_frames"
   | "extracting_context"
@@ -164,7 +184,10 @@ export interface ThumbnailFaceFile {
 }
 
 export interface ThumbnailAnalyzeOptions {
-  readonly url: string;
+  readonly url?: string | null;
+  readonly session_id?: string | null;
+  readonly local_video_path?: string | null;
+  readonly manual_take_timestamps?: readonly number[];
   readonly face_path: string | null;
   readonly instructions: string;
   readonly output_count: number;
@@ -335,6 +358,16 @@ export interface ThumbnailAnalyzeJobResult {
 export const THUMBNAIL_MIN_COUNT = 1;
 export const THUMBNAIL_MAX_COUNT = 10;
 export const THUMBNAIL_DEFAULT_COUNT = 5;
+export const THUMBNAIL_MAX_TIMELINE_TAKES = 6;
+
+export const THUMBNAIL_LOCAL_VIDEO_EXTENSIONS: readonly string[] = [
+  "mp4",
+  "mkv",
+  "webm",
+  "mov",
+] as const;
+
+export const THUMBNAIL_LOCAL_VIDEO_FORMAT_LABELS = "MP4, MKV, WebM, MOV" as const;
 
 export const THUMBNAIL_FACE_EXTENSIONS: readonly string[] = [
   "jpg",

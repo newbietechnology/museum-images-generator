@@ -42,7 +42,12 @@ import type {
   PartialAppSettings,
   ThemeMode,
 } from "$lib/types/settings";
-import type { YtMetadata, YtThumbnailQuality } from "$lib/types/thumbnail";
+import type {
+  LocalVideoSession,
+  TimelineTake,
+  YtMetadata,
+  YtThumbnailQuality,
+} from "$lib/types/thumbnail";
 import { SUPPORTED_IMAGE_EXTENSIONS } from "$lib/types/workspace";
 
 /**
@@ -563,6 +568,70 @@ export async function ytGenerateVideoTitles(
     thumbnailHeadline,
     language,
   });
+}
+
+/**
+ * Validates and stages a local video file (`.mp4`, `.mkv`, `.webm`, `.mov`) into an isolated
+ * `$APPCACHE/yt_sessions/<uuid>/` session via bundled LGPL `ffmpeg` without modifying the source.
+ */
+export async function ytPrepareLocalVideo(
+  sourcePath: string,
+): Promise<LocalVideoSession> {
+  return safeInvoke<LocalVideoSession>("yt_prepare_local_video", {
+    sourcePath,
+  });
+}
+
+/**
+ * Downloads a temporary `<= 720p` YouTube video-only stream into `$APPCACHE/yt_sessions/<uuid>/`
+ * for Step 1 `Video Edit` timeline preview (captions remain decoupled).
+ */
+export async function ytPrepareYoutubeVideo(
+  url: string,
+): Promise<LocalVideoSession> {
+  return safeInvoke<LocalVideoSession>("yt_prepare_youtube_video", { url });
+}
+
+/**
+ * Cancels any active Step 1 YouTube preview download immediately.
+ */
+export async function ytCancelPreviewDownload(): Promise<boolean> {
+  return safeInvoke<boolean>("yt_cancel_preview_download");
+}
+
+/**
+ * Captures a timeline frame preview ("take", max 6 per session) at `timestampSec`.
+ */
+export async function ytCaptureTimelineTake(
+  sessionId: string,
+  timestampSec: number,
+): Promise<TimelineTake> {
+  return safeInvoke<TimelineTake>("yt_capture_timeline_take", {
+    sessionId,
+    timestampSec,
+  });
+}
+
+/**
+ * Removes a captured timeline take from an active staged session.
+ */
+export async function ytRemoveTimelineTake(
+  sessionId: string,
+  takeId: string,
+): Promise<boolean> {
+  return safeInvoke<boolean>("yt_remove_timeline_take", {
+    sessionId,
+    takeId,
+  });
+}
+
+/**
+ * Discards an active staged Step 1 video session and deletes `$APPCACHE/yt_sessions/<uuid>/`.
+ */
+export async function ytDiscardStagedSession(
+  sessionId: string,
+): Promise<number> {
+  return safeInvoke<number>("yt_discard_staged_session", { sessionId });
 }
 
 /**

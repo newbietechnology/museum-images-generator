@@ -1,15 +1,23 @@
 import {
   getImageInfo,
   isIpcAppError,
+  listenYtPreviewDownloadProgress,
   pickFolderDialog,
   pickSaveFileDialog,
   resolveAppError,
   revealInExplorer,
   saveImages,
   toAssetSrc,
+  ytCancelPreviewDownload,
+  ytCaptureTimelineTake,
+  ytDiscardStagedSession,
   ytDownloadOfficialThumbnail,
   ytFetchMetadata,
+  ytPrepareLocalVideo,
+  ytPrepareYoutubeVideo,
+  ytRemoveTimelineTake,
 } from "$lib/ipc";
+import * as m from "$lib/paraglide/messages";
 import { jobsStore } from "$lib/stores/jobs.svelte";
 import { modelsStore } from "$lib/stores/models.svelte";
 import { settingsStore } from "$lib/stores/settings.svelte";
@@ -21,11 +29,15 @@ import {
 } from "$lib/types/ipc";
 import {
   THUMBNAIL_DEFAULT_COUNT,
+  THUMBNAIL_MAX_TIMELINE_TAKES,
+  type LocalVideoSession,
   type ThumbnailAnalyzeStage,
   type ThumbnailFlowStep,
   type ThumbnailFaceFile,
   type ThumbnailResultItem,
+  type ThumbnailVideoSourceMode,
   type ThumbnailWizardStep,
+  type TimelineTake,
   type YoutubeUrlValidationResult,
   type YtMetadata,
   type YtThumbnailQuality,
@@ -37,6 +49,7 @@ import {
   clampThumbnailCount,
   extractThumbnailStageKey,
   isSupportedFaceFile,
+  isSupportedLocalVideoFile,
   parseThumbnailJobResult,
   validateYoutubeUrl,
 } from "$lib/utils/thumbnail";
@@ -53,12 +66,32 @@ function buildDefaultSaveName(item: ThumbnailResultItem): string {
 
 export function useThumbnailWorkspace() {
   let flowStep = $state<ThumbnailFlowStep>("url");
+  let sourceMode = $state<ThumbnailVideoSourceMode>("youtube");
   let urlInput = $state("");
   let urlTouched = $state(false);
   let isFetchingMetadata = $state(false);
   let metadata = $state<YtMetadata | null>(null);
   let metadataUrl = $state<string | null>(null);
   let metadataError = $state<IpcError | null>(null);
+
+  let localVideo = $state<LocalVideoSession | null>(null);
+  let localVideoSourcePath = $state<string | null>(null);
+  let localVideoPreviewSrc = $state<string | null>(null);
+  let isStagingLocalVideo = $state(false);
+  let localVideoError = $state<string | null>(null);
+  let localVideoConsumed = $state(false);
+
+  let youtubeVideo = $state<LocalVideoSession | null>(null);
+  let youtubeVideoPreviewSrc = $state<string | null>(null);
+  let isDownloadingYoutubePreview = $state(false);
+  let youtubePreviewProgress = $state(0);
+  let youtubePreviewError = $state<IpcError | null>(null);
+  let youtubeVideoConsumed = $state(false);
+  let activePreviewDownloadUrl = $state<string | null>(null);
+
+  let timelineTakes = $state<TimelineTake[]>([]);
+  let isCapturingTake = $state(false);
+  let continueGateWarning = $state<string | null>(null);
 
   let downloadingQuality = $state<YtThumbnailQuality | null>(null);
   let officialSavedPath = $state<string | null>(null);
@@ -86,6 +119,8 @@ export function useThumbnailWorkspace() {
   let editingItemId = $state<string | null>(null);
 
   let fetchRequestSeq = 0;
+  let previewDownloadSeq = 0;
+  let localVideoRequestSeq = 0;
   let faceRequestSeq = 0;
   let lastHandledJobKey: string | null = null;
 
@@ -136,6 +171,45 @@ export function useThumbnailWorkspace() {
   );
 
   $effect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    void listenYtPreviewDownloadProgress((event) => {
+      if (
+        disposed ||
+        !isDownloadingYoutubePreview ||
+        !activePreviewDownloadUrl ||
+        event.url !== activePreviewDownloadUrl
+      ) {
+        return;
+      }
+      if (Number.isFinite(event.progress)) {
+        youtubePreviewProgress = Math.min(1, Math.max(0, event.progress));
+      }
+    }).then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+      if (isDownloadingYoutubePreview) {
+        void ytCancelPreviewDownload().catch(() => {});
+      }
+      if (localVideo && !localVideoConsumed) {
+        void ytDiscardStagedSession(localVideo.session_id).catch(() => {});
+      }
+      if (youtubeVideo && !youtubeVideoConsumed) {
+        void ytDiscardStagedSession(youtubeVideo.session_id).catch(() => {});
+      }
+    };
+  });
+
+  $effect(() => {
     const job = activeJob;
     if (!job || !isTerminalJobStatus(job.status)) {
       return;
@@ -154,11 +228,14 @@ export function useThumbnailWorkspace() {
     }
 
     if (job.status === "failed") {
-      jobError = resolveAppError(job.error_code ?? "ErrUnknown");
+      jobError = resolveAppError(job.error_code ?? "ErrUnknown", job.error_message ?? null);
       return;
     }
 
-    const parsed = parseThumbnailJobResult(job.result, metadata?.title);
+    const parsed = parseThumbnailJobResult(
+      job.result,
+      sourceMode === "local" ? localVideo?.file_name : metadata?.title,
+    );
     if (!parsed || parsed.items.length === 0) {
       emptyResultWarning = true;
       return;
@@ -181,20 +258,269 @@ export function useThumbnailWorkspace() {
     flowStep = "result";
   });
 
+  async function discardActiveLocalSession(): Promise<void> {
+    if (!localVideo || localVideoConsumed) {
+      return;
+    }
+    const idToDiscard = localVideo.session_id;
+    localVideoConsumed = true;
+    try {
+      await ytDiscardStagedSession(idToDiscard);
+    } catch {
+      // Non-fatal: RAII Drop guard and startup sweep ensure no leftover cache dirs.
+    }
+  }
+
+  async function discardActiveYoutubePreviewSession(): Promise<void> {
+    if (!youtubeVideo || youtubeVideoConsumed) {
+      return;
+    }
+    const idToDiscard = youtubeVideo.session_id;
+    youtubeVideoConsumed = true;
+    try {
+      await ytDiscardStagedSession(idToDiscard);
+    } catch {
+      // Non-fatal: RAII Drop guard and startup sweep ensure no leftover cache dirs.
+    }
+  }
+
+  async function cancelYoutubePreviewDownload(): Promise<void> {
+    previewDownloadSeq += 1;
+    const wasDownloading = isDownloadingYoutubePreview;
+    isDownloadingYoutubePreview = false;
+    activePreviewDownloadUrl = null;
+    youtubePreviewProgress = 0;
+    if (wasDownloading) {
+      try {
+        await ytCancelPreviewDownload();
+      } catch {
+        // Non-fatal in non-Tauri environments.
+      }
+    }
+  }
+
+  async function downloadYoutubePreview(
+    targetUrl: string,
+  ): Promise<LocalVideoSession | null> {
+    const seq = ++previewDownloadSeq;
+    await discardActiveYoutubePreviewSession();
+    youtubeVideo = null;
+    youtubeVideoPreviewSrc = null;
+    youtubeVideoConsumed = false;
+    youtubePreviewError = null;
+    youtubePreviewProgress = 0;
+    activePreviewDownloadUrl = targetUrl;
+    isDownloadingYoutubePreview = true;
+    timelineTakes = [];
+    continueGateWarning = null;
+
+    try {
+      const staged = await ytPrepareYoutubeVideo(targetUrl);
+      if (seq !== previewDownloadSeq) {
+        void ytDiscardStagedSession(staged.session_id).catch(() => {});
+        return null;
+      }
+      youtubeVideo = staged;
+      youtubeVideoPreviewSrc = toAssetSrc(staged.staged_video_path);
+      youtubeVideoConsumed = false;
+      youtubePreviewProgress = 1;
+      youtubePreviewError = null;
+      return staged;
+    } catch (err) {
+      if (seq !== previewDownloadSeq) {
+        return null;
+      }
+      youtubeVideo = null;
+      youtubeVideoPreviewSrc = null;
+      youtubeVideoConsumed = false;
+      if (isIpcAppError(err) && err.code === "ErrCancelled") {
+        youtubePreviewError = null;
+        return null;
+      }
+      youtubePreviewError = isIpcAppError(err)
+        ? err
+        : resolveAppError(
+            "ErrYtUnavailable",
+            err instanceof Error ? err.message : null,
+          );
+      return null;
+    } finally {
+      if (seq === previewDownloadSeq) {
+        isDownloadingYoutubePreview = false;
+        activePreviewDownloadUrl = null;
+      }
+    }
+  }
+
+  async function retryYoutubePreviewDownload(): Promise<LocalVideoSession | null> {
+    if (!normalizedUrl) {
+      return null;
+    }
+    return downloadYoutubePreview(normalizedUrl);
+  }
+
+  function setSourceMode(mode: ThumbnailVideoSourceMode): void {
+    if (sourceMode === mode) {
+      return;
+    }
+    if (sourceMode === "youtube") {
+      void cancelYoutubePreviewDownload();
+    }
+    sourceMode = mode;
+    timelineTakes = [];
+    localVideoError = null;
+    metadataError = null;
+    continueGateWarning = null;
+  }
+
   function setUrl(value: string): void {
     urlInput = value;
     metadataError = null;
     officialError = null;
+    continueGateWarning = null;
 
     const nextValidation = validateYoutubeUrl(value);
     const nextNormalized = nextValidation.valid
       ? nextValidation.normalizedUrl
       : null;
 
-    if (metadataUrl && nextNormalized !== metadataUrl) {
+    if (
+      (metadataUrl && nextNormalized !== metadataUrl) ||
+      (activePreviewDownloadUrl && nextNormalized !== activePreviewDownloadUrl)
+    ) {
+      void cancelYoutubePreviewDownload();
+      void discardActiveYoutubePreviewSession();
       metadata = null;
       metadataUrl = null;
+      youtubeVideo = null;
+      youtubeVideoPreviewSrc = null;
+      youtubePreviewError = null;
       officialSavedPath = null;
+      if (sourceMode === "youtube") {
+        timelineTakes = [];
+      }
+    }
+  }
+
+  async function selectLocalVideoFiles(
+    selected: WorkspaceSelectedFiles,
+  ): Promise<LocalVideoSession | null> {
+    localVideoError = null;
+    continueGateWarning = null;
+    const validPath = selected.paths.find((path) =>
+      isSupportedLocalVideoFile(path),
+    );
+    if (!validPath) {
+      localVideoError = m.tools_thumbnail_local_video_invalid_error();
+      return null;
+    }
+
+    const seq = ++localVideoRequestSeq;
+    isStagingLocalVideo = true;
+    await discardActiveLocalSession();
+    timelineTakes = [];
+
+    try {
+      const staged = await ytPrepareLocalVideo(validPath);
+      if (seq !== localVideoRequestSeq) {
+        void ytDiscardStagedSession(staged.session_id).catch(() => {});
+        return null;
+      }
+      localVideo = staged;
+      localVideoSourcePath = validPath;
+      localVideoPreviewSrc = toAssetSrc(staged.staged_video_path);
+      localVideoConsumed = false;
+      localVideoError = null;
+      return staged;
+    } catch (err) {
+      if (seq !== localVideoRequestSeq) {
+        return null;
+      }
+      localVideo = null;
+      localVideoSourcePath = null;
+      localVideoPreviewSrc = null;
+      localVideoConsumed = false;
+      localVideoError = isIpcAppError(err)
+        ? err.message
+        : m.tools_thumbnail_local_video_invalid_error();
+      return null;
+    } finally {
+      if (seq === localVideoRequestSeq) {
+        isStagingLocalVideo = false;
+      }
+    }
+  }
+
+  async function clearLocalVideo(): Promise<void> {
+    localVideoRequestSeq += 1;
+    await discardActiveLocalSession();
+    localVideo = null;
+    localVideoSourcePath = null;
+    localVideoPreviewSrc = null;
+    localVideoConsumed = false;
+    localVideoError = null;
+    continueGateWarning = null;
+    timelineTakes = [];
+  }
+
+  async function captureTimelineTake(
+    timestampSec: number,
+  ): Promise<TimelineTake | null> {
+    if (
+      isCapturingTake ||
+      timelineTakes.length >= THUMBNAIL_MAX_TIMELINE_TAKES
+    ) {
+      return null;
+    }
+    const clampedTs = Math.max(0, Number.isFinite(timestampSec) ? timestampSec : 0);
+    const activeSession = sourceMode === "local" ? localVideo : youtubeVideo;
+    if (!activeSession) {
+      return null;
+    }
+
+    isCapturingTake = true;
+    localVideoError = null;
+    try {
+      const take = await ytCaptureTimelineTake(activeSession.session_id, clampedTs);
+      const enriched: TimelineTake = {
+        ...take,
+        preview_src: toAssetSrc(take.preview_path),
+      };
+      timelineTakes = [...timelineTakes, enriched];
+      continueGateWarning = null;
+      return enriched;
+    } catch (err) {
+      const msg = isIpcAppError(err)
+        ? err.message
+        : m.tools_thumbnail_local_video_invalid_error();
+      if (sourceMode === "local") {
+        localVideoError = msg;
+      } else {
+        youtubePreviewError = isIpcAppError(err)
+          ? err
+          : resolveAppError("ErrImageDecode", msg);
+      }
+      return null;
+    } finally {
+      isCapturingTake = false;
+    }
+  }
+
+  async function removeTimelineTake(takeId: string): Promise<void> {
+    const exists = timelineTakes.some((entry) => entry.take_id === takeId);
+    if (!exists) {
+      return;
+    }
+    timelineTakes = timelineTakes.filter((entry) => entry.take_id !== takeId);
+    const activeSession = sourceMode === "local" ? localVideo : youtubeVideo;
+    const isConsumed =
+      sourceMode === "local" ? localVideoConsumed : youtubeVideoConsumed;
+    if (activeSession && !isConsumed) {
+      try {
+        await ytRemoveTimelineTake(activeSession.session_id, takeId);
+      } catch {
+        // Already removed from UI list; backend cleanup runs on session completion/discard.
+      }
     }
   }
 
@@ -224,6 +550,9 @@ export function useThumbnailWorkspace() {
       }
       metadata = fetched;
       metadataUrl = validation.normalizedUrl;
+      continueGateWarning = null;
+      // Auto-download <=720p preview video so Timeline Takes renders the live <video> player.
+      void downloadYoutubePreview(validation.normalizedUrl);
       return fetched;
     } catch (err) {
       if (seq !== fetchRequestSeq) {
@@ -242,20 +571,37 @@ export function useThumbnailWorkspace() {
     }
   }
 
-  async function continueFromUrl(): Promise<boolean> {
+  function continueFromUrl(): boolean {
+    if (sourceMode === "local") {
+      if (!localVideo || isStagingLocalVideo) {
+        continueGateWarning = m.tools_thumbnail_continue_gate_local_video();
+        return false;
+      }
+      if (timelineTakes.length === 0) {
+        continueGateWarning = m.tools_thumbnail_continue_gate_takes();
+        return false;
+      }
+      continueGateWarning = null;
+      flowStep = "face";
+      return true;
+    }
+
     urlTouched = true;
     const validation = validateYoutubeUrl(urlInput);
     if (!validation.valid) {
+      continueGateWarning = m.tools_thumbnail_continue_gate_youtube_video();
+      return false;
+    }
+    if (!isMetadataFresh || !youtubeVideo || isDownloadingYoutubePreview) {
+      continueGateWarning = m.tools_thumbnail_continue_gate_youtube_video();
+      return false;
+    }
+    if (timelineTakes.length === 0) {
+      continueGateWarning = m.tools_thumbnail_continue_gate_takes();
       return false;
     }
 
-    if (!isMetadataFresh) {
-      const fetched = await fetchVideoMetadata();
-      if (!fetched) {
-        return false;
-      }
-    }
-
+    continueGateWarning = null;
     flowStep = "face";
     return true;
   }
@@ -356,7 +702,9 @@ export function useThumbnailWorkspace() {
   }
 
   async function startGeneration(): Promise<boolean> {
-    if (!normalizedUrl || isAnalyzing) {
+    const isLocalReady = sourceMode === "local" && localVideo !== null;
+    const isYoutubeReady = sourceMode === "youtube" && normalizedUrl !== null;
+    if ((!isLocalReady && !isYoutubeReady) || isAnalyzing) {
       return false;
     }
 
@@ -368,13 +716,39 @@ export function useThumbnailWorkspace() {
     cancelling = false;
     lastHandledJobKey = null;
 
-    const payload = buildThumbnailAnalyzePayload({
-      url: normalizedUrl,
-      face_path: faceFile?.path ?? null,
-      instructions,
-      output_count: outputCount,
-      metadata,
-    });
+    const takeTimestamps = timelineTakes.map((entry) => entry.timestamp_sec);
+    const stagedYoutubeId =
+      !isLocalReady && youtubeVideo && !youtubeVideoConsumed
+        ? youtubeVideo.session_id
+        : null;
+    const payload = buildThumbnailAnalyzePayload(
+      isLocalReady && localVideo
+        ? {
+            session_id: localVideoConsumed ? null : localVideo.session_id,
+            local_video_path:
+              localVideoSourcePath ?? localVideo.staged_video_path,
+            manual_take_timestamps: takeTimestamps,
+            face_path: faceFile?.path ?? null,
+            instructions,
+            output_count: outputCount,
+          }
+        : {
+            url: normalizedUrl,
+            session_id: stagedYoutubeId,
+            manual_take_timestamps: takeTimestamps,
+            face_path: faceFile?.path ?? null,
+            instructions,
+            output_count: outputCount,
+            metadata,
+          },
+    );
+
+    if (isLocalReady) {
+      // Backend takes ownership of the staged temp session and auto-cleans on finish/cancel/error.
+      localVideoConsumed = true;
+    } else if (stagedYoutubeId) {
+      youtubeVideoConsumed = true;
+    }
 
     flowStep = "analyzing";
 
@@ -521,15 +895,37 @@ export function useThumbnailWorkspace() {
   }
 
   function startOver(): void {
+    void cancelYoutubePreviewDownload();
+    void discardActiveLocalSession();
+    void discardActiveYoutubePreviewSession();
     fetchRequestSeq += 1;
+    previewDownloadSeq += 1;
+    localVideoRequestSeq += 1;
     faceRequestSeq += 1;
     flowStep = "url";
+    sourceMode = "youtube";
     urlInput = "";
     urlTouched = false;
     isFetchingMetadata = false;
     metadata = null;
     metadataUrl = null;
     metadataError = null;
+    localVideo = null;
+    localVideoSourcePath = null;
+    localVideoPreviewSrc = null;
+    isStagingLocalVideo = false;
+    localVideoError = null;
+    localVideoConsumed = false;
+    youtubeVideo = null;
+    youtubeVideoPreviewSrc = null;
+    isDownloadingYoutubePreview = false;
+    youtubePreviewProgress = 0;
+    youtubePreviewError = null;
+    youtubeVideoConsumed = false;
+    activePreviewDownloadUrl = null;
+    timelineTakes = [];
+    isCapturingTake = false;
+    continueGateWarning = null;
     downloadingQuality = null;
     officialSavedPath = null;
     officialError = null;
@@ -559,6 +955,9 @@ export function useThumbnailWorkspace() {
     get wizardStep() {
       return wizardStep;
     },
+    get sourceMode() {
+      return sourceMode;
+    },
     get urlInput() {
       return urlInput;
     },
@@ -582,6 +981,42 @@ export function useThumbnailWorkspace() {
     },
     get metadataError() {
       return metadataError;
+    },
+    get localVideo() {
+      return localVideo;
+    },
+    get localVideoPreviewSrc() {
+      return localVideoPreviewSrc;
+    },
+    get isStagingLocalVideo() {
+      return isStagingLocalVideo;
+    },
+    get localVideoError() {
+      return localVideoError;
+    },
+    get youtubeVideo() {
+      return youtubeVideo;
+    },
+    get youtubeVideoPreviewSrc() {
+      return youtubeVideoPreviewSrc;
+    },
+    get isDownloadingYoutubePreview() {
+      return isDownloadingYoutubePreview;
+    },
+    get youtubePreviewProgress() {
+      return youtubePreviewProgress;
+    },
+    get youtubePreviewError() {
+      return youtubePreviewError;
+    },
+    get timelineTakes() {
+      return timelineTakes;
+    },
+    get isCapturingTake() {
+      return isCapturingTake;
+    },
+    get continueGateWarning() {
+      return continueGateWarning;
     },
     get downloadingQuality() {
       return downloadingQuality;
@@ -655,9 +1090,16 @@ export function useThumbnailWorkspace() {
     get editingItem() {
       return editingItem;
     },
+    setSourceMode,
     setUrl,
     markUrlTouched,
     fetchVideoMetadata,
+    cancelYoutubePreviewDownload,
+    retryYoutubePreviewDownload,
+    selectLocalVideoFiles,
+    clearLocalVideo,
+    captureTimelineTake,
+    removeTimelineTake,
     continueFromUrl,
     downloadOfficialThumbnail,
     selectFaceFiles,

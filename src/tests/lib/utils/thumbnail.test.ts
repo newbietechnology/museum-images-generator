@@ -20,6 +20,8 @@ import {
   getThumbnailTemplates,
   getThumbnailWizardStepIndex,
   isSupportedFaceFile,
+  isSupportedLocalVideoFile,
+  normalizeManualTakeTimestamps,
   parseThumbnailJobResult,
   pickBestOfficialThumbnail,
   validateYoutubeUrl,
@@ -358,10 +360,55 @@ describe("thumbnail utils", () => {
         },
       });
     });
+
+    it("supports local video session_id, local_video_path, and caps manual_take_timestamps at 6", () => {
+      expect(isSupportedLocalVideoFile("C:\\videos\\tour.mp4")).toBe(true);
+      expect(isSupportedLocalVideoFile("CLIP.MKV")).toBe(true);
+      expect(isSupportedLocalVideoFile("sample.webm")).toBe(true);
+      expect(isSupportedLocalVideoFile("demo.MOV")).toBe(true);
+      expect(isSupportedLocalVideoFile("image.png")).toBe(false);
+
+      expect(
+        normalizeManualTakeTimestamps([1.2, -3, Number.NaN, 2.5, 4, 5, 6, 7, 8]),
+      ).toEqual([1.2, 2.5, 4, 5, 6, 7]);
+
+      const localPayload = buildThumbnailAnalyzePayload({
+        session_id: "sess-abc",
+        local_video_path: "C:\\cache\\yt_sessions\\sess-abc\\media\\local_source.mp4",
+        manual_take_timestamps: [1.5, 3.25, 8.0, 12.0, 20.0, 30.0, 45.0],
+        face_path: null,
+        instructions: "Dramatic studio lighting",
+        output_count: 4,
+      });
+
+      expect(localPayload).toEqual({
+        inputs: ["C:\\cache\\yt_sessions\\sess-abc\\media\\local_source.mp4"],
+        options: {
+          local_video_path:
+            "C:\\cache\\yt_sessions\\sess-abc\\media\\local_source.mp4",
+          session_id: "sess-abc",
+          manual_take_timestamps: [1.5, 3.25, 8, 12, 20, 30],
+          face_path: null,
+          instructions: "Dramatic studio lighting",
+          output_count: 4,
+        },
+      });
+    });
   });
 
   describe("extractThumbnailStageKey", () => {
     it("extracts stage keys from message_key or message_params.stage", () => {
+      expect(
+        extractThumbnailStageKey({
+          job_id: "j0",
+          kind: "yt_analyze",
+          status: "running",
+          progress: 0.1,
+          message_key: "staging_video",
+          item_index: 0,
+          item_total: 1,
+        }),
+      ).toBe("staging_video");
       expect(
         extractThumbnailStageKey({
           job_id: "j1",

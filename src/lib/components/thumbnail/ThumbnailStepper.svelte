@@ -2,13 +2,16 @@
   import StepAnalyzing from "$lib/components/thumbnail/StepAnalyzing.svelte";
   import StepCustomFace from "$lib/components/thumbnail/StepCustomFace.svelte";
   import StepInstructions from "$lib/components/thumbnail/StepInstructions.svelte";
-  import StepUrlInput from "$lib/components/thumbnail/StepUrlInput.svelte";
+  import StepVideoEdit from "$lib/components/thumbnail/StepVideoEdit.svelte";
   import ThumbnailStepperHeader from "$lib/components/thumbnail/ThumbnailStepperHeader.svelte";
   import type { IpcError, JobProgressEvent } from "$lib/types/ipc";
   import type {
+    LocalVideoSession,
     ThumbnailAnalyzeStage,
     ThumbnailFaceFile,
+    ThumbnailVideoSourceMode,
     ThumbnailWizardStep,
+    TimelineTake,
     YoutubeUrlValidationResult,
     YtMetadata,
     YtThumbnailQuality,
@@ -18,6 +21,7 @@
 
   interface Props {
     step: ThumbnailWizardStep;
+    sourceMode: ThumbnailVideoSourceMode;
     url: string;
     urlTouched: boolean;
     urlValidation: YoutubeUrlValidationResult;
@@ -27,6 +31,18 @@
     downloadingQuality: YtThumbnailQuality | null;
     officialSavedPath: string | null;
     officialError: IpcError | null;
+    localVideo: LocalVideoSession | null;
+    localVideoPreviewSrc: string | null;
+    isStagingLocalVideo: boolean;
+    localVideoError: string | null;
+    youtubeVideo: LocalVideoSession | null;
+    youtubeVideoPreviewSrc: string | null;
+    isDownloadingYoutubePreview: boolean;
+    youtubePreviewProgress: number;
+    youtubePreviewError: IpcError | null;
+    timelineTakes: readonly TimelineTake[];
+    isCapturingTake: boolean;
+    continueGateWarning: string | null;
     faceFile: ThumbnailFaceFile | null;
     faceSkippedCount: number;
     hasRemoveBgModel: boolean;
@@ -39,10 +55,17 @@
     jobError: IpcError | null;
     emptyResultWarning: boolean;
     onSelectStep: (step: ThumbnailWizardStep) => void;
+    onSourceModeChange: (mode: ThumbnailVideoSourceMode) => void;
     onUrlChange: (value: string) => void;
     onUrlBlur: () => void;
     onFetchMetadata: () => void | Promise<unknown>;
-    onContinueFromUrl: () => void | Promise<unknown>;
+    onCancelYoutubePreview: () => void | Promise<unknown>;
+    onRetryYoutubePreview: () => void | Promise<unknown>;
+    onLocalVideoSelected: (result: WorkspaceSelectedFiles) => void | Promise<unknown>;
+    onClearLocalVideo: () => void | Promise<unknown>;
+    onCaptureTake: (timestampSec: number) => void | Promise<unknown>;
+    onRemoveTake: (takeId: string) => void | Promise<unknown>;
+    onContinueFromUrl: () => boolean | void | Promise<unknown>;
     onDownloadOfficial: (quality: YtThumbnailQuality) => void | Promise<unknown>;
     onRevealPath?: (path: string) => void | Promise<unknown>;
     onFaceFilesSelected: (result: WorkspaceSelectedFiles) => void;
@@ -56,6 +79,7 @@
 
   let {
     step,
+    sourceMode,
     url,
     urlTouched,
     urlValidation,
@@ -65,6 +89,18 @@
     downloadingQuality,
     officialSavedPath,
     officialError,
+    localVideo,
+    localVideoPreviewSrc,
+    isStagingLocalVideo,
+    localVideoError,
+    youtubeVideo,
+    youtubeVideoPreviewSrc,
+    isDownloadingYoutubePreview,
+    youtubePreviewProgress,
+    youtubePreviewError,
+    timelineTakes,
+    isCapturingTake,
+    continueGateWarning,
     faceFile,
     faceSkippedCount,
     hasRemoveBgModel,
@@ -77,9 +113,16 @@
     jobError,
     emptyResultWarning,
     onSelectStep,
+    onSourceModeChange,
     onUrlChange,
     onUrlBlur,
     onFetchMetadata,
+    onCancelYoutubePreview,
+    onRetryYoutubePreview,
+    onLocalVideoSelected,
+    onClearLocalVideo,
+    onCaptureTake,
+    onRemoveTake,
     onContinueFromUrl,
     onDownloadOfficial,
     onRevealPath,
@@ -110,7 +153,8 @@
   />
 
   {#if step === "url"}
-    <StepUrlInput
+    <StepVideoEdit
+      {sourceMode}
       {url}
       {urlTouched}
       {urlValidation}
@@ -120,9 +164,28 @@
       {downloadingQuality}
       {officialSavedPath}
       {officialError}
+      {localVideo}
+      {localVideoPreviewSrc}
+      {isStagingLocalVideo}
+      {localVideoError}
+      {youtubeVideo}
+      {youtubeVideoPreviewSrc}
+      {isDownloadingYoutubePreview}
+      {youtubePreviewProgress}
+      {youtubePreviewError}
+      {timelineTakes}
+      {isCapturingTake}
+      {continueGateWarning}
+      {onSourceModeChange}
       {onUrlChange}
       {onUrlBlur}
       onFetch={onFetchMetadata}
+      {onCancelYoutubePreview}
+      {onRetryYoutubePreview}
+      {onLocalVideoSelected}
+      {onClearLocalVideo}
+      {onCaptureTake}
+      {onRemoveTake}
       onContinue={onContinueFromUrl}
       {onDownloadOfficial}
       {onRevealPath}
@@ -143,6 +206,8 @@
       {outputCount}
       {hasVlmModel}
       {metadata}
+      {localVideo}
+      timelineTakeCount={timelineTakes.length}
       {faceFile}
       {onInstructionsChange}
       {onOutputCountChange}
