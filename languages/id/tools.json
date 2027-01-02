@@ -272,5 +272,15 @@
   "tools_thumbnail_unsaved_title": "Buang perubahan thumbnail?",
   "tools_thumbnail_unsaved_body": "Anda memiliki perubahan yang belum disimpan di Editor Thumbnail. Kembali ke hasil akan membuangnya.",
   "tools_thumbnail_unsaved_stay_action": "Lanjut Edit",
-  "tools_thumbnail_unsaved_discard_action": "Buang & Kembali"
+  "tools_thumbnail_unsaved_discard_action": "Buang & Kembali",
+  "tools_thumbnail_select_object_label": "Pilih",
+  "tools_thumbnail_delete_selected_action": "Hapus Terpilih",
+  "tools_thumbnail_select_area_label": "Pilih Area",
+  "tools_thumbnail_hand_label": "Geser",
+  "tools_thumbnail_template_split_comparison": "Perbandingan Belah",
+  "tools_thumbnail_template_reaction_focus": "Reaksi & Fokus",
+  "tools_thumbnail_edit_ai_selection_ready_hint": "Area seleksi aktif — Proses AI akan mengedit di dalam seleksi dengan FLUX.2-klein-4B.",
+  "tools_thumbnail_edit_ai_selection_requires_generative_hint": "Pembuatan objek pada area terpilih memerlukan FLUX.2-klein-4B + stable-diffusion.cpp di Pengaturan. Tanpanya, Proses AI memperbarui judul dan gaya via VLM lokal sambil mempertahankan seleksi.",
+  "tools_thumbnail_edit_ai_generative_fallback_notice": "Judul & gaya diperbarui via VLM lokal. Pembuatan objek gambar memerlukan FLUX.2-klein-4B + stable-diffusion.cpp—seleksi Anda dipertahankan untuk Hapus Objek atau Hapus Latar.",
+  "tools_thumbnail_ai_rendering_cursor_status": "Merender AI…"
 }

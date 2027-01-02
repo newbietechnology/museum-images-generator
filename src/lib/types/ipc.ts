@@ -96,6 +96,7 @@ export interface JobProgressEvent {
   item_total: number;
   result?: Record<string, unknown> | null;
   error_code?: string | null;
+  error_message?: string | null;
 }
 
 export interface RgbColor {
@@ -183,10 +184,9 @@ export type ModelFeature =
   | "erase_object"
   | "yt_face_scoring"
   | "yt_context_vlm"
-  | "yt_transcript"
   | "yt_generative";
 
-export type ModelFormat = "onnx" | "gguf" | "ggml";
+export type ModelFormat = "onnx" | "gguf";
 
 export type ModelInstallStatus =
   | "not_installed"
@@ -238,7 +238,7 @@ export interface ModelManifestUpdatedEvent {
   model_count: number;
 }
 
-export type RuntimeFormat = "gguf" | "whisper" | "stable_diffusion";
+export type RuntimeFormat = "gguf" | "stable_diffusion";
 
 export type RuntimeBackendType = "cpu" | "rocm" | "vulkan" | "cuda";
 

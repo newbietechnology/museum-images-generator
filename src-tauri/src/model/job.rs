@@ -109,4 +109,6 @@ pub struct JobProgressEvent {
     pub result: Option<Map<String, Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
 }

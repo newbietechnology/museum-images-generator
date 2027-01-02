@@ -153,6 +153,7 @@ impl JobContext {
                 item_total,
                 result: None,
                 error_code: None,
+                error_message: None,
             }
         };
 
@@ -281,6 +282,7 @@ impl JobQueue {
             item_total,
             result: None,
             error_code: None,
+            error_message: None,
         };
 
         {
@@ -327,7 +329,7 @@ impl JobQueue {
                                 &registry,
                                 &emitter,
                                 &task_job_id,
-                                TerminalOutcome::failed("ErrQueueClosed"),
+                                TerminalOutcome::failed("ErrQueueClosed", None),
                             );
                             return;
                         }
@@ -395,7 +397,7 @@ impl JobQueue {
                         &registry,
                         &emitter,
                         &task_job_id,
-                        TerminalOutcome::failed(err.code()),
+                        TerminalOutcome::failed(err.code(), Some(err.to_string())),
                     );
                 }
                 Err(_) => {
@@ -403,7 +405,7 @@ impl JobQueue {
                         &registry,
                         &emitter,
                         &task_job_id,
-                        TerminalOutcome::failed("ErrWorkerPanicked"),
+                        TerminalOutcome::failed("ErrWorkerPanicked", None),
                     );
                 }
             }
@@ -448,6 +450,7 @@ impl JobQueue {
                     item_total: record.item_total,
                     result: None,
                     error_code: record.error_code.clone(),
+                    error_message: None,
                 })
             } else {
                 None
@@ -498,6 +501,7 @@ fn mark_running(registry: &Arc<Mutex<JobRegistry>>, job_id: &str) -> Option<JobP
         item_total: record.item_total,
         result: None,
         error_code: None,
+        error_message: None,
     })
 }
 
@@ -507,6 +511,7 @@ struct TerminalOutcome {
     message_key: &'static str,
     result: JobResultMap,
     error_code: Option<String>,
+    error_message: Option<String>,
 }
 
 impl TerminalOutcome {
@@ -517,6 +522,7 @@ impl TerminalOutcome {
             message_key: "job_completed",
             result,
             error_code: None,
+            error_message: None,
         }
     }
 
@@ -527,16 +533,27 @@ impl TerminalOutcome {
             message_key: "job_cancelled",
             result: None,
             error_code: Some(AppError::ErrCancelled.code().to_string()),
+            error_message: None,
         }
     }
 
-    fn failed(error_code: &str) -> Self {
+    fn failed(error_code: &str, error_message: Option<String>) -> Self {
+        let sanitized = error_message
+            .map(|raw| {
+                let single_line: String = raw
+                    .chars()
+                    .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+                    .collect();
+                single_line.trim().chars().take(320).collect::<String>()
+            })
+            .filter(|s| !s.is_empty());
         Self {
             status: JobStatus::Failed,
             progress_override: None,
             message_key: "job_failed",
             result: None,
             error_code: Some(error_code.to_string()),
+            error_message: sanitized,
         }
     }
 }
@@ -584,6 +601,7 @@ fn finalize_job(
             item_total: record.item_total,
             result: outcome.result,
             error_code: outcome.error_code,
+            error_message: outcome.error_message,
         }
     };
 

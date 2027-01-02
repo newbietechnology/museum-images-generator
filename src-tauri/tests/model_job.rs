@@ -29,6 +29,7 @@ fn job_progress_event_serializes_with_snake_case_contract() {
         item_total: 5,
         result: None,
         error_code: None,
+        error_message: None,
     };
 
     let value = serde_json::to_value(&event).expect("JobProgressEvent should serialize");

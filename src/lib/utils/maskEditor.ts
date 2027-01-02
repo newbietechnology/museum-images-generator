@@ -253,6 +253,7 @@ export function exportBinaryMaskFromStrokes(
       erasedPixelCount: 0,
       coverageRatio: 0,
       isEmpty: true,
+      bounds: null,
     };
   }
 
@@ -268,6 +269,7 @@ export function exportBinaryMaskFromStrokes(
       erasedPixelCount: 0,
       coverageRatio: 0,
       isEmpty: true,
+      bounds: null,
     };
   }
 
@@ -278,11 +280,23 @@ export function exportBinaryMaskFromStrokes(
   ctx.fillStyle = "#ffffff";
 
   for (const stroke of strokes) {
+    ctx.globalCompositeOperation =
+      stroke.mode === "eraser" ? "destination-out" : "source-over";
+
+    if (stroke.shape === "rect") {
+      if (stroke.points.length < 4) {
+        continue;
+      }
+      const [rx, ry, rw, rh] = stroke.points;
+      if (rw > 0 && rh > 0) {
+        ctx.fillRect(rx, ry, rw, rh);
+      }
+      continue;
+    }
+
     if (stroke.points.length < 2) {
       continue;
     }
-    ctx.globalCompositeOperation =
-      stroke.mode === "eraser" ? "destination-out" : "source-over";
     ctx.lineWidth = clampBrushSize(stroke.size);
 
     if (stroke.points.length === 2) {
@@ -308,15 +322,35 @@ export function exportBinaryMaskFromStrokes(
   const imageData = ctx.getImageData(0, 0, width, height);
   const data = imageData.data;
   let erasedPixelCount = 0;
-  for (let i = 3; i < data.length; i += 4) {
-    if (data[i] >= MASK_BINARY_ALPHA_THRESHOLD) {
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+  for (let px = 0; px < width * height; px += 1) {
+    const alpha = data[px * 4 + 3];
+    if (alpha >= MASK_BINARY_ALPHA_THRESHOLD) {
       erasedPixelCount += 1;
+      const x = px % width;
+      const y = Math.floor(px / width);
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
     }
   }
 
   const totalPixels = width * height;
   const coverageRatio = totalPixels > 0 ? erasedPixelCount / totalPixels : 0;
   const isEmpty = erasedPixelCount === 0;
+  const bounds: MaskRect | null =
+    isEmpty || maxX < minX || maxY < minY
+      ? null
+      : {
+          x: minX,
+          y: minY,
+          width: maxX - minX + 1,
+          height: maxY - minY + 1,
+        };
 
   return {
     dataUrl: isEmpty ? "" : canvas.toDataURL("image/png"),
@@ -325,6 +359,7 @@ export function exportBinaryMaskFromStrokes(
     erasedPixelCount,
     coverageRatio,
     isEmpty,
+    bounds,
   };
 }
 

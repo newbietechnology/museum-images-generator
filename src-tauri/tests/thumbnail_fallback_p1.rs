@@ -1,19 +1,12 @@
 use image::{DynamicImage, Rgb, RgbImage};
 use museum_image_generator_lib::commands::thumbnail::enqueue_yt_analyze_job_with_deps;
-use museum_image_generator_lib::features::thumbnail::captions::{
-    is_context_sparse, parse_whisper_stdout_to_transcript,
-};
 use museum_image_generator_lib::features::thumbnail::dto::{
     WARNING_GENERATIVE_UNAVAILABLE_FALLBACK, WARNING_VLM_MISSING_HEURISTIC_FALLBACK,
-    WARNING_WHISPER_TRANSCRIPT_FAILED, YT_MAX_EXPORT_BYTES, YtBlueprintFacePlacement,
-    YtBlueprintPlanRequest, YtBlueprintTemplateId, YtCanvasAspect, YtChapter, YtColorGrade,
-    YtFaceBox, YtFrameHeuristicMetrics, YtMetadata, YtScoredFrame, YtThumbnailBlueprint,
-    YtTranscript, YtTranscriptSource, YtVlmLanguage,
+    YT_MAX_EXPORT_BYTES, YtBlueprintFacePlacement, YtBlueprintPlanRequest, YtBlueprintTemplateId,
+    YtCanvasAspect, YtChapter, YtColorGrade, YtFaceBox, YtFrameHeuristicMetrics, YtMetadata,
+    YtScoredFrame, YtThumbnailBlueprint, YtTranscript, YtTranscriptSource, YtVlmLanguage,
 };
 use museum_image_generator_lib::features::thumbnail::face_pipeline::ThumbnailFaceOrtSession;
-use museum_image_generator_lib::features::thumbnail::frames::{
-    DEFAULT_WHISPER_AUDIO_MAX_SECS, build_ffmpeg_extract_audio_args,
-};
 use museum_image_generator_lib::features::thumbnail::render::{
     build_generative_prompt, finalize_generated_variant,
 };
@@ -35,7 +28,7 @@ use museum_image_generator_lib::model::provider::{
 use museum_image_generator_lib::model::runtime::{
     RuntimeBackendType, RuntimeChannel, RuntimeFormat, RuntimeManifest, RuntimeManifestEntry,
 };
-use museum_image_generator_lib::model::settings::{PartialAppSettings, PerformanceProfile};
+use museum_image_generator_lib::model::settings::PerformanceProfile;
 use museum_image_generator_lib::services::config_store::ConfigStore;
 use museum_image_generator_lib::services::job_queue::{JobQueue, ProgressEmitter};
 use museum_image_generator_lib::services::model_manager::ModelManager;
@@ -60,10 +53,6 @@ use museum_image_generator_lib::services::sidecar_yt::{
 };
 use museum_image_generator_lib::services::vlm_runtime::{
     VlmProcessInvocation, VlmProcessOutput, VlmProcessRunner, VlmRuntimeCore,
-};
-use museum_image_generator_lib::services::whisper_runtime::{
-    LocalWhisperProcessRunner, WhisperProcessInvocation, WhisperProcessOutput,
-    WhisperProcessRunner, WhisperRuntimeCore, WhisperTranscribeRequest,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -188,20 +177,17 @@ fn install_fake_runtime_packs(runtimes_dir: &Path, entries: &[(&str, &str)]) {
 }
 
 #[test]
-fn model_feature_and_runtime_format_support_yt_generative_whisper_and_stable_diffusion() {
+fn model_feature_and_runtime_format_support_yt_generative_and_stable_diffusion() {
     assert_eq!(ModelFeature::YtGenerative.as_str(), "yt_generative");
     assert_eq!(
         ModelFeature::parse("yt_generative"),
         Some(ModelFeature::YtGenerative)
     );
+    assert_eq!(ModelFeature::parse("yt_transcript"), None);
 
-    assert_eq!(RuntimeFormat::Whisper.as_str(), "whisper");
     assert_eq!(RuntimeFormat::StableDiffusion.as_str(), "stable_diffusion");
     assert_eq!(RuntimeFormat::parse("gguf"), Some(RuntimeFormat::Gguf));
-    assert_eq!(
-        RuntimeFormat::parse("whisper"),
-        Some(RuntimeFormat::Whisper)
-    );
+    assert_eq!(RuntimeFormat::parse("whisper"), None);
     assert_eq!(
         RuntimeFormat::parse("stable_diffusion"),
         Some(RuntimeFormat::StableDiffusion)
@@ -213,7 +199,6 @@ fn model_feature_and_runtime_format_support_yt_generative_whisper_and_stable_dif
         dir.path(),
         &[
             ("llama-cpp-cpu-win-x64", "llama-cli.exe"),
-            ("whisper-cpp-cpu-win-x64", "whisper-cli.exe"),
             ("sd-cpp-vulkan-win-x64", "sd-cli.exe"),
         ],
     );
@@ -226,12 +211,6 @@ fn model_feature_and_runtime_format_support_yt_generative_whisper_and_stable_dif
                 RuntimeFormat::Gguf,
                 RuntimeBackendType::Cpu,
                 "llama-cli.exe",
-            ),
-            dummy_runtime_entry(
-                "whisper-cpp-cpu-win-x64",
-                RuntimeFormat::Whisper,
-                RuntimeBackendType::Cpu,
-                "whisper-cli.exe",
             ),
             dummy_runtime_entry(
                 "sd-cpp-vulkan-win-x64",
@@ -256,7 +235,6 @@ fn model_feature_and_runtime_format_support_yt_generative_whisper_and_stable_dif
 
     let mut active_map = BTreeMap::new();
     active_map.insert("gguf".to_string(), "llama-cpp-cpu-win-x64".to_string());
-    active_map.insert("whisper".to_string(), "whisper-cpp-cpu-win-x64".to_string());
     active_map.insert(
         "stable_diffusion".to_string(),
         "sd-cpp-vulkan-win-x64".to_string(),
@@ -265,7 +243,7 @@ fn model_feature_and_runtime_format_support_yt_generative_whisper_and_stable_dif
     let packs = rt_manager
         .list_runtimes_with_active_map(Some(RuntimeChannel::Stable), &active_map)
         .expect("list runtimes");
-    assert_eq!(packs.len(), 3);
+    assert_eq!(packs.len(), 2);
     assert!(packs.iter().all(|p| p.is_active));
 }
 
@@ -516,265 +494,8 @@ async fn generate_video_titles_for_session_falls_back_when_vlm_missing() {
     .expect("EN fallback titles");
     assert!((3..=5).contains(&en_titles.len()));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(YtTranscriptSource::Whisper.as_str(), "whisper");
-}
-
-#[test]
-fn is_context_sparse_triggers_only_when_captions_and_description_are_sparse() {
-    let mut sparse_meta = sample_metadata_with_chapters();
-    sparse_meta.description = "Short desc.".to_string();
-    assert!(is_context_sparse(&sparse_meta, &YtTranscript::empty()));
-
-    let rich_transcript = YtTranscript {
-        language: Some("id".to_string()),
-        source: YtTranscriptSource::Captions,
-        cues: Vec::new(),
-        full_text: "Ini adalah transkrip video panjang yang membahas detail kamera mirrorless secara menyeluruh dari awal hingga akhir review malam hari.".to_string(),
-    };
-    assert!(!is_context_sparse(&sparse_meta, &rich_transcript));
-
-    let mut rich_desc_meta = sparse_meta.clone();
-    rich_desc_meta.description = "Deskripsi video yang sangat lengkap mengenai pengujian kamera mirrorless di kondisi minim cahaya, perbandingan lensa kit, stabilisasi video, daya tahan baterai, dan rekomendasi pembelian untuk kreator pemula.".to_string();
-    assert!(!is_context_sparse(&rich_desc_meta, &YtTranscript::empty()));
-}
-
-#[test]
-fn build_ffmpeg_extract_audio_args_targets_16khz_mono_pcm_and_caps_duration() {
-    let args = build_ffmpeg_extract_audio_args(
-        Path::new("C:/tmp/video.mp4"),
-        Path::new("C:/tmp/whisper_audio.wav"),
-        DEFAULT_WHISPER_AUDIO_MAX_SECS,
-    );
-    assert!(args.contains(&"-vn".to_string()));
-    assert!(args.windows(2).any(|w| w == ["-ac", "1"]));
-    assert!(args.windows(2).any(|w| w == ["-ar", "16000"]));
-    assert!(args.windows(2).any(|w| w == ["-c:a", "pcm_s16le"]));
-    assert!(args.windows(2).any(|w| w == ["-t", "600"]));
-    assert_eq!(
-        args.last().map(String::as_str),
-        Some("C:/tmp/whisper_audio.wav")
-    );
-}
-
-struct ScriptedWhisperRunner {
-    outcomes: Mutex<Vec<WhisperProcessOutput>>,
-    seen_args: Mutex<Vec<Vec<String>>>,
-}
-
-impl WhisperProcessRunner for ScriptedWhisperRunner {
-    fn run(
-        &self,
-        invocation: WhisperProcessInvocation,
-        cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<WhisperProcessOutput, AppError>> + Send>> {
-        if cancel.is_cancelled() {
-            return Box::pin(async { Err(AppError::ErrCancelled) });
-        }
-        self.seen_args
-            .lock()
-            .expect("lock args")
-            .push(invocation.args);
-        let next = self.outcomes.lock().expect("lock outcomes").remove(0);
-        Box::pin(async move { Ok(next) })
-    }
-}
-
-fn setup_whisper_runtime(
-    dir: &Path,
-    outcomes: Vec<WhisperProcessOutput>,
-) -> (
-    WhisperRuntimeCore<ScriptedWhisperRunner>,
-    Arc<ScriptedWhisperRunner>,
-    ConfigStore,
-) {
-    let config = ConfigStore::with_defaults(dir.join("settings.json"));
-    let models_dir = dir.join("models");
-    let runtimes_dir = dir.join("runtimes");
-    fs::create_dir_all(&models_dir).expect("models dir");
-    fs::create_dir_all(&runtimes_dir).expect("runtimes dir");
-
-    let manifest = ModelManifest {
-        manifest_version: 99,
-        updated_at: "2027-01-01T00:00:00Z".to_string(),
-        models: vec![ModelManifestEntry {
-            id: "whisper-tiny".to_string(),
-            name: "Whisper Tiny".to_string(),
-            feature: ModelFeature::YtTranscript,
-            version: "1.0.0".to_string(),
-            format: ModelFormat::Ggml,
-            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin"
-                .to_string(),
-            sha256: "b".repeat(64),
-            size_bytes: 75_000_000,
-            license: "MIT".to_string(),
-            default: true,
-            min_ram_mb: 2048,
-        }],
-    };
-    write_manifest_cache(&models_dir, &manifest).expect("write model cache");
-    fs::write(
-        models_dir.join("whisper-tiny.ggml"),
-        b"fake-whisper-weights",
-    )
-    .expect("write model");
-
-    install_fake_runtime_packs(
-        &runtimes_dir,
-        &[
-            ("whisper-cpp-vulkan-win-x64", "whisper-cli.exe"),
-            ("whisper-cpp-cpu-win-x64", "whisper-cli.exe"),
-        ],
-    );
-    let rt_manifest = RuntimeManifest {
-        manifest_version: 99,
-        updated_at: "2027-01-01T00:00:00Z".to_string(),
-        runtimes: vec![
-            dummy_runtime_entry(
-                "whisper-cpp-vulkan-win-x64",
-                RuntimeFormat::Whisper,
-                RuntimeBackendType::Vulkan,
-                "whisper-cli.exe",
-            ),
-            dummy_runtime_entry(
-                "whisper-cpp-cpu-win-x64",
-                RuntimeFormat::Whisper,
-                RuntimeBackendType::Cpu,
-                "whisper-cli.exe",
-            ),
-        ],
-    };
-
-    let model_manager = ModelManager::new(
-        config.clone(),
-        models_dir,
-        Arc::new(NoopModelDownloadEmitter),
-    );
-    let runtime_manager = RuntimeManager::with_dependencies(
-        runtimes_dir,
-        RuntimeManagerDependencies {
-            http_client: reqwest::Client::new(),
-            emitter: Arc::new(NoopRuntimeDownloadEmitter),
-            disk_checker: Arc::new(GenerousDiskChecker),
-            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
-            hardware_override: Some(mock_gpu_survey()),
-            manifest_override: Some(rt_manifest),
-        },
-    );
-    let runner = Arc::new(ScriptedWhisperRunner {
-        outcomes: Mutex::new(outcomes),
-        seen_args: Mutex::new(Vec::new()),
-    });
-    let runtime = WhisperRuntimeCore::with_runner(
-        config.clone(),
-        model_manager,
-        runtime_manager,
-        Arc::clone(&runner),
-    );
-    (runtime, runner, config)
-}
-
-#[tokio::test]
-async fn whisper_runtime_transcribes_wav_with_leases_gpu_to_cpu_fallback_and_immediate_unload() {
-    let dir = TempDirGuard::new("whisper_rt");
-    let wav_path = dir.path().join("audio.wav");
-    fs::write(&wav_path, b"RIFF0000WAVE").expect("write fake wav");
-
-    let (whisper, runner, config) = setup_whisper_runtime(
-        dir.path(),
-        vec![
-            WhisperProcessOutput {
-                status_code: 1,
-                stdout: String::new(),
-                stderr: "ggml_vulkan: device initialization failed".to_string(),
-            },
-            WhisperProcessOutput {
-                status_code: 0,
-                stdout: "Halo semua, hari ini kita tes kamera low light malam hari.\nHasilnya tajam banget.\n".to_string(),
-                stderr: String::new(),
-            },
-            WhisperProcessOutput {
-                status_code: 0,
-                stdout: "CPU mode transcription works.\n".to_string(),
-                stderr: String::new(),
-            },
-        ],
-    );
-
-    assert!(whisper.is_available(None));
-
-    let out = whisper
-        .transcribe(
-            &WhisperTranscribeRequest {
-                model_id: None,
-                audio_wav_path: wav_path.clone(),
-                language: Some("id".to_string()),
-                timeout: Duration::from_secs(30),
-            },
-            &CancellationToken::new(),
-        )
-        .await
-        .expect("whisper fallback ok");
-
-    assert!(out.used_cpu_fallback);
-    assert_eq!(out.model_id, "whisper-tiny");
-    assert!(out.text.contains("kamera low light"));
-    assert_eq!(whisper.active_sessions(), 0);
-
-    let transcript = parse_whisper_stdout_to_transcript(&out.text, Some("id"));
-    assert_eq!(transcript.source, YtTranscriptSource::Whisper);
-    assert!(transcript.full_text.contains("kamera low light"));
-
-    {
-        let args = runner.seen_args.lock().expect("lock args");
-        assert_eq!(args.len(), 2);
-        assert!(args[0].contains(&"-m".to_string()));
-        assert!(args[0].contains(&"-f".to_string()));
-        assert!(args[1].contains(&"--no-gpu".to_string()));
-    }
-
-    // Explicit active CPU Whisper pack forces --no-gpu regardless of ONNX ExecutionProvider.
-    config
-        .update(PartialAppSettings {
-            execution_provider: Some(ExecutionProvider::DirectMl),
-            active_runtimes: Some(BTreeMap::from([(
-                "whisper".to_string(),
-                "whisper-cpp-cpu-win-x64".to_string(),
-            )])),
-            ..Default::default()
-        })
-        .expect("set active whisper cpu pack");
-    let cpu_out = whisper
-        .transcribe(
-            &WhisperTranscribeRequest {
-                model_id: None,
-                audio_wav_path: wav_path.clone(),
-                language: Some("en".to_string()),
-                timeout: Duration::from_secs(30),
-            },
-            &CancellationToken::new(),
-        )
-        .await
-        .expect("cpu whisper ok");
-    assert!(!cpu_out.used_cpu_fallback);
-    assert_eq!(cpu_out.runtime_id, "whisper-cpp-cpu-win-x64");
-    assert_eq!(whisper.active_sessions(), 0);
-
-    // Pre-cancelled token returns ErrCancelled immediately without leaking sessions.
-    let cancel = CancellationToken::new();
-    cancel.cancel();
-    let cancelled = whisper
-        .transcribe(
-            &WhisperTranscribeRequest {
-                model_id: None,
-                audio_wav_path: wav_path,
-                language: None,
-                timeout: Duration::from_secs(30),
-            },
-            &cancel,
-        )
-        .await;
-    assert!(matches!(cancelled, Err(AppError::ErrCancelled)));
-    assert_eq!(whisper.active_sessions(), 0);
+    assert_eq!(YtTranscriptSource::Captions.as_str(), "captions");
+    assert_eq!(YtTranscriptSource::None.as_str(), "none");
 }
 
 #[test]
@@ -900,6 +621,7 @@ fn setup_sd_runtime(
             license: "Apache-2.0".to_string(),
             default: true,
             min_ram_mb: 8192,
+            companions: Vec::new(),
         }],
     };
     write_manifest_cache(&models_dir, &manifest).expect("write sd model manifest");
@@ -1024,6 +746,8 @@ async fn sd_runtime_generates_multi_ref_image_with_leases_gpu_to_cpu_fallback_an
         assert!(args[0].contains(&"--diffusion-model".to_string()));
         assert!(args[0].contains(&"--llm".to_string()));
         assert!(args[0].contains(&"--vae".to_string()));
+        assert!(args[0].contains(&"--sampling-method".to_string()));
+        assert!(args[0].contains(&"euler".to_string()));
         assert!(args[0].contains(&"--vae-tiling".to_string()));
         assert!(args[0].contains(&"--offload-to-cpu".to_string()));
         assert_eq!(args[0].iter().filter(|a| a.as_str() == "-r").count(), 2);
@@ -1382,7 +1106,7 @@ async fn yt_analyze_job_succeeds_without_vlm_using_heuristic_fallback_and_cleans
             options,
         },
         Arc::clone(&emitter) as Arc<dyn ProgressEmitter>,
-        YtJobDeps::<_, _, _, _, LocalWhisperProcessRunner, LocalSdProcessRunner> {
+        YtJobDeps::<_, _, _, _, LocalSdProcessRunner> {
             cache_dir: cache_dir.clone(),
             sidecar_runner: Arc::new(FakeYtPipelineSidecar {
                 sparse_metadata: false,
@@ -1393,7 +1117,6 @@ async fn yt_analyze_job_succeeds_without_vlm_using_heuristic_fallback_and_cleans
             model_manager,
             ort_runtime,
             vlm_runtime,
-            whisper_runtime: None,
             sd_runtime: None,
             session_store,
         },
@@ -1433,142 +1156,6 @@ async fn yt_analyze_job_succeeds_without_vlm_using_heuristic_fallback_and_cleans
 }
 
 #[tokio::test]
-async fn yt_analyze_job_runs_optional_whisper_when_captions_sparse_and_degrades_cleanly_on_whisper_error()
- {
-    let dir = TempDirGuard::new("e2e_whisper");
-    let cache_dir = dir.path().join("cache");
-    fs::create_dir_all(&cache_dir).expect("cache dir");
-    let (whisper_ok, _runner_ok, config_ok) = setup_whisper_runtime(
-        dir.path(),
-        vec![WhisperProcessOutput {
-            status_code: 0,
-            stdout: "Local whisper transcript describing night camera ISO 6400 sharpness.\n"
-                .to_string(),
-            stderr: String::new(),
-        }],
-    );
-
-    let models_dir = dir.path().join("models");
-    let runtimes_dir = dir.path().join("runtimes");
-    let model_manager = ModelManager::new(
-        config_ok.clone(),
-        models_dir,
-        Arc::new(NoopModelDownloadEmitter),
-    );
-    let runtime_manager = RuntimeManager::with_dependencies(
-        runtimes_dir,
-        RuntimeManagerDependencies {
-            http_client: reqwest::Client::new(),
-            emitter: Arc::new(NoopRuntimeDownloadEmitter),
-            disk_checker: Arc::new(GenerousDiskChecker),
-            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
-            hardware_override: Some(mock_gpu_survey()),
-            manifest_override: None,
-        },
-    );
-    let ort_runtime = OrtRuntimeCore::with_factory(
-        config_ok.clone(),
-        model_manager.clone(),
-        OrtRuntimeConfig::default(),
-        StubOrtFactory,
-    );
-    let vlm_runtime = VlmRuntimeCore::with_runner(
-        config_ok.clone(),
-        model_manager.clone(),
-        runtime_manager,
-        Arc::new(CountingVlmRunner::default()),
-    );
-
-    let queue = JobQueue::new(1);
-    let emitter1 = Arc::new(RecordingProgressEmitter::default());
-    let session_store = YtSessionStore::default();
-    let mut options = serde_json::Map::new();
-    options.insert(
-        "url".to_string(),
-        serde_json::Value::String("https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string()),
-    );
-    options.insert("output_count".to_string(), serde_json::json!(2));
-
-    let handle = enqueue_yt_analyze_job_with_deps(
-        &queue,
-        JobPayload {
-            inputs: vec!["https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string()],
-            output_dir: None,
-            options: options.clone(),
-        },
-        Arc::clone(&emitter1) as Arc<dyn ProgressEmitter>,
-        YtJobDeps::<_, _, _, _, _, LocalSdProcessRunner> {
-            cache_dir: cache_dir.clone(),
-            sidecar_runner: Arc::new(FakeYtPipelineSidecar {
-                sparse_metadata: true,
-                fail_audio_extract: false,
-            }),
-            disk_checker: Arc::new(GenerousDiskChecker),
-            config_store: config_ok.clone(),
-            model_manager: model_manager.clone(),
-            ort_runtime: ort_runtime.clone(),
-            vlm_runtime: vlm_runtime.clone(),
-            whisper_runtime: Some(whisper_ok),
-            sd_runtime: None,
-            session_store: session_store.clone(),
-        },
-    )
-    .expect("enqueue whisper analyze job");
-
-    let done = wait_for_terminal_event(&emitter1, &handle.job_id).await;
-    assert_eq!(done.status, JobStatus::Completed, "event: {:?}", done);
-    let res = done.result.expect("result");
-    assert_eq!(
-        res.get("transcript_source"),
-        Some(&serde_json::json!("whisper"))
-    );
-    let session_id = res
-        .get("session_id")
-        .and_then(|v| v.as_str())
-        .expect("session_id");
-    let ctx = session_store.get(session_id).expect("stored session ctx");
-    assert!(ctx.context_snippet.contains("ISO 6400 sharpness"));
-
-    // Now test non-fatal whisper / audio extraction failure degrades cleanly.
-    let (whisper_fail, _, _) = setup_whisper_runtime(dir.path(), vec![]);
-    let emitter2 = Arc::new(RecordingProgressEmitter::default());
-    let handle2 = enqueue_yt_analyze_job_with_deps(
-        &queue,
-        JobPayload {
-            inputs: vec!["https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string()],
-            output_dir: None,
-            options,
-        },
-        Arc::clone(&emitter2) as Arc<dyn ProgressEmitter>,
-        YtJobDeps::<_, _, _, _, _, LocalSdProcessRunner> {
-            cache_dir: cache_dir.clone(),
-            sidecar_runner: Arc::new(FakeYtPipelineSidecar {
-                sparse_metadata: true,
-                fail_audio_extract: true,
-            }),
-            disk_checker: Arc::new(GenerousDiskChecker),
-            config_store: config_ok,
-            model_manager,
-            ort_runtime,
-            vlm_runtime,
-            whisper_runtime: Some(whisper_fail),
-            sd_runtime: None,
-            session_store,
-        },
-    )
-    .expect("enqueue whisper-fail job");
-
-    let done2 = wait_for_terminal_event(&emitter2, &handle2.job_id).await;
-    assert_eq!(done2.status, JobStatus::Completed, "event: {:?}", done2);
-    let res2 = done2.result.expect("result2");
-    let warnings2 = res2
-        .get("warnings")
-        .and_then(|v| v.as_array())
-        .expect("warnings2");
-    assert!(warnings2.contains(&serde_json::json!(WARNING_WHISPER_TRANSCRIPT_FAILED)));
-}
-
-#[tokio::test]
 async fn yt_analyze_job_runs_optional_flux_generative_mode_only_after_ort_and_vlm_unload_and_falls_back_when_absent()
  {
     let dir = TempDirGuard::new("e2e_flux");
@@ -1596,6 +1183,7 @@ async fn yt_analyze_job_runs_optional_flux_generative_mode_only_after_ort_and_vl
                 license: "MIT".to_string(),
                 default: true,
                 min_ram_mb: 2048,
+                companions: Vec::new(),
             },
             ModelManifestEntry {
                 id: "flux2-klein-4b-q4km".to_string(),
@@ -1609,6 +1197,7 @@ async fn yt_analyze_job_runs_optional_flux_generative_mode_only_after_ort_and_vl
                 license: "Apache-2.0".to_string(),
                 default: true,
                 min_ram_mb: 8192,
+                companions: Vec::new(),
             },
         ],
     };
@@ -1692,7 +1281,7 @@ async fn yt_analyze_job_runs_optional_flux_generative_mode_only_after_ort_and_vl
             options: options.clone(),
         },
         Arc::clone(&emitter_flux) as Arc<dyn ProgressEmitter>,
-        YtJobDeps::<_, _, _, _, LocalWhisperProcessRunner, _> {
+        YtJobDeps::<_, _, _, _, _> {
             cache_dir: cache_dir.clone(),
             sidecar_runner: Arc::new(FakeYtPipelineSidecar {
                 sparse_metadata: false,
@@ -1703,7 +1292,6 @@ async fn yt_analyze_job_runs_optional_flux_generative_mode_only_after_ort_and_vl
             model_manager: model_manager.clone(),
             ort_runtime: ort_runtime.clone(),
             vlm_runtime: vlm_runtime.clone(),
-            whisper_runtime: None,
             sd_runtime: Some(sd_runtime),
             session_store: YtSessionStore::default(),
         },
@@ -1731,7 +1319,7 @@ async fn yt_analyze_job_runs_optional_flux_generative_mode_only_after_ort_and_vl
             options,
         },
         Arc::clone(&emitter_fb) as Arc<dyn ProgressEmitter>,
-        YtJobDeps::<_, _, _, _, LocalWhisperProcessRunner, LocalSdProcessRunner> {
+        YtJobDeps::<_, _, _, _, LocalSdProcessRunner> {
             cache_dir,
             sidecar_runner: Arc::new(FakeYtPipelineSidecar {
                 sparse_metadata: false,
@@ -1742,7 +1330,6 @@ async fn yt_analyze_job_runs_optional_flux_generative_mode_only_after_ort_and_vl
             model_manager,
             ort_runtime,
             vlm_runtime,
-            whisper_runtime: None,
             sd_runtime: None,
             session_store: YtSessionStore::default(),
         },
@@ -1845,7 +1432,7 @@ async fn yt_ai_edit_job_supports_optional_flux_generative_refinement_in_9x16() {
             options,
         },
         Arc::clone(&emitter_edit) as Arc<dyn ProgressEmitter>,
-        YtJobDeps::<_, _, _, _, LocalWhisperProcessRunner, _> {
+        YtJobDeps::<_, _, _, _, _> {
             cache_dir,
             sidecar_runner: Arc::new(FakeYtPipelineSidecar {
                 sparse_metadata: false,
@@ -1856,7 +1443,6 @@ async fn yt_ai_edit_job_supports_optional_flux_generative_refinement_in_9x16() {
             model_manager,
             ort_runtime,
             vlm_runtime,
-            whisper_runtime: None,
             sd_runtime: Some(sd_runtime),
             session_store: YtSessionStore::default(),
         },
@@ -1874,6 +1460,333 @@ async fn yt_ai_edit_job_supports_optional_flux_generative_refinement_in_9x16() {
     );
     let size = res.get("size_bytes").and_then(|v| v.as_u64()).unwrap_or(0);
     assert!(size > 0 && (size as usize) < YT_MAX_EXPORT_BYTES);
+}
+
+fn encode_png_data_url(img: &image::RgbaImage) -> String {
+    let mut png_bytes = Vec::new();
+    image::DynamicImage::ImageRgba8(img.clone())
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .expect("encode png mask");
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut b64 = String::with_capacity(png_bytes.len().div_ceil(3) * 4);
+    for chunk in png_bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        b64.push(TABLE[(b0 >> 2) as usize] as char);
+        b64.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            b64.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            b64.push('=');
+        }
+        if chunk.len() > 2 {
+            b64.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            b64.push('=');
+        }
+    }
+    format!("data:image/png;base64,{b64}")
+}
+
+#[tokio::test]
+async fn yt_ai_edit_job_composites_masked_flux_edit_strictly_inside_selection_area() {
+    let dir = TempDirGuard::new("e2e_ai_edit_masked_flux");
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&cache_dir).expect("cache dir");
+    let preview = dir.path().join("preview.png");
+    // Warm red base thumbnail (1280x720) so cool blue SD output [40, 120, 210] contrasts sharply
+    RgbImage::from_pixel(1280, 720, Rgb([220, 50, 30]))
+        .save(&preview)
+        .expect("save preview");
+
+    // Mask covering right half only (x >= 700, white opaque; left half transparent)
+    let mut mask = image::RgbaImage::from_pixel(1280, 720, image::Rgba([0, 0, 0, 0]));
+    for y in 160..560 {
+        for x in 760..1180 {
+            mask.put_pixel(x, y, image::Rgba([255, 255, 255, 255]));
+        }
+    }
+    let mask_data_url = encode_png_data_url(&mask);
+
+    let (sd_runtime, sd_runner) = setup_sd_runtime(dir.path(), false);
+    let config = ConfigStore::with_defaults(dir.path().join("settings.json"));
+    let model_manager = ModelManager::new(
+        config.clone(),
+        dir.path().join("models"),
+        Arc::new(NoopModelDownloadEmitter),
+    );
+    let runtime_manager = RuntimeManager::with_dependencies(
+        dir.path().join("runtimes"),
+        RuntimeManagerDependencies {
+            http_client: reqwest::Client::new(),
+            emitter: Arc::new(NoopRuntimeDownloadEmitter),
+            disk_checker: Arc::new(GenerousDiskChecker),
+            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
+            hardware_override: Some(mock_gpu_survey()),
+            manifest_override: None,
+        },
+    );
+    let ort_runtime = OrtRuntimeCore::with_factory(
+        config.clone(),
+        model_manager.clone(),
+        OrtRuntimeConfig::default(),
+        StubOrtFactory,
+    );
+    let vlm_runtime = VlmRuntimeCore::with_runner(
+        config.clone(),
+        model_manager.clone(),
+        runtime_manager,
+        Arc::new(CountingVlmRunner::default()),
+    );
+
+    let queue = JobQueue::new(1);
+    let emitter_edit = Arc::new(RecordingProgressEmitter::default());
+    let blueprint = YtThumbnailBlueprint {
+        frame_index: 0,
+        headline: "NEW OBJECT".to_string(),
+        template_id: YtBlueprintTemplateId::BoldLeft,
+        face_placement: YtBlueprintFacePlacement::None,
+        color_grade: YtColorGrade::Vibrant,
+        accent_hex: "#FACC15".to_string(),
+    };
+    let mut options = serde_json::Map::new();
+    options.insert("mode".to_string(), serde_json::json!("ai_edit"));
+    options.insert("session_id".to_string(), serde_json::json!("sess-masked"));
+    options.insert(
+        "instruction".to_string(),
+        serde_json::json!("add golden trophy in selected area"),
+    );
+    options.insert("aspect_ratio".to_string(), serde_json::json!("16:9"));
+    options.insert(
+        "preview_path".to_string(),
+        serde_json::json!(preview.to_string_lossy().to_string()),
+    );
+    options.insert(
+        "blueprint".to_string(),
+        serde_json::to_value(&blueprint).expect("blueprint json"),
+    );
+    options.insert(
+        "mask_png_base64".to_string(),
+        serde_json::json!(mask_data_url),
+    );
+    options.insert(
+        "mask_bounds".to_string(),
+        serde_json::json!({ "x": 760, "y": 160, "width": 420, "height": 400 }),
+    );
+
+    let handle = enqueue_yt_analyze_job_with_deps(
+        &queue,
+        JobPayload {
+            inputs: vec![preview.to_string_lossy().into_owned()],
+            output_dir: None,
+            options,
+        },
+        Arc::clone(&emitter_edit) as Arc<dyn ProgressEmitter>,
+        YtJobDeps::<_, _, _, _, _> {
+            cache_dir,
+            sidecar_runner: Arc::new(FakeYtPipelineSidecar {
+                sparse_metadata: false,
+                fail_audio_extract: false,
+            }),
+            disk_checker: Arc::new(GenerousDiskChecker),
+            config_store: config,
+            model_manager,
+            ort_runtime,
+            vlm_runtime,
+            sd_runtime: Some(sd_runtime),
+            session_store: YtSessionStore::default(),
+        },
+    )
+    .expect("enqueue masked ai_edit job");
+
+    let done = wait_for_terminal_event(&emitter_edit, &handle.job_id).await;
+    assert_eq!(done.status, JobStatus::Completed, "event: {:?}", done);
+    let res = done.result.expect("ai_edit result");
+    assert_eq!(
+        res.get("used_generative_mode"),
+        Some(&serde_json::json!(true))
+    );
+
+    // Verify SD prompt received the region cue ("right") and instruction
+    let sd_calls = sd_runner.seen_args.lock().expect("lock sd args").clone();
+    assert_eq!(sd_calls.len(), 1);
+    let prompt_text = sd_calls[0].join(" ");
+    assert!(
+        prompt_text.contains("right") && prompt_text.contains("add golden trophy"),
+        "prompt missing region/instruction: {prompt_text}"
+    );
+
+    // Verify output compositing: unselected left pixel stays warm red, masked right pixel turns blue
+    let out_path = res
+        .get("output_path")
+        .and_then(|v| v.as_str())
+        .expect("output_path");
+    let out_img = image::open(out_path)
+        .expect("open composited output")
+        .to_rgb8();
+    assert_eq!(out_img.dimensions(), (1280, 720));
+    let unselected_px = out_img.get_pixel(120, 360);
+    let masked_px = out_img.get_pixel(960, 360);
+    assert!(
+        unselected_px[0] > 180 && unselected_px[2] < 70,
+        "unselected area should preserve red base frame, got {:?}",
+        unselected_px
+    );
+    assert!(
+        masked_px[2] > 170 && masked_px[0] < 80,
+        "masked area should reflect generated blue output, got {:?}",
+        masked_px
+    );
+}
+
+#[tokio::test]
+async fn yt_ai_edit_job_emits_generative_fallback_warning_when_mask_sent_without_sd_runtime() {
+    let dir = TempDirGuard::new("e2e_ai_edit_masked_no_sd");
+    let cache_dir = dir.path().join("cache");
+    fs::create_dir_all(&cache_dir).expect("cache dir");
+    let preview = dir.path().join("preview.png");
+    RgbImage::from_pixel(1280, 720, Rgb([45, 70, 110]))
+        .save(&preview)
+        .expect("save preview");
+
+    let mask = image::RgbaImage::from_pixel(64, 64, image::Rgba([255, 255, 255, 255]));
+    let mask_data_url = encode_png_data_url(&mask);
+
+    let config = ConfigStore::with_defaults(dir.path().join("settings.json"));
+    let models_dir = dir.path().join("models");
+    let runtimes_dir = dir.path().join("runtimes");
+    let model_manager = ModelManager::new(
+        config.clone(),
+        models_dir.clone(),
+        Arc::new(NoopModelDownloadEmitter),
+    );
+    let runtime_manager = RuntimeManager::with_dependencies(
+        runtimes_dir.clone(),
+        RuntimeManagerDependencies {
+            http_client: reqwest::Client::new(),
+            emitter: Arc::new(NoopRuntimeDownloadEmitter),
+            disk_checker: Arc::new(GenerousDiskChecker),
+            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
+            hardware_override: Some(mock_gpu_survey()),
+            manifest_override: None,
+        },
+    );
+
+    // Install fake VLM model + llama.cpp runtime so VLM path succeeds while SD is absent.
+    fs::create_dir_all(&models_dir).expect("models dir");
+    let vlm_model = models_dir.join("smolvlm-500m-instruct-q8_0.gguf");
+    fs::write(&vlm_model, b"GGUF-FAKE-VLM").expect("write vlm model");
+    let rt_dir = runtimes_dir.join("llama-cpp-cpu");
+    fs::create_dir_all(&rt_dir).expect("rt dir");
+    let rt_bin = rt_dir.join("llama-mtmd-cli.exe");
+    fs::write(&rt_bin, b"EXE").expect("write fake cli");
+
+    let mut active_runtimes = std::collections::BTreeMap::new();
+    active_runtimes.insert("gguf".to_string(), "llama-cpp-cpu".to_string());
+    config
+        .update(
+            museum_image_generator_lib::model::settings::PartialAppSettings {
+                model_storage_dir: Some(Some(models_dir.to_string_lossy().into_owned())),
+                active_runtimes: Some(active_runtimes),
+                ..Default::default()
+            },
+        )
+        .expect("save settings");
+
+    let ort_runtime = OrtRuntimeCore::with_factory(
+        config.clone(),
+        model_manager.clone(),
+        OrtRuntimeConfig::default(),
+        StubOrtFactory,
+    );
+    let vlm_runtime = VlmRuntimeCore::with_runner(
+        config.clone(),
+        model_manager.clone(),
+        runtime_manager,
+        Arc::new(CountingVlmRunner::default()),
+    );
+
+    let queue = JobQueue::new(1);
+    let emitter_edit = Arc::new(RecordingProgressEmitter::default());
+    let blueprint = YtThumbnailBlueprint {
+        frame_index: 0,
+        headline: "ORIGINAL".to_string(),
+        template_id: YtBlueprintTemplateId::BoldLeft,
+        face_placement: YtBlueprintFacePlacement::None,
+        color_grade: YtColorGrade::Vibrant,
+        accent_hex: "#FACC15".to_string(),
+    };
+    let mut options = serde_json::Map::new();
+    options.insert("mode".to_string(), serde_json::json!("ai_edit"));
+    options.insert("instruction".to_string(), serde_json::json!("add object"));
+    options.insert("aspect_ratio".to_string(), serde_json::json!("16:9"));
+    options.insert(
+        "preview_path".to_string(),
+        serde_json::json!(preview.to_string_lossy().to_string()),
+    );
+    options.insert(
+        "blueprint".to_string(),
+        serde_json::to_value(&blueprint).expect("blueprint json"),
+    );
+    options.insert(
+        "mask_png_base64".to_string(),
+        serde_json::json!(mask_data_url),
+    );
+
+    let handle = enqueue_yt_analyze_job_with_deps(
+        &queue,
+        JobPayload {
+            inputs: vec![preview.to_string_lossy().into_owned()],
+            output_dir: None,
+            options,
+        },
+        Arc::clone(&emitter_edit) as Arc<dyn ProgressEmitter>,
+        YtJobDeps::<_, _, _, _, LocalSdProcessRunner> {
+            cache_dir,
+            sidecar_runner: Arc::new(FakeYtPipelineSidecar {
+                sparse_metadata: false,
+                fail_audio_extract: false,
+            }),
+            disk_checker: Arc::new(GenerousDiskChecker),
+            config_store: config,
+            model_manager,
+            ort_runtime,
+            vlm_runtime,
+            sd_runtime: None,
+            session_store: YtSessionStore::default(),
+        },
+    )
+    .expect("enqueue masked fallback ai_edit job");
+
+    let done = wait_for_terminal_event(&emitter_edit, &handle.job_id).await;
+    // Without an installed VLM catalog entry or SD runtime, this cleanly surfaces ErrModelMissing("flux2-klein-4b")
+    // OR if VLM runs, emits generative_mode_unavailable_fallback.
+    if done.status == JobStatus::Failed {
+        assert_eq!(done.error_code.as_deref(), Some("ErrModelMissing"));
+    } else {
+        assert_eq!(done.status, JobStatus::Completed);
+        let res = done.result.expect("ai_edit result");
+        assert_eq!(
+            res.get("used_generative_mode"),
+            Some(&serde_json::json!(false))
+        );
+        let warnings = res
+            .get("warnings")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.as_str() == Some("generative_mode_unavailable_fallback")),
+            "expected generative_mode_unavailable_fallback warning, got {:?}",
+            warnings
+        );
+    }
 }
 
 #[test]
@@ -2067,6 +1980,7 @@ async fn sd_runtime_falls_back_on_gpu_spawn_error_and_fails_cleanly_when_no_cpu_
             license: "Apache-2.0".to_string(),
             default: true,
             min_ram_mb: 8192,
+            companions: Vec::new(),
         }],
     };
     write_manifest_cache(&models_dir_b, &manifest_b).expect("write manifest");
@@ -2195,7 +2109,7 @@ async fn yt_ai_edit_generative_without_vlm_rejects_missing_preview_path() {
             options,
         },
         Arc::clone(&emitter) as Arc<dyn ProgressEmitter>,
-        YtJobDeps::<_, _, _, _, LocalWhisperProcessRunner, _> {
+        YtJobDeps::<_, _, _, _, _> {
             cache_dir,
             sidecar_runner: Arc::new(FakeYtPipelineSidecar {
                 sparse_metadata: false,
@@ -2206,7 +2120,6 @@ async fn yt_ai_edit_generative_without_vlm_rejects_missing_preview_path() {
             model_manager,
             ort_runtime,
             vlm_runtime,
-            whisper_runtime: None,
             sd_runtime: Some(sd_runtime),
             session_store: YtSessionStore::default(),
         },
@@ -2216,4 +2129,252 @@ async fn yt_ai_edit_generative_without_vlm_rejects_missing_preview_path() {
     let done = wait_for_terminal_event(&emitter, &handle.job_id).await;
     assert_eq!(done.status, JobStatus::Failed);
     assert_eq!(done.error_code.as_deref(), Some("ErrValidation"));
+    assert!(
+        done.error_message
+            .as_deref()
+            .is_some_and(|msg| !msg.is_empty()),
+        "failed JobProgressEvent must carry sanitized error_message detail"
+    );
+}
+
+struct BackendStatusSdRunner {
+    fail_backends: Vec<String>,
+    seen_binaries: Mutex<Vec<String>>,
+}
+
+impl SdProcessRunner for BackendStatusSdRunner {
+    fn run(
+        &self,
+        invocation: SdProcessInvocation,
+        _cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<SdProcessOutput, AppError>> + Send>> {
+        let bin_str = invocation.binary_path.to_string_lossy().into_owned();
+        self.seen_binaries
+            .lock()
+            .expect("lock bins")
+            .push(bin_str.clone());
+        let should_fail = self.fail_backends.iter().any(|pat| bin_str.contains(pat));
+        let out_path = invocation
+            .args
+            .windows(2)
+            .find(|w| w[0] == "-o")
+            .map(|w| PathBuf::from(&w[1]));
+
+        Box::pin(async move {
+            if should_fail {
+                return Ok(SdProcessOutput {
+                    status_code: -1073741515,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                });
+            }
+            if let Some(path) = out_path {
+                RgbImage::from_pixel(64, 64, Rgb([40, 120, 200]))
+                    .save(&path)
+                    .expect("write mock sd output");
+            }
+            Ok(SdProcessOutput {
+                status_code: 0,
+                stdout: "ok".to_string(),
+                stderr: String::new(),
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn sd_runtime_falls_back_from_rocm_to_vulkan_before_cpu_and_surfaces_real_pack_error() {
+    use museum_image_generator_lib::model::settings::PartialAppSettings;
+
+    let amd_survey = HardwareSurvey {
+        os: "windows".to_string(),
+        cpu: CpuInfo {
+            name: "Test AMD CPU".to_string(),
+            arch: "x86_64".to_string(),
+            logical_cores: 8,
+            simd_features: vec!["x86_64".to_string(), "avx2".to_string()],
+            compatible: true,
+        },
+        ram_mb: Some(16384),
+        vram_mb: Some(8192),
+        gpus: vec![GpuInfo {
+            name: "AMD Radeon RX 9060 XT".to_string(),
+            vendor: GpuVendor::Amd,
+            vram_mb: Some(8192),
+            hardware_accelerated: true,
+            adapter_index: Some(0),
+        }],
+        directml_available: true,
+        recommended_provider: ExecutionProvider::DirectMl,
+    };
+
+    let dir = TempDirGuard::new("sd_rocm_to_vk");
+    let config = ConfigStore::with_defaults(dir.path().join("settings.json"));
+    let models_dir = dir.path().join("models");
+    let runtimes_dir = dir.path().join("runtimes");
+    fs::create_dir_all(&models_dir).expect("models dir");
+    fs::create_dir_all(&runtimes_dir).expect("runtimes dir");
+
+    let manifest = ModelManifest {
+        manifest_version: 99,
+        updated_at: "2027-01-01T00:00:00Z".to_string(),
+        models: vec![ModelManifestEntry {
+            id: "flux2-klein-4b-q4km".to_string(),
+            name: "FLUX.2-klein-4B".to_string(),
+            feature: ModelFeature::YtGenerative,
+            version: "1.0.0".to_string(),
+            format: ModelFormat::Gguf,
+            url: "https://example.com/flux.gguf".to_string(),
+            sha256: "b".repeat(64),
+            size_bytes: 1024,
+            license: "Apache-2.0".to_string(),
+            default: true,
+            min_ram_mb: 8192,
+            companions: Vec::new(),
+        }],
+    };
+    write_manifest_cache(&models_dir, &manifest).expect("write manifest");
+    fs::write(models_dir.join("flux2-klein-4b-q4km.gguf"), b"GGUF").expect("write flux");
+
+    install_fake_runtime_packs(
+        &runtimes_dir,
+        &[
+            ("sd-cpp-rocm-win-x64", "sd-cli.exe"),
+            ("sd-cpp-vulkan-win-x64", "sd-cli.exe"),
+            ("sd-cpp-cpu-win-x64", "sd-cli.exe"),
+        ],
+    );
+    let rt_manifest = RuntimeManifest {
+        manifest_version: 99,
+        updated_at: "2027-01-01T00:00:00Z".to_string(),
+        runtimes: vec![
+            dummy_runtime_entry(
+                "sd-cpp-rocm-win-x64",
+                RuntimeFormat::StableDiffusion,
+                RuntimeBackendType::Rocm,
+                "sd-cli.exe",
+            ),
+            dummy_runtime_entry(
+                "sd-cpp-vulkan-win-x64",
+                RuntimeFormat::StableDiffusion,
+                RuntimeBackendType::Vulkan,
+                "sd-cli.exe",
+            ),
+            dummy_runtime_entry(
+                "sd-cpp-cpu-win-x64",
+                RuntimeFormat::StableDiffusion,
+                RuntimeBackendType::Cpu,
+                "sd-cli.exe",
+            ),
+        ],
+    };
+
+    let mm = ModelManager::new(
+        config.clone(),
+        models_dir,
+        Arc::new(NoopModelDownloadEmitter),
+    );
+    let rm = RuntimeManager::with_dependencies(
+        runtimes_dir,
+        RuntimeManagerDependencies {
+            http_client: reqwest::Client::new(),
+            emitter: Arc::new(NoopRuntimeDownloadEmitter),
+            disk_checker: Arc::new(GenerousDiskChecker),
+            extractor: Arc::new(DefaultRuntimeArchiveExtractor),
+            hardware_override: Some(amd_survey),
+            manifest_override: Some(rt_manifest),
+        },
+    );
+
+    // 1. On Windows AMD without rocblas.dll/hipblas.dll, auto-ranking prefers Vulkan over ROCm.
+    #[cfg(windows)]
+    {
+        let auto_selected = rm
+            .resolve_active_runtime(RuntimeFormat::StableDiffusion, &config.get().expect("cfg"))
+            .expect("resolve auto SD runtime");
+        assert_eq!(auto_selected.pack.id, "sd-cpp-vulkan-win-x64");
+    }
+
+    // 2. When user explicitly selects ROCm and it fails with STATUS_DLL_NOT_FOUND (-1073741515),
+    //    sd_runtime falls back to installed Vulkan BEFORE touching CPU.
+    let mut active = BTreeMap::new();
+    active.insert(
+        "stable_diffusion".to_string(),
+        "sd-cpp-rocm-win-x64".to_string(),
+    );
+    config
+        .update(PartialAppSettings {
+            active_runtimes: Some(active),
+            ..Default::default()
+        })
+        .expect("set active rocm");
+
+    let runner_vk_ok = Arc::new(BackendStatusSdRunner {
+        fail_backends: vec!["sd-cpp-rocm-win-x64".to_string()],
+        seen_binaries: Mutex::new(Vec::new()),
+    });
+    let sd_vk = SdRuntimeCore::with_runner(
+        config.clone(),
+        mm.clone(),
+        rm.clone(),
+        Arc::clone(&runner_vk_ok),
+    );
+    let out = sd_vk
+        .generate(
+            &SdGenerateRequest {
+                model_id: None,
+                prompt: "add cartoon fish".to_string(),
+                negative_prompt: String::new(),
+                reference_images: Vec::new(),
+                target_width: 1280,
+                target_height: 720,
+                output_path: dir.path().join("vk_ok.png"),
+                seed: Some(1),
+                timeout: Duration::from_secs(30),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("ROCm DLL failure must recover via Vulkan pack");
+    assert_eq!(out.runtime_id, "sd-cpp-vulkan-win-x64");
+    assert_eq!(out.backend_type, RuntimeBackendType::Vulkan);
+    assert!(!out.used_cpu_fallback);
+    {
+        let bins = runner_vk_ok.seen_binaries.lock().expect("lock bins");
+        assert_eq!(bins.len(), 2);
+        assert!(bins[0].contains("sd-cpp-rocm-win-x64"));
+        assert!(bins[1].contains("sd-cpp-vulkan-win-x64"));
+    }
+
+    // 3. When ROCm, Vulkan, AND CPU all fail, surface ErrGpuExecution with pack ID + exit code.
+    let runner_all_fail = Arc::new(BackendStatusSdRunner {
+        fail_backends: vec![
+            "sd-cpp-rocm-win-x64".to_string(),
+            "sd-cpp-vulkan-win-x64".to_string(),
+            "sd-cpp-cpu-win-x64".to_string(),
+        ],
+        seen_binaries: Mutex::new(Vec::new()),
+    });
+    let sd_fail = SdRuntimeCore::with_runner(config, mm, rm, Arc::clone(&runner_all_fail));
+    let err = sd_fail
+        .generate(
+            &SdGenerateRequest {
+                model_id: None,
+                prompt: "add cartoon fish".to_string(),
+                negative_prompt: String::new(),
+                reference_images: Vec::new(),
+                target_width: 1280,
+                target_height: 720,
+                output_path: dir.path().join("all_fail.png"),
+                seed: Some(2),
+                timeout: Duration::from_secs(30),
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .expect_err("all failing packs must return ErrGpuExecution");
+    assert_eq!(err.code(), "ErrGpuExecution");
+    let msg = err.to_string();
+    assert!(msg.contains("sd-cpp-vulkan-win-x64"), "got: {msg}");
+    assert!(msg.contains("-1073741515"), "got: {msg}");
 }

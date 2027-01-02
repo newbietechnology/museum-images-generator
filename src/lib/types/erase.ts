@@ -30,13 +30,14 @@ export interface StageTransform {
   y: number;
 }
 
-/** Single vector brush or eraser stroke stored in 1:1 source-image pixel coordinates. */
+/** Single vector brush/eraser stroke or rectangular area selection stored in 1:1 image coordinates. */
 export interface MaskStroke {
   id: string;
   mode: MaskToolMode;
   size: number;
-  /** Flat `[x0, y0, x1, y1, ...]` coordinates in source image space. */
+  /** Flat `[x0, y0, x1, y1, ...]` coordinates for strokes, or `[x, y, width, height]` for `shape: "rect"`. */
   points: readonly number[];
+  shape?: "stroke" | "rect";
 }
 
 export type InpaintModelProfile = "mi_gan" | "la_ma";
@@ -117,6 +118,7 @@ export interface MaskExportResult {
   erasedPixelCount: number;
   coverageRatio: number;
   isEmpty: boolean;
+  bounds?: MaskRect | null;
 }
 
 /** Immutable snapshot in the unified brush-stroke + multi-pass inpaint history stack. */

@@ -45,36 +45,72 @@ const FACE_EXTENSION_SET = new Set(THUMBNAIL_FACE_EXTENSIONS);
 
 const THUMBNAIL_TEMPLATES: readonly ThumbnailTemplateSpec[] = [
   {
+    // Subject Right + Bold Hook Left (avoids bottom-right YouTube timestamp corner)
     id: "classic_hook",
     aspectRatio: "16:9",
     width: THUMBNAIL_DIMENSIONS["16:9"].width,
     height: THUMBNAIL_DIMENSIONS["16:9"].height,
     safeMarginPct: { top: 6, right: 6, bottom: 10, left: 6 },
-    headlineRect: { x: 0.06, y: 0.14, width: 0.52, height: 0.48 },
-    faceRect: { x: 0.58, y: 0.1, width: 0.36, height: 0.84 },
+    headlineRect: { x: 0.05, y: 0.14, width: 0.5, height: 0.48 },
+    faceRect: { x: 0.57, y: 0.08, width: 0.36, height: 0.72 },
     supportsSubjectBehindText: true,
+    backgroundFocus: { x: 0.62, y: 0.45 },
   },
   {
+    // Subject Left + Bold Hook Right (keeps headline above bottom-right timestamp corner)
     id: "face_reaction",
     aspectRatio: "16:9",
     width: THUMBNAIL_DIMENSIONS["16:9"].width,
     height: THUMBNAIL_DIMENSIONS["16:9"].height,
     safeMarginPct: { top: 6, right: 6, bottom: 10, left: 6 },
-    headlineRect: { x: 0.46, y: 0.18, width: 0.48, height: 0.44 },
-    faceRect: { x: 0.06, y: 0.08, width: 0.38, height: 0.86 },
+    headlineRect: { x: 0.46, y: 0.14, width: 0.48, height: 0.46 },
+    faceRect: { x: 0.05, y: 0.08, width: 0.38, height: 0.84 },
     supportsSubjectBehindText: false,
+    backgroundFocus: { x: 0.38, y: 0.45 },
   },
   {
+    // Centered Big Face + Bottom Banner (stops at x=0.78 to keep bottom-right timestamp clear)
     id: "minimal_bold",
     aspectRatio: "16:9",
     width: THUMBNAIL_DIMENSIONS["16:9"].width,
     height: THUMBNAIL_DIMENSIONS["16:9"].height,
-    safeMarginPct: { top: 8, right: 8, bottom: 12, left: 8 },
-    headlineRect: { x: 0.08, y: 0.58, width: 0.84, height: 0.28 },
-    faceRect: { x: 0.3, y: 0.08, width: 0.4, height: 0.52 },
+    safeMarginPct: { top: 6, right: 20, bottom: 12, left: 6 },
+    headlineRect: { x: 0.06, y: 0.62, width: 0.72, height: 0.24 },
+    faceRect: { x: 0.3, y: 0.06, width: 0.4, height: 0.54 },
     supportsSubjectBehindText: true,
+    backgroundFocus: { x: 0.5, y: 0.42 },
+    defaultPillBg: "#111827",
   },
   {
+    // Split Comparison / Before-After with top banner and clear bottom-right timestamp corner
+    id: "split_comparison",
+    aspectRatio: "16:9",
+    width: THUMBNAIL_DIMENSIONS["16:9"].width,
+    height: THUMBNAIL_DIMENSIONS["16:9"].height,
+    safeMarginPct: { top: 6, right: 6, bottom: 18, left: 6 },
+    headlineRect: { x: 0.06, y: 0.07, width: 0.88, height: 0.2 },
+    faceRect: { x: 0.06, y: 0.32, width: 0.38, height: 0.6 },
+    focusRect: { x: 0.54, y: 0.32, width: 0.4, height: 0.48 },
+    splitDivider: true,
+    supportsSubjectBehindText: false,
+    backgroundFocus: { x: 0.5, y: 0.5 },
+    defaultPillBg: "#FACC15",
+  },
+  {
+    // Reaction Face + Focus Zone (highlights subject zone cleanly above bottom-right timestamp)
+    id: "reaction_focus",
+    aspectRatio: "16:9",
+    width: THUMBNAIL_DIMENSIONS["16:9"].width,
+    height: THUMBNAIL_DIMENSIONS["16:9"].height,
+    safeMarginPct: { top: 6, right: 6, bottom: 18, left: 6 },
+    headlineRect: { x: 0.42, y: 0.07, width: 0.52, height: 0.24 },
+    faceRect: { x: 0.05, y: 0.14, width: 0.33, height: 0.78 },
+    focusRect: { x: 0.46, y: 0.35, width: 0.44, height: 0.44 },
+    supportsSubjectBehindText: false,
+    backgroundFocus: { x: 0.68, y: 0.5 },
+  },
+  {
+    // Shorts 9:16 Vertical Hook (clears Shorts right action buttons and bottom caption bar)
     id: "shorts_spotlight",
     aspectRatio: "9:16",
     width: THUMBNAIL_DIMENSIONS["9:16"].width,
@@ -83,6 +119,7 @@ const THUMBNAIL_TEMPLATES: readonly ThumbnailTemplateSpec[] = [
     headlineRect: { x: 0.08, y: 0.12, width: 0.78, height: 0.22 },
     faceRect: { x: 0.14, y: 0.36, width: 0.7, height: 0.44 },
     supportsSubjectBehindText: true,
+    backgroundFocus: { x: 0.5, y: 0.45 },
   },
 ] as const;
 
@@ -411,11 +448,33 @@ function asTemplateId(value: unknown): ThumbnailTemplateId | undefined {
     value === "classic_hook" ||
     value === "face_reaction" ||
     value === "minimal_bold" ||
+    value === "split_comparison" ||
+    value === "reaction_focus" ||
     value === "shorts_spotlight"
   ) {
     return value;
   }
   return undefined;
+}
+
+/** Map a backend VLM blueprint template ID to the matching frontend composer template. */
+export function mapBlueprintTemplateToComposerTemplate(
+  blueprintTemplate: YtBlueprintTemplateId,
+  aspectRatio: ThumbnailAspectRatio,
+): ThumbnailTemplateId {
+  if (aspectRatio === "9:16") {
+    return "shorts_spotlight";
+  }
+  switch (blueprintTemplate) {
+    case "bold_left":
+      return "classic_hook";
+    case "bold_right":
+      return "face_reaction";
+    case "split_reaction":
+      return "reaction_focus";
+    case "center_drama":
+      return "minimal_bold";
+  }
 }
 
 function asBlueprintTemplateId(value: unknown): YtBlueprintTemplateId {
@@ -477,6 +536,7 @@ export function buildThumbnailAiEditPayload(
   const previewPath = options.previewPath.trim();
   const sourceFramePath = options.sourceFramePath?.trim() || previewPath;
   const sessionId = options.sessionId?.trim() || "";
+  const maskPngBase64 = options.maskPngBase64?.trim() || null;
 
   return {
     inputs: [previewPath],
@@ -490,6 +550,9 @@ export function buildThumbnailAiEditPayload(
       aspect_ratio: options.aspectRatio,
       language: options.language,
       has_custom_face: options.hasCustomFace,
+      ...(maskPngBase64 ? { mask_png_base64: maskPngBase64 } : {}),
+      ...(options.maskBounds ? { mask_bounds: options.maskBounds } : {}),
+      ...(options.generativeMode ? { generative_mode: true } : {}),
     },
   };
 }
@@ -521,6 +584,7 @@ export function parseThumbnailAiEditResult(
     size_bytes: sizeBytes,
     model_id: asNonEmptyString(result.model_id),
     used_cpu_fallback: result.used_cpu_fallback === true,
+    used_generative_mode: result.used_generative_mode === true,
     warnings,
   };
 }

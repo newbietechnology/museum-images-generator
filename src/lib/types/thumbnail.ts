@@ -1,4 +1,4 @@
-import type { MaskStroke, MaskToolMode } from "./erase";
+import type { MaskRect, MaskStroke, MaskToolMode } from "./erase";
 
 /**
  * Shared TypeScript types and constants for the `/thumbnail` 6-screen Paper flow
@@ -20,6 +20,8 @@ export type ThumbnailTemplateId =
   | "classic_hook"
   | "face_reaction"
   | "minimal_bold"
+  | "split_comparison"
+  | "reaction_focus"
   | "shorts_spotlight";
 
 export interface ThumbnailDimensions {
@@ -50,6 +52,10 @@ export interface ThumbnailTemplateSpec {
   readonly headlineRect: NormalizedRect;
   readonly faceRect: NormalizedRect;
   readonly supportsSubjectBehindText: boolean;
+  readonly backgroundFocus?: { readonly x: number; readonly y: number };
+  readonly focusRect?: NormalizedRect;
+  readonly splitDivider?: boolean;
+  readonly defaultPillBg?: string | null;
 }
 
 export type YoutubeUrlInvalidReason =
@@ -97,7 +103,21 @@ export interface EditSelectionActionState {
   readonly removeBgDisabledReason: RemoveBgDisabledReason | null;
 }
 
-export type ThumbnailEditToolMode = MaskToolMode;
+export type ThumbnailComposerToolMode =
+  | "select"
+  | MaskToolMode
+  | "marquee"
+  | "hand";
+
+export type ThumbnailSelectableObject = "headline" | "face" | "subject";
+
+export interface ThumbnailSubjectTransform {
+  readonly x: number;
+  readonly y: number;
+  readonly scale: number;
+}
+
+export type ThumbnailEditToolMode = ThumbnailComposerToolMode;
 
 export type YtThumbnailQuality = "maxres" | "sd" | "hq" | "mq";
 
@@ -183,6 +203,9 @@ export interface ThumbnailAiEditOptions {
   readonly aspectRatio: ThumbnailAspectRatio;
   readonly language: string;
   readonly hasCustomFace: boolean;
+  readonly maskPngBase64?: string | null;
+  readonly maskBounds?: MaskRect | null;
+  readonly generativeMode?: boolean;
 }
 
 export interface ThumbnailAiEditResult {
@@ -193,6 +216,7 @@ export interface ThumbnailAiEditResult {
   readonly size_bytes: number;
   readonly model_id: string | null;
   readonly used_cpu_fallback: boolean;
+  readonly used_generative_mode: boolean;
   readonly warnings: string[];
 }
 
@@ -206,8 +230,6 @@ export type ThumbnailDisplayFont =
 export type ThumbnailTextAlign = "left" | "center" | "right";
 
 export type ThumbnailExportFormat = "jpg" | "png";
-
-export type ThumbnailComposerToolMode = "select" | MaskToolMode;
 
 export interface CoverCropRect {
   readonly x: number;
@@ -261,6 +283,7 @@ export interface ThumbnailComposerSnapshot {
   readonly subjectPath: string | null;
   readonly subjectSrc: string | null;
   readonly subjectVisible: boolean;
+  readonly subjectTransform?: ThumbnailSubjectTransform;
   readonly aspectRatio: ThumbnailAspectRatio;
   readonly templateId: ThumbnailTemplateId;
   readonly headline: ThumbnailHeadlineLayer;

@@ -34,8 +34,9 @@
 | **YT Context VLM** | SmolVLM2-2.2B-Instruct (`ggml-org/SmolVLM2-2.2B-Instruct-GGUF`) | GGUF (`Q4_K_M` + `mmproj`) | ~1.1 GB | Apache-2.0 | No (Recommended Video) | `~2.5–3.5 GB` VRAM; video-native multi-frame VLM within `<= 6 GB` VRAM. |
 | **YT Context VLM** | Qwen3-VL-2B-Instruct (`Qwen/Qwen3-VL-2B-Instruct-GGUF`) | GGUF (`Q4_K_M` + `mmproj Q8_0`) | ~1.56 GB | Apache-2.0 | No (Recommended `id`/`en`) | `~3.0–4.5 GB` VRAM; strong bilingual (`id`/`en`) blueprint, `Edit With AI`, and title generation. |
 | **YT Context VLM** | Qwen3-VL-4B-Instruct (`Qwen/Qwen3-VL-4B-Instruct-GGUF`) | GGUF (`Q4_K_M` + `mmproj Q8_0`) | ~3.1 GB | Apache-2.0 | No (Quality `6 GB`) | `~4.8–5.8 GB` VRAM (bounded context); optional high-accuracy tier for 6 GB+ GPUs. |
-| **YT Transcript (P1)** | Whisper `tiny` / `base` (`ggerganov/whisper.cpp`) | GGML / GGUF | ~75–145 MB | MIT | No (P1) | `~0.4–0.6 GB` VRAM; optional audio context when captions/description are sparse. |
-| **YT Generative Mode (P1)** | FLUX.2-klein-4B (`black-forest-labs/FLUX.2-klein-4B` GGUF + pruned `Qwen3-4B` encoder) | GGUF (`Q4_K_M`) via `stable-diffusion.cpp` | ~3.5–4.5 GB | Apache-2.0 | No (P1 Optional) | `~4.8–5.8 GB` VRAM with VAE tiling + layer offloading; optional multi-reference thumbnail generation & `Edit With AI`. |
+| **YT Generative Mode (P1)** | FLUX.2-klein-4B (`unsloth/FLUX.2-klein-4B-GGUF` `flux-2-klein-4b-Q4_K_M.gguf` + companions `Qwen/Qwen3-4B-GGUF` `Qwen3-4B-Q4_K_M.gguf` & `Comfy-Org/flux2-klein-4B` `flux2-vae.safetensors`) | GGUF (`Q4_K_M`) via `stable-diffusion.cpp` (`master-1352-400a530`) | ~5.06 GiB total (`2.43` + `2.33` + `0.32` GiB) | Apache-2.0 | Yes (`yt_generative`, optional) | `~4.8–5.8 GB` VRAM sequential peak with `--vae-tiling --offload-to-cpu --mmap`; `ModelManager` downloads, SHA-256 verifies, gates `Installed` status, migrates, and deletes primary + companions as a single unit. |
+
+> *Note: Local `whisper.cpp` (`yt_transcript`) audio transcription packs and models were removed from the runtime and model manifests; `/thumbnail` context uses YouTube title, description, chapters, and captions.*
 
 > **Core Pack Footprint**: Default image-editing models (`BiRefNet-lite` + `realesr-general-x4v3` + `MI-GAN`) total **~215 MB** (well below the **< 500 MB** budget). Adding `YuNet` + `SmolVLM-500M` brings the full suite including YouTube VLM to **~565–665 MB**.
 
@@ -55,7 +56,7 @@
 
 ## 4. Model Manifest Schema (`src-tauri/resources/model_manifest.json`) & 3-Tier Sync Strategy
 
-Because this repository is public, `src-tauri/resources/model_manifest.json` serves as the single source of truth for the curated model catalog and is auto-updated via a weekly GitHub Action (`.github/workflows/update-model-manifest.yml`) running `scripts/sync_model_manifest.mjs`. The sync script combines stable pinned default seeds (`scripts/model_sources.json`) with dynamic Hugging Face Hub API discovery (`https://huggingface.co/api/models`) across `upscale`, `remove_bg`, `erase_object`, `yt_face_scoring`, and `yt_context_vlm`, enforcing the OSI-permissive license allowlist (excluding `RMBG-1.4` / `RMBG-2.0`), a `<= 2 GiB` desktop size cap (`min_ram_mb <= 4096`), SHA-256 deduplication, and mandatory 64-char hex LFS SHA-256 verification (skipping unverified candidates) before opening a Pull Request (never auto-pushing to `main`).
+Because this repository is public, `src-tauri/resources/model_manifest.json` serves as the single source of truth for the curated model catalog and is auto-updated via a weekly GitHub Action (`.github/workflows/update-model-manifest.yml`) running `scripts/sync_model_manifest.mjs`. The sync script combines stable pinned default seeds (`scripts/model_sources.json`, including `flux2-klein-4b-q4km` with verified `companions`) with dynamic Hugging Face Hub API discovery (`https://huggingface.co/api/models`) across `upscale`, `remove_bg`, `erase_object`, `yt_face_scoring`, and `yt_context_vlm`, enforcing the OSI-permissive license allowlist (excluding `RMBG-1.4` / `RMBG-2.0`), a `<= 2 GiB` desktop size cap (`<= 3 GiB` per file for `yt_generative` via `feature_max_size_bytes`), SHA-256 deduplication, and mandatory 64-char hex LFS SHA-256 verification on both primary and companion files (skipping unverified candidates) before opening a Pull Request (never auto-pushing to `main`).
 
 ### 3-Tier Manifest Loading Strategy (`services/model_manager/manifest.rs`)
 
@@ -90,6 +91,7 @@ Because this repository is public, `src-tauri/resources/model_manifest.json` ser
 - **`manifest_version`** *(integer, monotonic)*: Incremented whenever model entries change so clients only promote newer cached/remote manifests.
 - **`updated_at`** *(ISO-8601 UTC string)*: Timestamp of the last manifest update.
 - **`models[].sha256`** *(required 64-char lowercase hex)*: Mandatory digest verified against downloaded `.part` files before atomic promotion.
+- **`models[].companions`** *(optional array of `{ filename, url, sha256, size_bytes }`)*: Companion weights downloaded/verified alongside the primary file (e.g., `Qwen3-4B-Q4_K_M.gguf` and `flux2-vae.safetensors` for `flux2-klein-4b-q4km`). Each companion enforces safe filename validation (no path traversal), `https://` URL, positive `size_bytes`, and 64-char lowercase hex SHA-256; `ModelInfo.size_bytes` reports combined primary + companion bytes, and `Installed` status requires all files on disk.
 - **`models[].license`** *(required OSI-permissive allowlist)*: Must be one of `MIT`, `Apache-2.0`, `BSD-3-Clause`; non-commercial models (`RMBG-1.4`, `RMBG-2.0`) are strictly rejected.
 
 [← Back to PRD Index](../README.md)

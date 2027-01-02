@@ -38,6 +38,10 @@
         return m.tools_thumbnail_template_face_reaction();
       case "minimal_bold":
         return m.tools_thumbnail_template_minimal_bold();
+      case "split_comparison":
+        return m.tools_thumbnail_template_split_comparison();
+      case "reaction_focus":
+        return m.tools_thumbnail_template_reaction_focus();
       case "shorts_spotlight":
         return m.tools_thumbnail_template_shorts_spotlight();
     }
@@ -130,6 +134,17 @@
               template.aspectRatio === "16:9" ? "aspect-video" : "aspect-[9/16] max-h-24",
             )}
           >
+            {#if template.splitDivider}
+              <div
+                class="bg-border/90 absolute top-0 bottom-0 left-1/2 w-px -translate-x-1/2"
+              ></div>
+            {/if}
+            {#if template.focusRect}
+              <div
+                class="border-warning/70 bg-warning/10 absolute rounded-[2px] border border-dashed"
+                style={`left:${template.focusRect.x * 100}%;top:${template.focusRect.y * 100}%;width:${template.focusRect.width * 100}%;height:${template.focusRect.height * 100}%;`}
+              ></div>
+            {/if}
             <div
               class="bg-primary/25 border-primary/50 absolute rounded-[2px] border"
               style={`left:${template.headlineRect.x * 100}%;top:${template.headlineRect.y * 100}%;width:${template.headlineRect.width * 100}%;height:${template.headlineRect.height * 100}%;`}
@@ -138,6 +153,11 @@
               class="bg-tool-icon-accent/30 border-tool-icon-accent/60 absolute rounded-full border"
               style={`left:${template.faceRect.x * 100}%;top:${template.faceRect.y * 100}%;width:${template.faceRect.width * 100}%;height:${template.faceRect.height * 100}%;`}
             ></div>
+            {#if template.aspectRatio === "16:9"}
+              <div
+                class="bg-foreground/35 absolute right-1 bottom-1 h-1.5 w-3.5 rounded-[1px]"
+              ></div>
+            {/if}
           </div>
 
           <span class="truncate text-xs font-medium">

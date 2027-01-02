@@ -191,14 +191,27 @@ describe("thumbnailComposer pure helpers", () => {
       blueprint: SAMPLE_ITEM.blueprint!,
       previewPath: "C:\\out\\v1.jpg",
       sourceFramePath: "C:\\out\\v1_bg.jpg",
-      instruction: "Make headline punchier",
+      instruction: "Add glowing artifact in selected area",
       aspectRatio: "9:16",
       language: "id",
       hasCustomFace: true,
+      maskPngBase64: "data:image/png;base64,iVBORw0KGgo=",
+      maskBounds: { x: 100, y: 120, width: 220, height: 180 },
+      generativeMode: true,
     });
     expect(aiPayload.inputs).toEqual(["C:\\out\\v1.jpg"]);
     expect(aiPayload.options?.mode).toBe("ai_edit");
     expect(aiPayload.options?.aspect_ratio).toBe("9:16");
+    expect(aiPayload.options?.mask_png_base64).toBe(
+      "data:image/png;base64,iVBORw0KGgo=",
+    );
+    expect(aiPayload.options?.mask_bounds).toEqual({
+      x: 100,
+      y: 120,
+      width: 220,
+      height: 180,
+    });
+    expect(aiPayload.options?.generative_mode).toBe(true);
 
     const parsedEdit = parseThumbnailAiEditResult({
       blueprint: {
@@ -209,10 +222,46 @@ describe("thumbnailComposer pure helpers", () => {
       width: 720,
       height: 1280,
       size_bytes: 180_000,
-      model_id: "qwen3-vl-2b",
+      model_id: "flux2-klein-4b",
       used_cpu_fallback: false,
+      used_generative_mode: true,
     });
     expect(parsedEdit?.blueprint.headline).toBe("RAHASIA MUSEUM!");
     expect(parsedEdit?.output_path).toBe("C:\\out\\ai_edit_1.jpg");
+    expect(parsedEdit?.used_generative_mode).toBe(true);
+  });
+
+  it("inverse-maps rectangular area selection strokes and reflows Split Comparison / Reaction Focus safely", () => {
+    const rectStroke: MaskStroke = {
+      id: "r1",
+      mode: "brush",
+      size: 1,
+      shape: "rect",
+      points: [180, 320, 360, 400],
+    };
+    const mapped = mapLogicalStrokesToSourceImage(
+      [rectStroke],
+      1280,
+      720,
+      720,
+      1280,
+    );
+    expect(mapped[0].shape).toBe("rect");
+    expect(mapped[0].points[2]).toBeCloseTo(360 / (1280 / 720), 2);
+    expect(mapped[0].points[3]).toBeCloseTo(400 / (1280 / 720), 2);
+
+    const initial = createInitialComposerSnapshot(SAMPLE_ITEM, null);
+    const split = applyTemplateToSnapshot(initial, "16:9", "split_comparison");
+    expect(split.templateId).toBe("split_comparison");
+    expect(split.headline.align).toBe("center");
+    expect(split.headline.pillBg).toBe("#FACC15");
+
+    const focus = applyTemplateToSnapshot(initial, "16:9", "reaction_focus");
+    expect(focus.templateId).toBe("reaction_focus");
+    expect(focus.headline.y + 80).toBeLessThan(720 * 0.82);
+
+    const leftFocus = computeCoverCropRect(1920, 720, 1280, 720, 0.2, 0.5);
+    const rightFocus = computeCoverCropRect(1920, 720, 1280, 720, 0.8, 0.5);
+    expect(leftFocus.x).toBeGreaterThan(rightFocus.x);
   });
 });

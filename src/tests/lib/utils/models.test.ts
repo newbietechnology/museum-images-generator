@@ -169,7 +169,6 @@ describe("model utility helpers", () => {
     expect(getExpectedImportExtension("erase_object")).toBe("onnx");
     expect(getExpectedImportExtension("yt_face_scoring")).toBe("onnx");
     expect(getExpectedImportExtension("yt_context_vlm")).toBe("gguf");
-    expect(getExpectedImportExtension("yt_transcript")).toBe("gguf");
     expect(getExpectedImportExtension("yt_generative")).toBe("gguf");
   });
 
@@ -181,14 +180,6 @@ describe("model utility helpers", () => {
         min_ram_mb: 4096,
       }),
     ).toEqual({ device: "gpu", minVramGb: 6, minCpuCores: 6 });
-
-    expect(
-      getModelHardwareRecommendation({
-        feature: "yt_transcript",
-        size_bytes: 77_691_713,
-        min_ram_mb: 2048,
-      }),
-    ).toEqual({ device: "gpu", minVramGb: 2, minCpuCores: 4 });
 
     expect(
       getModelHardwareRecommendation({

@@ -11,4 +11,3 @@ pub mod sd_runtime;
 pub mod sidecar_yt;
 pub mod support;
 pub mod vlm_runtime;
-pub mod whisper_runtime;

@@ -497,6 +497,7 @@ fn setup_erase_env(
         license: license.to_string(),
         default: true,
         min_ram_mb: 2048,
+        companions: Vec::new(),
     };
     let manifest = ModelManifest {
         manifest_version: 2,

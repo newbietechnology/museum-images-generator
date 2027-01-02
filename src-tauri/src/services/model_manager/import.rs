@@ -137,9 +137,7 @@ pub fn expected_format_for_feature(feature: ModelFeature) -> ModelFormat {
         | ModelFeature::Upscale
         | ModelFeature::EraseObject
         | ModelFeature::YtFaceScoring => ModelFormat::Onnx,
-        ModelFeature::YtContextVlm | ModelFeature::YtTranscript | ModelFeature::YtGenerative => {
-            ModelFormat::Gguf
-        }
+        ModelFeature::YtContextVlm | ModelFeature::YtGenerative => ModelFormat::Gguf,
     }
 }
 
@@ -225,6 +223,7 @@ pub fn import_local_model_file(
         license: LOCAL_IMPORT_LICENSE.to_string(),
         default: false,
         min_ram_mb: 0,
+        companions: Vec::new(),
     };
 
     let dest_path = storage_dir.join(entry.filename());
@@ -283,9 +282,6 @@ pub fn validate_model_file_header(
     match format {
         ModelFormat::Gguf => validate_gguf_header(&buf[..n], file_size),
         ModelFormat::Onnx => validate_onnx_header(&buf[..n], file_size),
-        ModelFormat::Ggml => Err(AppError::ErrValidation(
-            "Only .onnx and .gguf local imports are supported".to_string(),
-        )),
     }
 }
 

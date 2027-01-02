@@ -18,11 +18,11 @@
 | `Ctrl + Enter` | Any Tool Page (Input Loaded) | Start processing job |
 | `Esc` | Active Job / Modal | Cancel running job or close modal/drawer |
 | `Ctrl + Z` / `Ctrl + Y` (`Ctrl+Shift+Z`) | Erase (`MaskEditor`) & Thumbnail Composer | Undo / Redo stroke, text edit, or inpaint pass |
-| `Space + Drag` (or Middle Mouse) | Preview Slider & Konva Editors | Pan zoomed canvas |
+| `Space + Drag` (or Middle Mouse / `H`) | Preview Slider & Konva Editors (`H` in Thumbnail `Edit`) | Pan zoomed canvas (`Hand` tool locks mask drawing & layer drags) |
 | `Mouse Wheel` (or `+` / `-`) | Preview Slider & Konva Editors | Zoom in / out (`25%–400%`) |
 | `0` | Preview Slider & Konva Editors | Reset zoom to Fit-to-Screen |
 | `[` / `]` | Erase (`MaskEditor`) & Thumbnail `Edit` (Selection Mode) | Decrease / Increase brush size (`5px–200px`) |
-| `B` / `E` | Erase (`MaskEditor`) & Thumbnail `Edit` (Selection Mode) | Switch between Brush and Eraser modes |
+| `V` / `B` / `M` / `E` / `H` | Erase (`MaskEditor`: `B`/`E`) & Thumbnail `Edit` | Switch between Select Object (`V`), Brush (`B`), Select Area marquee (`M`), Eraser (`E`), and Hand pan (`H`) modes (`Delete`/`Backspace` removes the selected object in `Select` mode) |
 
 ---
 
@@ -30,7 +30,7 @@
 
 - **Contrast**: Minimum `4.5:1` text contrast and `3:1` UI component/focus-ring contrast across both Light and Dark themes (verified specifically on pastel tool cards).
 - **Keyboard Navigation**: Every interactive control (category tabs, tool cards, sliders, dropzone buttons, modal actions, settings tabs) reachable via `Tab` / `Shift+Tab` with clear `:focus-visible` rings.
-- **Screen Reader & Semantics**: Proper `aria-label` on icon-only buttons, `role="progressbar"` with `aria-valuenow` on active jobs, and `aria-live="polite"` announcements for job completion or errors. In `/thumbnail` `Edit`, expose **`Brush`** / **`Eraser`** as a labeled `role="group"` with `aria-pressed`, and place **`Delete Object`** / **`Remove BG`** in an adjacent labeled `role="group"` using `disabled` + `aria-describedby` whenever mask coverage is `0` or the required ONNX model is not installed.
+- **Screen Reader & Semantics**: Proper `aria-label` on icon-only buttons, `role="progressbar"` with `aria-valuenow` on active jobs, `aria-busy="true"` on the thumbnail canvas during active AI operations, and `aria-live="polite"` announcements for job completion or errors. In `/thumbnail` `Edit`, expose **`Select`**, **`Brush`**, **`Select Area`**, **`Eraser`**, and **`Hand`** as a labeled `role="group"` with `aria-pressed`, and place **`Remove Selected`** (when an object is selected), **`Delete Object`**, and **`Remove BG`** in an adjacent labeled `role="group"` using `disabled` + `aria-describedby` whenever mask coverage is `0` or the required ONNX model is not installed.
 
 ---
 
@@ -234,11 +234,21 @@ Authoritative bilingual terminology used across all routes, shared components, a
 | | `tools_thumbnail_template_classic_hook` | Classic Hook | Hook Klasik |
 | | `tools_thumbnail_template_face_reaction` | Face Reaction | Reaksi Wajah |
 | | `tools_thumbnail_template_minimal_bold` | Minimal Bold | Minimalis Tegas |
+| | `tools_thumbnail_template_split_comparison` | Split Comparison | Perbandingan Belah |
+| | `tools_thumbnail_template_reaction_focus` | Reaction & Focus | Reaksi & Fokus |
 | | `tools_thumbnail_template_shorts_spotlight` | Shorts Spotlight | Sorotan Shorts |
 | | `tools_thumbnail_generate_title_action` | Generate Video Title | Buat Judul Video |
 | | `tools_thumbnail_selection_tools_aria` | Selection tools | Alat seleksi |
+| | `tools_thumbnail_select_object_label` | Select | Pilih |
+| | `tools_thumbnail_delete_selected_action` | Remove Selected | Hapus Terpilih |
 | | `tools_thumbnail_brush_label` | Brush | Kuas |
+| | `tools_thumbnail_select_area_label` | Select Area | Pilih Area |
 | | `tools_thumbnail_eraser_label` | Eraser | Penghapus |
+| | `tools_thumbnail_hand_label` | Hand | Geser |
+| | `tools_thumbnail_ai_rendering_cursor_status` | AI rendering… | Merender AI… |
+| | `tools_thumbnail_edit_ai_selection_ready_hint` | Selected area active — Generate AI will edit inside your selection with FLUX.2-klein-4B. | Area seleksi aktif — Proses AI akan mengedit di dalam seleksi dengan FLUX.2-klein-4B. |
+| | `tools_thumbnail_edit_ai_selection_requires_generative_hint` | Region object generation requires FLUX.2-klein-4B + stable-diffusion.cpp in Settings. Without it, Generate AI updates headline and styling via local VLM while keeping your selection. | Pembuatan objek pada area terpilih memerlukan FLUX.2-klein-4B + stable-diffusion.cpp di Pengaturan. Tanpanya, Proses AI memperbarui judul dan gaya via VLM lokal sambil mempertahankan seleksi. |
+| | `tools_thumbnail_edit_ai_generative_fallback_notice` | Headline & styling updated via local VLM. Pixel object generation requires FLUX.2-klein-4B + stable-diffusion.cpp—your selection is preserved for Delete Object or Remove BG. | Judul & gaya diperbarui via VLM lokal. Pembuatan objek gambar memerlukan FLUX.2-klein-4B + stable-diffusion.cpp—seleksi Anda dipertahankan untuk Hapus Objek atau Hapus Latar. |
 | | `tools_thumbnail_selection_actions_aria` | Selection actions | Aksi seleksi |
 | | `tools_thumbnail_delete_object_action` | Delete Object | Hapus Objek |
 | | `tools_thumbnail_remove_bg_action` | Remove BG | Hapus Latar |
@@ -344,7 +354,7 @@ Every Rust `AppError` variant in [Job Queue & Errors](../backend/job-queue-and-e
 | `ErrModelMissing` | `errors_model_missing_message`<br>`errors_model_missing_recovery` | Required AI model ({model}) is not installed yet.<br>**Recovery**: Download Model | Model AI yang diperlukan ({model}) belum terpasang.<br>**Recovery**: Unduh Model |
 | `ErrModelChecksum` | `errors_model_checksum_message`<br>`errors_model_checksum_recovery` | Model download failed SHA-256 verification and the corrupted file was removed.<br>**Recovery**: Retry Download | Unduhan model gagal verifikasi SHA-256 dan file rusak telah dihapus.<br>**Recovery**: Unduh Ulang |
 | `ErrDiskSpace` | `errors_disk_space_message`<br>`errors_disk_space_recovery` | Not enough free disk space. At least {neededMb} MB is required.<br>**Recovery**: Free Up Space or Change Folder | Ruang penyimpanan tidak mencukupi. Diperlukan minimal {neededMb} MB ruang kosong.<br>**Recovery**: Kosongkan Ruang atau Ganti Folder |
-| `ErrGpuExecution` | `errors_gpu_execution_message`<br>`errors_gpu_execution_recovery` | GPU acceleration (DirectML) failed on this device. You can continue safely using CPU mode.<br>**Recovery**: Switch to CPU Mode | Akselerasi GPU (DirectML) gagal pada perangkat ini. Anda dapat melanjutkan dengan aman memakai mode CPU.<br>**Recovery**: Beralih ke Mode CPU |
+| `ErrGpuExecution` | `errors_gpu_execution_message`<br>`errors_gpu_execution_recovery` | GPU acceleration failed on this device. Switch to Vulkan or CPU mode in Settings → Runtime.<br>**Recovery**: Switch to Vulkan or CPU in Settings → Runtime | Akselerasi GPU gagal pada perangkat ini. Beralih ke mode Vulkan atau CPU di Pengaturan → Runtime.<br>**Recovery**: Beralih ke Vulkan atau CPU di Pengaturan → Runtime |
 | `ErrYtUnavailable` | `errors_yt_unavailable_message`<br>`errors_yt_unavailable_recovery` | This YouTube video is unavailable, private, or the URL is invalid.<br>**Recovery**: Check URL & Try Again | Video YouTube ini tidak tersedia, bersifat pribadi, atau URL tidak valid.<br>**Recovery**: Periksa URL & Coba Lagi |
 | `ErrNetworkOffline` | `errors_network_offline_message`<br>`errors_network_offline_recovery` | No internet connection detected. Online access is only needed to download models or fetch YouTube videos.<br>**Recovery**: Retry Connection | Koneksi internet tidak terdeteksi. Akses internet hanya diperlukan untuk mengunduh model atau mengambil video YouTube.<br>**Recovery**: Coba Hubungkan Lagi |
 | `ErrCancelled` | `errors_cancelled_message`<br>`errors_cancelled_recovery` | Operation was cancelled.<br>**Recovery**: Dismiss | Proses dibatalkan.<br>**Recovery**: Tutup |

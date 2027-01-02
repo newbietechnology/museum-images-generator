@@ -131,6 +131,7 @@ fn setup_env(install_model: bool) -> (TempTestDir, ConfigStore, ModelManager) {
         license: "MIT".to_string(),
         default: true,
         min_ram_mb: 1024,
+        companions: Vec::new(),
     };
 
     if install_model {
@@ -642,6 +643,7 @@ fn setup_model_env(
         license: "MIT".to_string(),
         default: true,
         min_ram_mb: 1024,
+        companions: Vec::new(),
     };
 
     if install_model {

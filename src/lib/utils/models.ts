@@ -14,7 +14,6 @@ export const MODEL_FEATURE_ORDER: readonly ModelFeature[] = [
   "erase_object",
   "yt_face_scoring",
   "yt_context_vlm",
-  "yt_transcript",
   "yt_generative",
 ];
 
@@ -54,8 +53,6 @@ export function getModelHardwareRecommendation(
   switch (model.feature) {
     case "yt_face_scoring":
       return { device: "cpu", minVramGb: null, minCpuCores: 2 };
-    case "yt_transcript":
-      return { device: "gpu", minVramGb: 2, minCpuCores: 4 };
     case "yt_generative":
       return { device: "gpu", minVramGb: 6, minCpuCores: 6 };
     case "yt_context_vlm":
@@ -101,7 +98,6 @@ export function matchesModelCategory(
     return (
       feature === "yt_face_scoring" ||
       feature === "yt_context_vlm" ||
-      feature === "yt_transcript" ||
       feature === "yt_generative"
     );
   }
@@ -145,11 +141,7 @@ export function filterModels(
 export function getExpectedImportExtension(
   feature: ModelFeature,
 ): "onnx" | "gguf" {
-  if (
-    feature === "yt_context_vlm" ||
-    feature === "yt_transcript" ||
-    feature === "yt_generative"
-  ) {
+  if (feature === "yt_context_vlm" || feature === "yt_generative") {
     return "gguf";
   }
   return "onnx";

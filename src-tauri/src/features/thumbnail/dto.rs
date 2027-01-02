@@ -117,12 +117,11 @@ pub struct YtMetadata {
     pub thumbnails: Vec<YtThumbnailVariant>,
 }
 
-/// Source of the extracted video transcript (`FR-YT-01`, `FR-YT-02`, `FR-YT-05`).
+/// Source of the extracted video transcript (`FR-YT-01`, `FR-YT-02`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum YtTranscriptSource {
     Captions,
-    Whisper,
     None,
 }
 
@@ -131,7 +130,6 @@ impl YtTranscriptSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Captions => "captions",
-            Self::Whisper => "whisper",
             Self::None => "none",
         }
     }
@@ -449,9 +447,6 @@ pub const YT_MAX_EXPORT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Warning emitted when no local VLM model/runtime is installed and heuristic planning ran (`FR-YT-04`).
 pub const WARNING_VLM_MISSING_HEURISTIC_FALLBACK: &str = "vlm_missing_heuristic_fallback";
-
-/// Warning emitted when optional `P1` `whisper.cpp` audio transcription fails non-fatally (`FR-YT-05`).
-pub const WARNING_WHISPER_TRANSCRIPT_FAILED: &str = "whisper_transcript_failed";
 
 /// Warning emitted when optional `P1` `FLUX.2-klein-4B` generative mode is requested without installed pack (`FR-YT-05`).
 pub const WARNING_GENERATIVE_UNAVAILABLE_FALLBACK: &str = "generative_mode_unavailable_fallback";

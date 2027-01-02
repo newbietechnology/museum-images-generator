@@ -1,6 +1,6 @@
 {
-  "manifest_version": 7,
-  "updated_at": "2027-01-01T16:00:00.000Z",
+  "manifest_version": 9,
+  "updated_at": "2027-01-01T23:40:00.000Z",
   "models": [
     {
       "id": "birefnet-lite",
@@ -198,30 +198,31 @@
       "min_ram_mb": 4096
     },
     {
-      "id": "whisper-tiny",
-      "name": "Whisper Tiny (Multilingual)",
-      "feature": "yt_transcript",
-      "version": "5359861c739e",
-      "format": "ggml",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
-      "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
-      "size_bytes": 77691713,
-      "license": "MIT",
+      "id": "flux2-klein-4b-q4km",
+      "name": "FLUX.2-klein-4B (Q4_K_M)",
+      "feature": "yt_generative",
+      "version": "a09d5bb51ac4",
+      "format": "gguf",
+      "url": "https://huggingface.co/unsloth/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_K_M.gguf",
+      "sha256": "0b25d143c8469b342bc5af3bce92b783bf6b0636d285f7b2f75e38af63af9a15",
+      "size_bytes": 2604311104,
+      "license": "Apache-2.0",
       "default": true,
-      "min_ram_mb": 2048
-    },
-    {
-      "id": "whisper-base",
-      "name": "Whisper Base (Multilingual)",
-      "feature": "yt_transcript",
-      "version": "5359861c739e",
-      "format": "ggml",
-      "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
-      "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
-      "size_bytes": 147951465,
-      "license": "MIT",
-      "default": false,
-      "min_ram_mb": 2048
+      "min_ram_mb": 8192,
+      "companions": [
+        {
+          "filename": "Qwen3-4B-Q4_K_M.gguf",
+          "url": "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+          "sha256": "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+          "size_bytes": 2497280256
+        },
+        {
+          "filename": "flux2-vae.safetensors",
+          "url": "https://huggingface.co/Comfy-Org/flux2-klein-4B/resolve/main/split_files/vae/flux2-vae.safetensors",
+          "sha256": "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+          "size_bytes": 336211292
+        }
+      ]
     }
   ]
 }

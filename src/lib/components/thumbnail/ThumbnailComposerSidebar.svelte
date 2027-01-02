@@ -13,8 +13,12 @@
   import { Button } from "$lib/components/ui/button";
   import * as Select from "$lib/components/ui/select";
   import { Separator } from "$lib/components/ui/separator";
+  import { extractIpcErrorDetail } from "$lib/ipc/client";
   import * as m from "$lib/paraglide/messages";
-  import type { ComposerOperationKind } from "$lib/hooks/useThumbnailComposer.svelte";
+  import type {
+    AiEditNoticeKind,
+    ComposerOperationKind,
+  } from "$lib/hooks/useThumbnailComposer.svelte";
   import type { IpcError } from "$lib/types/ipc";
   import type {
     ExportSizeEvaluation,
@@ -41,16 +45,21 @@
     snapshot: ThumbnailComposerSnapshot;
     aiPrompt: string;
     hasVlmModel: boolean;
+    hasGenerativeModel: boolean;
+    hasInpaintModel: boolean;
     hasRemoveBgModel: boolean;
+    maskCoverage: number;
     activeOperation: ComposerOperationKind | null;
     isBusy: boolean;
     cancelling: boolean;
     operationError: IpcError | null;
+    aiEditNotice: AiEditNoticeKind | null;
     exportFormat: ThumbnailExportFormat;
     exportSizeEval: ExportSizeEvaluation;
     isExporting: boolean;
     onAiPromptChange: (value: string) => void;
     onRunAiEdit: () => void;
+    onDeleteObject: () => void;
     onCancelOperation: () => void;
     onAspectRatioChange: (ratio: ThumbnailAspectRatio) => void;
     onTemplateChange: (id: ThumbnailTemplateId) => void;
@@ -70,16 +79,21 @@
     snapshot,
     aiPrompt,
     hasVlmModel,
+    hasGenerativeModel,
+    hasInpaintModel,
     hasRemoveBgModel,
+    maskCoverage,
     activeOperation,
     isBusy,
     cancelling,
     operationError,
+    aiEditNotice,
     exportFormat,
     exportSizeEval,
     isExporting,
     onAiPromptChange,
     onRunAiEdit,
+    onDeleteObject,
     onCancelOperation,
     onAspectRatioChange,
     onTemplateChange,
@@ -95,12 +109,20 @@
     onOpenModelSettings,
   }: Props = $props();
 
+  const hasSelectionMask = $derived(
+    Number.isFinite(maskCoverage) && maskCoverage > 0,
+  );
+
+  const canEnterAiPrompt = $derived(hasVlmModel || hasGenerativeModel);
+
   const canRunAiEdit = $derived(
-    hasVlmModel && !isBusy && aiPrompt.trim().length > 0,
+    (hasVlmModel || hasGenerativeModel) &&
+      !isBusy &&
+      aiPrompt.trim().length > 0,
   );
 
   const vlmMissingHint = $derived(
-    !hasVlmModel
+    !hasVlmModel && !hasGenerativeModel
       ? m.tools_thumbnail_model_missing_hint({ model: "SmolVLM / Qwen3-VL" })
       : null,
   );
@@ -174,12 +196,36 @@
         id="thumbnail-ai-edit-prompt"
         rows="3"
         value={aiPrompt}
-        disabled={isBusy || !hasVlmModel}
+        disabled={isBusy || !canEnterAiPrompt}
         placeholder={m.tools_thumbnail_edit_ai_placeholder()}
         aria-describedby={vlmMissingHint ? "thumbnail-ai-edit-missing-hint" : undefined}
         oninput={(e) => onAiPromptChange(e.currentTarget.value)}
         class="w-full resize-none rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
       ></textarea>
+
+      {#if hasSelectionMask}
+        <div
+          data-testid="thumbnail-ai-selection-hint"
+          class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+        >
+          <span>
+            {hasGenerativeModel
+              ? m.tools_thumbnail_edit_ai_selection_ready_hint()
+              : m.tools_thumbnail_edit_ai_selection_requires_generative_hint()}
+          </span>
+          {#if !hasGenerativeModel}
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              class="h-auto p-0 text-[11px]"
+              onclick={onOpenModelSettings}
+            >
+              {m.common_state_model_settings_action()}
+            </Button>
+          {/if}
+        </div>
+      {/if}
 
       {#if activeOperation}
         <div class="flex items-center gap-2">
@@ -231,7 +277,51 @@
         </div>
       {/if}
 
+      {#if aiEditNotice === "generative_unavailable"}
+        <div
+          role="status"
+          data-testid="thumbnail-composer-ai-notice"
+          class="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-xs text-warning-subtle-foreground"
+        >
+          <p>{m.tools_thumbnail_edit_ai_generative_fallback_notice()}</p>
+          <div class="flex flex-wrap items-center gap-1.5">
+            {#if hasInpaintModel && hasSelectionMask}
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                disabled={isBusy}
+                onclick={onDeleteObject}
+              >
+                {m.tools_thumbnail_delete_object_action()}
+              </Button>
+            {/if}
+            {#if hasRemoveBgModel}
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                disabled={isBusy}
+                onclick={onRunRemoveBg}
+              >
+                {m.tools_thumbnail_remove_bg_action()}
+              </Button>
+            {/if}
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              class="h-auto p-0 text-xs"
+              onclick={onOpenModelSettings}
+            >
+              {m.common_state_model_settings_action()}
+            </Button>
+          </div>
+        </div>
+      {/if}
+
       {#if operationError}
+        {@const errorDetail = extractIpcErrorDetail(operationError.details)}
         <div
           role="alert"
           data-testid="thumbnail-composer-op-error"
@@ -239,6 +329,14 @@
         >
           <p class="font-semibold">{operationError.message}</p>
           <p class="opacity-90">{operationError.recovery}</p>
+          {#if errorDetail}
+            <p
+              data-testid="thumbnail-composer-op-error-detail"
+              class="mt-1 break-words font-mono text-[11px] opacity-80"
+            >
+              {errorDetail}
+            </p>
+          {/if}
         </div>
       {/if}
     </section>

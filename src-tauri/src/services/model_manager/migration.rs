@@ -124,9 +124,10 @@ pub fn stage_storage_migration(
     let mut seen_filenames: HashSet<String> = HashSet::new();
 
     for entry in &manifest.models {
-        let filename = entry.filename();
-        if seen_filenames.insert(filename.clone()) {
-            managed_filenames.push(filename);
+        for filename in entry.all_filenames() {
+            if seen_filenames.insert(filename.clone()) {
+                managed_filenames.push(filename);
+            }
         }
     }
     for entry in &old_imported {

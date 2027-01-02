@@ -43,13 +43,8 @@
     ) => void;
   }
 
-  let {
-    item,
-    sessionId,
-    uploadedFace,
-    onBack,
-    onResultUpdated,
-  }: Props = $props();
+  let { item, sessionId, uploadedFace, onBack, onResultUpdated }: Props =
+    $props();
 
   const composer = useThumbnailComposer({
     getItem: () => item,
@@ -59,6 +54,7 @@
   });
 
   interface ComposerCanvasHandle {
+    exportLogicalMask: () => MaskExportResult;
     exportInpaintMask: () => MaskExportResult;
     exportThumbnail: (format: ThumbnailExportFormat) => ThumbnailExportArtifact;
     zoomByStep: (direction: "in" | "out") => void;
@@ -107,7 +103,19 @@
   }
 
   function handleOpenModelSettings(): void {
-    void goto(resolve("/settings"));
+    void goto(resolve("/settings")).then(() => {
+      if (typeof window !== "undefined") {
+        window.location.hash = "models";
+      }
+    });
+  }
+
+  async function handleRunAiEdit(): Promise<void> {
+    const mask =
+      composer.snapshot.strokes.length > 0
+        ? canvasRef?.exportLogicalMask()
+        : undefined;
+    await composer.runAiEdit(mask);
   }
 
   async function handleDeleteObject(): Promise<void> {
@@ -195,6 +203,7 @@
       <ThumbnailEditSelectionBar
         class="pointer-events-auto"
         mode={composer.toolMode}
+        selectedObject={composer.selectedObject}
         brushSize={composer.brushSize}
         maskCoverage={composer.maskCoverage}
         canUndo={composer.canUndo}
@@ -207,8 +216,9 @@
         onUndo={composer.undo}
         onRedo={composer.redo}
         onClearMask={composer.clearMask}
+        onDeleteSelectedObject={composer.deleteSelectedObject}
         onDeleteObject={handleDeleteObject}
-        onRemoveBg={composer.runRemoveBg}
+        onRemoveBg={() => void composer.runRemoveBg()}
         onOpenModelSettings={handleOpenModelSettings}
       />
     </div>
@@ -217,11 +227,14 @@
       bind:this={canvasRef}
       snapshot={composer.snapshot}
       mode={composer.toolMode}
+      selectedObject={composer.selectedObject}
       brushSize={composer.brushSize}
       canUndo={composer.canUndo}
       canRedo={composer.canRedo}
       disabled={composer.isBusy}
+      aiBusy={composer.activeOperation !== null}
       onModeChange={composer.setToolMode}
+      onSelectObject={composer.selectObject}
       onBrushSizeChange={composer.setBrushSize}
       onStrokeCommit={composer.commitStroke}
       onUndo={composer.undo}
@@ -229,6 +242,8 @@
       onMaskCoverageChange={composer.setMaskCoverage}
       onHeadlineChange={composer.updateHeadline}
       onFaceLayerChange={composer.updateFaceLayer}
+      onSubjectTransformChange={composer.updateSubjectTransform}
+      onDeleteSelectedObject={composer.deleteSelectedObject}
       onZoomChange={(next: number) => {
         zoomPercent = next;
       }}
@@ -317,25 +332,30 @@
       snapshot={composer.snapshot}
       aiPrompt={composer.aiPrompt}
       hasVlmModel={composer.hasVlmModel}
+      hasGenerativeModel={composer.hasGenerativeModel}
+      hasInpaintModel={composer.hasInpaintModel}
       hasRemoveBgModel={composer.hasRemoveBgModel}
+      maskCoverage={composer.maskCoverage}
       activeOperation={composer.activeOperation}
       isBusy={composer.isBusy}
       cancelling={composer.cancelling}
       operationError={composer.operationError}
+      aiEditNotice={composer.aiEditNotice}
       exportFormat={composer.exportFormat}
       exportSizeEval={composer.exportSizeEval}
       isExporting={composer.isExporting}
       onAiPromptChange={(value: string) => {
         composer.aiPrompt = value;
       }}
-      onRunAiEdit={() => void composer.runAiEdit()}
+      onRunAiEdit={() => void handleRunAiEdit()}
+      onDeleteObject={() => void handleDeleteObject()}
       onCancelOperation={() => void composer.cancelActiveOperation()}
       onAspectRatioChange={composer.setAspectRatio}
       onTemplateChange={composer.setTemplate}
       onHeadlineChange={composer.updateHeadline}
       onFaceLayerChange={composer.updateFaceLayer}
       onToggleSubject={composer.toggleSubjectLayer}
-      onRunRemoveBg={() => void composer.runRemoveBg()}
+      onRunRemoveBg={() => void composer.runRemoveBg("background")}
       onReplaceFace={() => void composer.replaceFaceFile()}
       onColorGradeChange={composer.setColorGrade}
       onColorAdjustmentsChange={composer.updateColorAdjustments}

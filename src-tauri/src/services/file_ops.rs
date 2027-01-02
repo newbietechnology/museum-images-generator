@@ -824,7 +824,7 @@ pub fn save_images_to_target(target: &SaveImagesTarget) -> Result<SaveImagesResu
 const MAX_BASE64_SAVE_BYTES: usize = 16 * 1024 * 1024;
 const AUTO_JPEG_QUALITY_LADDER: &[u8] = &[95, 92, 86, 80, 74, 70, 62, 52];
 
-fn decode_image_base64_bytes(raw: &str) -> Result<Vec<u8>, AppError> {
+pub(crate) fn decode_image_base64_bytes(raw: &str) -> Result<Vec<u8>, AppError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(AppError::ErrValidation(

@@ -129,6 +129,10 @@
     void runtimesStore.setActive("gguf", runtimeId);
   }
 
+  function handleActiveSdRuntimeChange(runtimeId: string): void {
+    void runtimesStore.setActive("stable_diffusion", runtimeId);
+  }
+
   function handleSetActiveRuntimeCard(pack: RuntimePackInfo): void {
     void runtimesStore.setActive(pack.format, pack.id);
   }
@@ -344,6 +348,8 @@
         <SettingsRuntimeTab
           runtimes={runtimesStore.runtimes}
           activeGgufRuntimeId={settingsStore.activeRuntimes.gguf ?? null}
+          activeSdRuntimeId={settingsStore.activeRuntimes.stable_diffusion ??
+            null}
           runtimeAutoUpdate={settingsStore.runtimeAutoUpdate}
           runtimeUpdateChannel={settingsStore.runtimeUpdateChannel}
           checkingUpdates={runtimesStore.checkingUpdates}
@@ -353,6 +359,7 @@
           getRuntimeError={runtimesStore.getRuntimeError}
           isBusy={runtimesStore.isBusy}
           onActiveRuntimeChange={handleActiveRuntimeChange}
+          onActiveSdRuntimeChange={handleActiveSdRuntimeChange}
           onRuntimeAutoUpdateChange={handleRuntimeAutoUpdateChange}
           onRuntimeChannelChange={handleRuntimeChannelChange}
           onCheckUpdates={handleCheckRuntimeUpdates}

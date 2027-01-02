@@ -243,6 +243,7 @@ fn remove_bg_manifest_entry(
         license: license.to_string(),
         default,
         min_ram_mb: 1024,
+        companions: Vec::new(),
     }
 }
 

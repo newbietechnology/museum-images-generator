@@ -315,6 +315,41 @@ pub fn validate_manifest_entry(entry: &ModelManifestEntry) -> Result<(), AppErro
             entry.id
         )));
     }
+
+    let primary_filename = entry.filename();
+    let mut seen_companions = HashSet::with_capacity(entry.companions.len());
+    for comp in &entry.companions {
+        if !is_safe_companion_filename(&comp.filename) || comp.filename == primary_filename {
+            return Err(AppError::ErrValidation(format!(
+                "Model '{}' has invalid companion filename '{}'",
+                entry.id, comp.filename
+            )));
+        }
+        if !seen_companions.insert(comp.filename.as_str()) {
+            return Err(AppError::ErrValidation(format!(
+                "Model '{}' has duplicate companion filename '{}'",
+                entry.id, comp.filename
+            )));
+        }
+        if !is_valid_sha256_hex(&comp.sha256) {
+            return Err(AppError::ErrValidation(format!(
+                "Model '{}' companion '{}' has invalid sha256 digest",
+                entry.id, comp.filename
+            )));
+        }
+        if comp.size_bytes == 0 {
+            return Err(AppError::ErrValidation(format!(
+                "Model '{}' companion '{}' must declare a positive size_bytes",
+                entry.id, comp.filename
+            )));
+        }
+        if !is_allowed_download_url(&comp.url) {
+            return Err(AppError::ErrValidation(format!(
+                "Model '{}' companion '{}' has disallowed download URL scheme",
+                entry.id, comp.filename
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -332,6 +367,16 @@ fn is_safe_model_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_safe_companion_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.contains("..")
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
 fn is_banned_model(entry: &ModelManifestEntry) -> bool {

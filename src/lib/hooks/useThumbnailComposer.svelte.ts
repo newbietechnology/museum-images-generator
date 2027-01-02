@@ -1,4 +1,5 @@
 import {
+  getImageInfo,
   isIpcAppError,
   pickFilesDialog,
   pickSaveFileDialog,
@@ -11,8 +12,9 @@ import {
 import { getLocale } from "$lib/paraglide/runtime";
 import { jobsStore } from "$lib/stores/jobs.svelte";
 import { modelsStore } from "$lib/stores/models.svelte";
+import { runtimesStore } from "$lib/stores/runtimes.svelte";
 import { settingsStore } from "$lib/stores/settings.svelte";
-import type { MaskExportResult, MaskStroke, MaskToolMode } from "$lib/types/erase";
+import type { MaskExportResult, MaskStroke } from "$lib/types/erase";
 import {
   isTerminalJobStatus,
   type IpcError,
@@ -26,15 +28,19 @@ import {
   type ThumbnailColorAdjustments,
   type ThumbnailComposerHistory,
   type ThumbnailComposerSnapshot,
+  type ThumbnailComposerToolMode,
   type ThumbnailExportArtifact,
   type ThumbnailExportFormat,
   type ThumbnailFaceFile,
   type ThumbnailFaceLayerState,
   type ThumbnailHeadlineLayer,
   type ThumbnailResultItem,
+  type ThumbnailSelectableObject,
+  type ThumbnailSubjectTransform,
   type ThumbnailTemplateId,
   type YtColorGrade,
 } from "$lib/types/thumbnail";
+import { getSelectableRuntimes } from "$lib/utils/runtimes";
 import {
   MASK_BRUSH_DEFAULT_PX,
   buildInpaintJobOptions,
@@ -53,6 +59,7 @@ import {
   getDefaultTemplateForRatio,
   getThumbnailDimensions,
   isSupportedFaceFile,
+  mapBlueprintTemplateToComposerTemplate,
   parseThumbnailAiEditResult,
 } from "$lib/utils/thumbnail";
 import {
@@ -70,6 +77,8 @@ import {
 } from "$lib/utils/thumbnailComposer";
 
 export type ComposerOperationKind = "ai_edit" | "inpaint" | "remove_bg";
+export type AiEditNoticeKind = "generative_unavailable";
+export type RemoveBgTarget = "background" | "face" | "subject";
 
 export interface UseThumbnailComposerParams {
   getItem: () => ThumbnailResultItem;
@@ -89,7 +98,8 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
   );
   let lastItemId = params.getItem().id;
 
-  let toolMode = $state<MaskToolMode>("brush");
+  let toolMode = $state<ThumbnailComposerToolMode>("brush");
+  let selectedObject = $state<ThumbnailSelectableObject | null>(null);
   let brushSize = $state<number>(MASK_BRUSH_DEFAULT_PX);
   let maskCoverage = $state<number>(0);
 
@@ -98,6 +108,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
   let activeJobId = $state<string | null>(null);
   let cancelling = $state(false);
   let operationError = $state<IpcError | null>(null);
+  let aiEditNotice = $state<AiEditNoticeKind | null>(null);
+  let lastAiEditHadMask = false;
+  let activeRemoveBgTarget: RemoveBgTarget = "background";
 
   let titlesDialogOpen = $state(false);
   let titles = $state<string[]>([]);
@@ -113,6 +126,21 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
   let savedHistoryIndex = $state<number>(0);
 
   let lastHandledJobKey: string | null = null;
+  let previewRequestSeq = 0;
+
+  // Resolve an image path through `get_image_info` ($APPCACHE/previews/) so WebView2's
+  // assetProtocol scope (`$APPCACHE/**`, `$APPDATA/**`) can load files written outside app cache.
+  async function resolveScopedPreviewSrc(filePath: string): Promise<string> {
+    try {
+      const info = await getImageInfo(filePath);
+      if (info?.preview_path) {
+        return toAssetSrc(info.preview_path);
+      }
+    } catch {
+      // Fall back to direct asset URL when preview probing is unavailable.
+    }
+    return toAssetSrc(filePath);
+  }
 
   // Reset composer state cleanly when switching to a different result card.
   $effect(() => {
@@ -125,11 +153,15 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
       createInitialComposerSnapshot(item, params.getUploadedFace()),
     );
     maskCoverage = 0;
+    selectedObject = null;
     aiPrompt = "";
     activeOperation = null;
     activeJobId = null;
     cancelling = false;
     operationError = null;
+    aiEditNotice = null;
+    lastAiEditHadMask = false;
+    activeRemoveBgTarget = "background";
     titles = [];
     titlesError = null;
     exportError = null;
@@ -137,6 +169,7 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     savedHistoryIndex = 0;
     estimatedExportBytes = item.size_bytes;
     lastHandledJobKey = null;
+    previewRequestSeq += 1;
   });
 
   const snapshot = $derived<ThumbnailComposerSnapshot>(
@@ -152,6 +185,12 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
   const hasVlmModel = $derived<boolean>(
     modelsStore.isFeatureReady("yt_context_vlm"),
   );
+  // Mirror Rust SdRuntimeCore::is_available: requires BOTH yt_generative GGUF AND stable_diffusion runtime.
+  const hasGenerativeModel = $derived<boolean>(
+    modelsStore.isFeatureReady("yt_generative") &&
+    getSelectableRuntimes(runtimesStore.runtimes, "stable_diffusion").length >
+    0,
+  );
   const hasInpaintModel = $derived<boolean>(
     modelsStore.isFeatureReady("erase_object"),
   );
@@ -165,7 +204,7 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
 
   const isBusy = $derived<boolean>(
     activeOperation !== null ||
-      (activeJob !== undefined && !isTerminalJobStatus(activeJob.status)),
+    (activeJob !== undefined && !isTerminalJobStatus(activeJob.status)),
   );
 
   const exportSizeEval = $derived<ExportSizeEvaluation>(
@@ -185,7 +224,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     }
     lastHandledJobKey = handledKey;
     const op = activeOperation;
+    const removeBgTarget = activeRemoveBgTarget;
     activeOperation = null;
+    activeRemoveBgTarget = "background";
     cancelling = false;
 
     if (job.status === "cancelled") {
@@ -193,47 +234,83 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     }
 
     if (job.status === "failed") {
-      operationError = resolveAppError(job.error_code ?? "ErrUnknown");
+      operationError = resolveAppError(
+        job.error_code ?? "ErrUnknown",
+        job.error_message ?? undefined,
+      );
       return;
     }
 
     if (op === "ai_edit") {
+      const hadMask = lastAiEditHadMask;
+      lastAiEditHadMask = false;
       const parsed = parseThumbnailAiEditResult(job.result);
       if (!parsed) {
         operationError = resolveAppError("ErrUnknown");
         return;
       }
-      const nextBgPath = parsed.output_path ?? snapshot.backgroundPath;
+
+      const generativeFallback =
+        hadMask &&
+        (!parsed.used_generative_mode ||
+          parsed.warnings.includes("generative_mode_unavailable_fallback"));
+
+      let baseSnap = snapshot;
+      if (parsed.blueprint.template_id !== snapshot.blueprint.template_id) {
+        const mappedTemplate = mapBlueprintTemplateToComposerTemplate(
+          parsed.blueprint.template_id,
+          snapshot.aspectRatio,
+        );
+        baseSnap = applyTemplateToSnapshot(
+          snapshot,
+          snapshot.aspectRatio,
+          mappedTemplate,
+        );
+      }
+
+      const nextBgPath = parsed.output_path ?? baseSnap.backgroundPath;
       const nextBgSrc = parsed.output_path
         ? toAssetSrc(parsed.output_path)
-        : snapshot.backgroundSrc;
+        : baseSnap.backgroundSrc;
       const nextGrade = parsed.blueprint.color_grade;
       const gradeDefaults = THUMBNAIL_COLOR_GRADE_DEFAULTS[nextGrade];
 
       pushSnapshot({
-        ...snapshot,
+        ...baseSnap,
         backgroundPath: nextBgPath,
         backgroundSrc: nextBgSrc,
-        backgroundWidth: parsed.width || snapshot.backgroundWidth,
-        backgroundHeight: parsed.height || snapshot.backgroundHeight,
+        backgroundWidth: parsed.width || baseSnap.backgroundWidth,
+        backgroundHeight: parsed.height || baseSnap.backgroundHeight,
+        // Hide stale subject cutout when generative pixels updated BackgroundLayer.
+        subjectVisible: parsed.used_generative_mode
+          ? false
+          : baseSnap.subjectVisible,
         blueprint: parsed.blueprint,
         headline: {
-          ...snapshot.headline,
-          text: parsed.blueprint.headline || snapshot.headline.text,
+          ...baseSnap.headline,
+          text: parsed.blueprint.headline || baseSnap.headline.text,
+          pillBg: baseSnap.headline.pillBg
+            ? parsed.blueprint.accent_hex || baseSnap.headline.pillBg
+            : null,
         },
         colorAdjustments: {
           grade: nextGrade,
           brightness: gradeDefaults.brightness,
           contrast: gradeDefaults.contrast,
         },
-        strokes: [],
+        strokes: generativeFallback ? snapshot.strokes : [],
         passIndex: snapshot.passIndex + 1,
       });
       if (parsed.size_bytes > 0) {
         estimatedExportBytes = parsed.size_bytes;
       }
-      maskCoverage = 0;
-      aiPrompt = "";
+      if (generativeFallback) {
+        aiEditNotice = "generative_unavailable";
+      } else {
+        maskCoverage = 0;
+        aiPrompt = "";
+        aiEditNotice = null;
+      }
       return;
     }
 
@@ -243,17 +320,33 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
         operationError = resolveAppError("ErrUnknown");
         return;
       }
-      pushSnapshot({
-        ...snapshot,
-        backgroundPath: parsed.output_path,
-        backgroundSrc: toAssetSrc(parsed.output_path),
-        backgroundWidth: parsed.width > 0 ? parsed.width : snapshot.backgroundWidth,
-        backgroundHeight:
-          parsed.height > 0 ? parsed.height : snapshot.backgroundHeight,
-        strokes: [],
-        passIndex: snapshot.passIndex + 1,
-      });
-      maskCoverage = 0;
+      const outputPath = parsed.output_path;
+      const expectedItemId = lastItemId;
+      const seq = ++previewRequestSeq;
+      activeOperation = "inpaint";
+      void resolveScopedPreviewSrc(outputPath)
+        .then((scopedSrc) => {
+          if (seq !== previewRequestSeq || lastItemId !== expectedItemId) {
+            return;
+          }
+          pushSnapshot({
+            ...snapshot,
+            backgroundPath: outputPath,
+            backgroundSrc: scopedSrc,
+            backgroundWidth:
+              parsed.width > 0 ? parsed.width : snapshot.backgroundWidth,
+            backgroundHeight:
+              parsed.height > 0 ? parsed.height : snapshot.backgroundHeight,
+            strokes: [],
+            passIndex: snapshot.passIndex + 1,
+          });
+          maskCoverage = 0;
+        })
+        .finally(() => {
+          if (seq === previewRequestSeq && activeOperation === "inpaint") {
+            activeOperation = null;
+          }
+        });
       return;
     }
 
@@ -264,15 +357,45 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
         operationError = resolveAppError("ErrUnknown");
         return;
       }
-      pushSnapshot({
-        ...snapshot,
-        subjectPath: first.output_path,
-        subjectSrc: toAssetSrc(first.output_path),
-        subjectVisible: true,
-        strokes: [],
-        passIndex: snapshot.passIndex + 1,
-      });
-      maskCoverage = 0;
+      const outputPath = first.output_path;
+      const expectedItemId = lastItemId;
+      const seq = ++previewRequestSeq;
+      activeOperation = "remove_bg";
+      void resolveScopedPreviewSrc(outputPath)
+        .then((nextSrc) => {
+          if (seq !== previewRequestSeq || lastItemId !== expectedItemId) {
+            return;
+          }
+          if (removeBgTarget === "face" && snapshot.faceLayer) {
+            pushSnapshot({
+              ...snapshot,
+              faceLayer: {
+                ...snapshot.faceLayer,
+                path: outputPath,
+                src: nextSrc,
+                visible: true,
+              },
+              passIndex: snapshot.passIndex + 1,
+            });
+            return;
+          }
+          pushSnapshot({
+            ...snapshot,
+            subjectPath: outputPath,
+            subjectSrc: nextSrc,
+            subjectVisible: true,
+            strokes: removeBgTarget === "background" ? [] : snapshot.strokes,
+            passIndex: snapshot.passIndex + 1,
+          });
+          if (removeBgTarget === "background") {
+            maskCoverage = 0;
+          }
+        })
+        .finally(() => {
+          if (seq === previewRequestSeq && activeOperation === "remove_bg") {
+            activeOperation = null;
+          }
+        });
     }
   });
 
@@ -282,8 +405,53 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     lastSaveResult = null;
   }
 
-  function setToolMode(mode: MaskToolMode): void {
+  function setToolMode(mode: ThumbnailComposerToolMode): void {
     toolMode = mode;
+    if (mode !== "select") {
+      selectedObject = null;
+    }
+  }
+
+  function selectObject(target: ThumbnailSelectableObject | null): void {
+    if (isBusy) {
+      return;
+    }
+    selectedObject = target;
+  }
+
+  function updateSubjectTransform(
+    patch: Partial<ThumbnailSubjectTransform>,
+  ): void {
+    if (!snapshot.subjectSrc) {
+      return;
+    }
+    const prev = snapshot.subjectTransform ?? { x: 0, y: 0, scale: 1 };
+    pushSnapshot({
+      ...snapshot,
+      subjectTransform: {
+        x: patch.x ?? prev.x,
+        y: patch.y ?? prev.y,
+        scale:
+          patch.scale !== undefined
+            ? Math.min(3, Math.max(0.25, patch.scale))
+            : prev.scale,
+      },
+    });
+  }
+
+  function deleteSelectedObject(): void {
+    if (isBusy || !selectedObject) {
+      return;
+    }
+    const target = selectedObject;
+    selectedObject = null;
+    if (target === "headline") {
+      updateHeadline({ text: "" });
+    } else if (target === "face") {
+      updateFaceLayer({ visible: false });
+    } else if (target === "subject") {
+      toggleSubjectLayer(false);
+    }
   }
 
   function setBrushSize(size: number): void {
@@ -426,15 +594,21 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     if (!path) {
       return;
     }
+    const expectedItemId = lastItemId;
+    const seq = ++previewRequestSeq;
+    const nextSrc = await resolveScopedPreviewSrc(path);
+    if (seq !== previewRequestSeq || lastItemId !== expectedItemId) {
+      return;
+    }
     const dims = getThumbnailDimensions(snapshot.aspectRatio);
     const existing = snapshot.faceLayer;
     pushSnapshot({
       ...snapshot,
       faceLayer: existing
-        ? { ...existing, path, src: toAssetSrc(path), visible: true }
+        ? { ...existing, path, src: nextSrc, visible: true }
         : {
             path,
-            src: toAssetSrc(path),
+            src: nextSrc,
             visible: true,
             x: Math.round(dims.width * 0.56),
             y: Math.round(dims.height * 0.1),
@@ -447,14 +621,17 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     });
   }
 
-  async function runAiEdit(): Promise<boolean> {
+  async function runAiEdit(mask?: MaskExportResult): Promise<boolean> {
     const trimmed = aiPrompt.trim();
-    if (!trimmed || isBusy || !hasVlmModel) {
+    const hasMask = Boolean(mask && !mask.isEmpty && mask.dataUrl);
+    if (!trimmed || isBusy || (!hasVlmModel && !hasGenerativeModel)) {
       return false;
     }
 
     operationError = null;
+    aiEditNotice = null;
     lastHandledJobKey = null;
+    lastAiEditHadMask = hasMask;
     activeOperation = "ai_edit";
 
     const payload = buildThumbnailAiEditPayload({
@@ -466,6 +643,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
       aspectRatio: snapshot.aspectRatio,
       language: getLocale(),
       hasCustomFace: Boolean(snapshot.faceLayer?.visible),
+      maskPngBase64: hasMask ? mask?.dataUrl : null,
+      maskBounds: hasMask ? (mask?.bounds ?? null) : null,
+      generativeMode: hasGenerativeModel && (hasMask || !hasVlmModel),
     });
 
     try {
@@ -474,6 +654,7 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
       return true;
     } catch (err) {
       activeOperation = null;
+      lastAiEditHadMask = false;
       operationError = isIpcAppError(err)
         ? err
         : resolveAppError("ErrUnknown", err instanceof Error ? err.message : null);
@@ -517,14 +698,33 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     }
   }
 
-  async function runRemoveBg(): Promise<boolean> {
+  async function runRemoveBg(target?: RemoveBgTarget): Promise<boolean> {
     if (isBusy || !hasRemoveBgModel) {
+      return false;
+    }
+
+    const resolvedTarget: RemoveBgTarget =
+      target ??
+      (selectedObject === "face" && snapshot.faceLayer?.path
+        ? "face"
+        : selectedObject === "subject" && snapshot.subjectPath
+          ? "subject"
+          : "background");
+
+    const inputPath =
+      resolvedTarget === "face"
+        ? (snapshot.faceLayer?.path ?? null)
+        : resolvedTarget === "subject"
+          ? snapshot.subjectPath
+          : snapshot.backgroundPath;
+    if (!inputPath) {
       return false;
     }
 
     operationError = null;
     lastHandledJobKey = null;
     activeOperation = "remove_bg";
+    activeRemoveBgTarget = resolvedTarget;
 
     const defaultRmBg = modelsStore.getDefaultModel("remove_bg");
     const baseOpts = createDefaultRemoveBgOptions();
@@ -539,13 +739,14 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
 
     try {
       const handle = await jobsStore.enqueue("remove_bg", {
-        inputs: [snapshot.backgroundPath],
+        inputs: [inputPath],
         options,
       });
       activeJobId = handle.job_id;
       return true;
     } catch (err) {
       activeOperation = null;
+      activeRemoveBgTarget = "background";
       operationError = isIpcAppError(err)
         ? err
         : resolveAppError("ErrUnknown", err instanceof Error ? err.message : null);
@@ -694,9 +895,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
       exportError = isIpcAppError(err)
         ? err
         : resolveAppError(
-            "ErrOutputNotWritable",
-            err instanceof Error ? err.message : null,
-          );
+          "ErrOutputNotWritable",
+          err instanceof Error ? err.message : null,
+        );
       return null;
     } finally {
       isExporting = false;
@@ -727,6 +928,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     get toolMode() {
       return toolMode;
     },
+    get selectedObject() {
+      return selectedObject;
+    },
     get brushSize() {
       return brushSize;
     },
@@ -735,6 +939,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     },
     get hasVlmModel() {
       return hasVlmModel;
+    },
+    get hasGenerativeModel() {
+      return hasGenerativeModel;
     },
     get hasInpaintModel() {
       return hasInpaintModel;
@@ -762,6 +969,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
     },
     get operationError() {
       return operationError;
+    },
+    get aiEditNotice() {
+      return aiEditNotice;
     },
     get titlesDialogOpen() {
       return titlesDialogOpen;
@@ -800,6 +1010,9 @@ export function useThumbnailComposer(params: UseThumbnailComposerParams) {
       return exportError;
     },
     setToolMode,
+    selectObject,
+    updateSubjectTransform,
+    deleteSelectedObject,
     setBrushSize,
     setMaskCoverage,
     commitStroke,

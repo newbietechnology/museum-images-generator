@@ -62,9 +62,9 @@ pub enum AppError {
 }
 ```
 
-> **Crate & Error-Logging Policy**: `thiserror = "2"` (MIT OR Apache-2.0) is the planned crate for `AppError` in the code phase. All backend `AppError` events must expose `code(&self) -> &'static str` and route through `services/logger.rs` via explicit `.logged(source)` / `log_with_context(source, route)` hooks in `commands/` and `services/` (avoiding duplicate logging inside `Serialize::serialize`). In `services/job_queue.rs`, every failed background job (`Ok(Err(err))`) automatically calls `err.log_with_context("services::job_queue::<JobKind>", None)` before emitting the terminal `failed` progress event so validation and runtime failure details always appear in `app.log`.
+> **Crate & Error-Logging Policy**: `thiserror = "2"` (MIT OR Apache-2.0) is the crate for `AppError`. All backend `AppError` events expose `code(&self) -> &'static str` and route through `services/logger.rs` via explicit `.logged(source)` / `log_with_context(source, route)` hooks in `commands/` and `services/` (avoiding duplicate logging inside `Serialize::serialize`). In `services/job_queue.rs`, every failed background job (`Ok(Err(err))`) calls `err.log_with_context("services::job_queue::<JobKind>", None)` and attaches a sanitized single-line `error_message` (`<= 320` chars) alongside `error_code` on the terminal `failed` `JobProgressEvent` so both `app.log` and UI alerts can surface actionable runtime failure details (such as failing GPU runtime pack IDs and exit codes).
 
-Frontend maps each `code` directly to localized Paraglide strings in `languages/{locale}/errors.json` using static `m.*()` lookups.
+Frontend maps each `code` directly to localized Paraglide strings in `languages/{locale}/errors.json` using static `m.*()` lookups (with backend-agnostic wording on `ErrGpuExecution` covering ONNX DirectML, `llama.cpp`, and `stable-diffusion.cpp` GPU runtimes, plus optional `error_message` detail display).
 
 ---
 

@@ -1,17 +1,23 @@
 <script lang="ts">
   import EraserIcon from "@lucide/svelte/icons/eraser";
+  import HandIcon from "@lucide/svelte/icons/hand";
   import MinusIcon from "@lucide/svelte/icons/minus";
+  import MousePointer2Icon from "@lucide/svelte/icons/mouse-pointer-2";
   import PaintbrushIcon from "@lucide/svelte/icons/paintbrush";
   import PlusIcon from "@lucide/svelte/icons/plus";
   import Redo2Icon from "@lucide/svelte/icons/redo-2";
   import ScissorsIcon from "@lucide/svelte/icons/scissors";
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
+  import SquareDashedIcon from "@lucide/svelte/icons/square-dashed";
   import Trash2Icon from "@lucide/svelte/icons/trash-2";
   import Undo2Icon from "@lucide/svelte/icons/undo-2";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Separator } from "$lib/components/ui/separator/index.js";
   import * as m from "$lib/paraglide/messages";
-  import type { MaskToolMode } from "$lib/types/erase";
+  import type {
+    ThumbnailComposerToolMode,
+    ThumbnailSelectableObject,
+  } from "$lib/types/thumbnail";
   import { cn } from "$lib/utils.js";
   import {
     MASK_BRUSH_MAX_PX,
@@ -22,7 +28,8 @@
   import { evaluateEditSelectionActions } from "$lib/utils/thumbnail";
 
   interface Props {
-    mode: MaskToolMode;
+    mode: ThumbnailComposerToolMode;
+    selectedObject?: ThumbnailSelectableObject | null;
     brushSize: number;
     maskCoverage: number;
     canUndo?: boolean;
@@ -31,11 +38,12 @@
     hasRemoveBgModel: boolean;
     busy?: boolean;
     disabled?: boolean;
-    onModeChange: (mode: MaskToolMode) => void;
+    onModeChange: (mode: ThumbnailComposerToolMode) => void;
     onBrushSizeChange: (size: number) => void;
     onUndo: () => void;
     onRedo: () => void;
     onClearMask: () => void;
+    onDeleteSelectedObject?: () => void;
     onDeleteObject: () => void;
     onRemoveBg: () => void;
     onOpenModelSettings?: () => void;
@@ -44,6 +52,7 @@
 
   let {
     mode,
+    selectedObject = null,
     brushSize,
     maskCoverage,
     canUndo = false,
@@ -57,6 +66,7 @@
     onUndo,
     onRedo,
     onClearMask,
+    onDeleteSelectedObject,
     onDeleteObject,
     onRemoveBg,
     onOpenModelSettings,
@@ -68,6 +78,12 @@
   const isMaxBrush = $derived(clampedSize >= MASK_BRUSH_MAX_PX);
   const hasMask = $derived(Number.isFinite(maskCoverage) && maskCoverage > 0);
   const isControlsDisabled = $derived(disabled || busy);
+  const isBrushSizingDisabled = $derived(
+    isControlsDisabled ||
+      mode === "select" ||
+      mode === "hand" ||
+      mode === "marquee",
+  );
 
   const actionState = $derived(
     evaluateEditSelectionActions({
@@ -119,6 +135,28 @@
     >
       <button
         type="button"
+        aria-pressed={mode === "select"}
+        disabled={isControlsDisabled}
+        onclick={() => onModeChange("select")}
+        class={cn(
+          "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+          mode === "select"
+            ? "bg-background text-foreground shadow-xs"
+            : "text-muted-foreground hover:text-foreground",
+        )}
+      >
+        <MousePointer2Icon class="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{m.tools_thumbnail_select_object_label()}</span>
+        <kbd
+          aria-hidden="true"
+          class="bg-muted text-muted-foreground rounded px-1 py-0.5 text-[10px] leading-none font-medium"
+        >
+          V
+        </kbd>
+      </button>
+
+      <button
+        type="button"
         aria-pressed={mode === "brush"}
         disabled={isControlsDisabled}
         onclick={() => onModeChange("brush")}
@@ -136,6 +174,28 @@
           class="bg-muted text-muted-foreground rounded px-1 py-0.5 text-[10px] leading-none font-medium"
         >
           B
+        </kbd>
+      </button>
+
+      <button
+        type="button"
+        aria-pressed={mode === "marquee"}
+        disabled={isControlsDisabled}
+        onclick={() => onModeChange("marquee")}
+        class={cn(
+          "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+          mode === "marquee"
+            ? "bg-background text-foreground shadow-xs"
+            : "text-muted-foreground hover:text-foreground",
+        )}
+      >
+        <SquareDashedIcon class="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{m.tools_thumbnail_select_area_label()}</span>
+        <kbd
+          aria-hidden="true"
+          class="bg-muted text-muted-foreground rounded px-1 py-0.5 text-[10px] leading-none font-medium"
+        >
+          M
         </kbd>
       </button>
 
@@ -160,6 +220,28 @@
           E
         </kbd>
       </button>
+
+      <button
+        type="button"
+        aria-pressed={mode === "hand"}
+        disabled={isControlsDisabled}
+        onclick={() => onModeChange("hand")}
+        class={cn(
+          "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+          mode === "hand"
+            ? "bg-background text-foreground shadow-xs"
+            : "text-muted-foreground hover:text-foreground",
+        )}
+      >
+        <HandIcon class="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{m.tools_thumbnail_hand_label()}</span>
+        <kbd
+          aria-hidden="true"
+          class="bg-muted text-muted-foreground rounded px-1 py-0.5 text-[10px] leading-none font-medium"
+        >
+          H
+        </kbd>
+      </button>
     </div>
 
     <Separator orientation="vertical" class="h-5" />
@@ -169,6 +251,19 @@
       aria-label={m.tools_thumbnail_selection_actions_aria()}
       class="flex items-center gap-1.5"
     >
+      {#if mode === "select" && selectedObject && onDeleteSelectedObject}
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={isControlsDisabled}
+          onclick={onDeleteSelectedObject}
+        >
+          <Trash2Icon class="size-3.5" aria-hidden="true" />
+          <span>{m.tools_thumbnail_delete_selected_action()}</span>
+        </Button>
+      {/if}
+
       <Button
         type="button"
         variant="secondary"
@@ -206,7 +301,7 @@
         variant="ghost"
         size="icon-sm"
         aria-label={m.tools_erase_brush_decrease_aria()}
-        disabled={isControlsDisabled || isMinBrush}
+        disabled={isBrushSizingDisabled || isMinBrush}
         onclick={() =>
           onBrushSizeChange(stepBrushSize(clampedSize, "decrease"))}
       >
@@ -218,7 +313,7 @@
         min={MASK_BRUSH_MIN_PX}
         max={MASK_BRUSH_MAX_PX}
         value={clampedSize}
-        disabled={isControlsDisabled}
+        disabled={isBrushSizingDisabled}
         aria-label={m.tools_erase_brush_size_label()}
         oninput={handleRangeInput}
         class="accent-primary h-1.5 w-20 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
@@ -229,7 +324,7 @@
         variant="ghost"
         size="icon-sm"
         aria-label={m.tools_erase_brush_increase_aria()}
-        disabled={isControlsDisabled || isMaxBrush}
+        disabled={isBrushSizingDisabled || isMaxBrush}
         onclick={() =>
           onBrushSizeChange(stepBrushSize(clampedSize, "increase"))}
       >
