@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/sve
 import Konva from "konva";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ThumbnailComposer from "$lib/components/thumbnail/ThumbnailComposer.svelte";
+import { toAssetSrc } from "$lib/ipc";
 import { setLocale } from "$lib/paraglide/runtime";
 import { jobsStore } from "$lib/stores/jobs.svelte";
 import { modelsStore } from "$lib/stores/models.svelte";
@@ -1113,6 +1114,416 @@ describe("ThumbnailComposer", () => {
       expect(
         screen.getByTestId("thumbnail-composer-op-error-detail"),
       ).toHaveTextContent(backendDetail);
+    });
+  });
+
+  function setupKonvaLayerSpies(getIntersectionIndex: () => number) {
+    const pixelBuf = new Uint8ClampedArray(1280 * 720 * 4);
+    pixelBuf[3] = 255;
+    const mockCtx = {
+      scale: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      clearRect: vi.fn(),
+      fillRect: vi.fn(),
+      beginPath: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      measureText: vi.fn(() => ({ width: 100 })),
+      getImageData: vi.fn(() => ({ data: pixelBuf })),
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      (() => mockCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext,
+    );
+
+    const createdLayers: Array<Record<string, unknown>> = [];
+    vi.spyOn(Konva, "Layer").mockImplementation(function (this: unknown) {
+      const layer = {
+        add: vi.fn(),
+        destroyChildren: vi.fn(),
+        batchDraw: vi.fn(),
+        position: vi.fn(),
+        scale: vi.fn(),
+        clip: vi.fn(),
+        opacity: vi.fn(),
+        visible: vi.fn(() => true),
+        listening: vi.fn(),
+        zIndex: vi.fn(),
+        getNativeCanvasElement: () => ({ style: { opacity: "" } }),
+      };
+      createdLayers.push(layer);
+      return layer as unknown as Konva.Layer;
+    });
+    vi.spyOn(Konva, "Stage").mockImplementation(function (this: unknown) {
+      return {
+        add: vi.fn(),
+        size: vi.fn(),
+        batchDraw: vi.fn(),
+        destroy: vi.fn(),
+        getIntersection: vi.fn(() => {
+          const idx = getIntersectionIndex();
+          return idx >= 0 ? { getLayer: () => createdLayers[idx] } : null;
+        }),
+        toDataURL: vi.fn(() => "data:image/jpeg;base64,SGVsbG8="),
+      } as unknown as Konva.Stage;
+    });
+  }
+
+  function emitRemoveBgDone(
+    jobId: string,
+    inputPath: string,
+    outputPath: string,
+  ) {
+    emitMockTauriEvent(JOB_PROGRESS_EVENT, {
+      job_id: jobId,
+      kind: "remove_bg",
+      status: "completed",
+      progress: 1,
+      message_key: "common_job_completed",
+      item_index: 1,
+      item_total: 1,
+      result: {
+        processed_count: 1,
+        skipped_count: 0,
+        failed_count: 0,
+        fallback_to_cpu: false,
+        total_original_bytes: 300_000,
+        total_output_bytes: 210_000,
+        items: [
+          {
+            input_path: inputPath,
+            output_path: outputPath,
+            model_id: "birefnet-lite",
+            output_format: "png",
+            width: 800,
+            height: 800,
+            has_alpha: true,
+            original_size_bytes: 300_000,
+            output_size_bytes: 210_000,
+            fallback_to_cpu: false,
+            skipped: false,
+            warnings: [],
+          },
+        ],
+      },
+    } satisfies JobProgressEvent);
+  }
+
+  it("removes background on selected face object without overwriting subject layer and supports Undo", async () => {
+    modelsStore.setModels([
+      makeModel({
+        id: "birefnet-lite",
+        feature: "remove_bg",
+        status: "installed",
+      }),
+    ]);
+
+    setupKonvaLayerSpies(() => 3); // faceLayer
+
+    const loadedSrcs: string[] = [];
+    const origSrcDesc = Object.getOwnPropertyDescriptor(
+      HTMLImageElement.prototype,
+      "src",
+    );
+    vi.spyOn(HTMLImageElement.prototype, "src", "set").mockImplementation(
+      function (this: HTMLImageElement, val: string) {
+        loadedSrcs.push(val);
+        origSrcDesc?.set?.call(this, val);
+      },
+    );
+
+    const capturedInputs: string[][] = [];
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "enqueue_job") {
+        const payload = (args as { payload: { inputs: string[] } }).payload;
+        capturedInputs.push(payload.inputs);
+        return Promise.resolve({ job_id: `rmbg-face-${capturedInputs.length}` });
+      }
+      return Promise.resolve(null);
+    });
+
+    render(ThumbnailComposer, {
+      props: {
+        item: SAMPLE_ITEM,
+        sessionId: "sess-face-rmbg",
+        uploadedFace: null,
+        onBack: vi.fn(),
+      },
+    });
+
+    const stageEl = screen.getByTestId("thumbnail-composer-stage");
+    await fireEvent.keyDown(window, { key: "v" });
+    await fireEvent.pointerDown(stageEl, { button: 0, clientX: 600, clientY: 200 });
+    await fireEvent.pointerUp(stageEl, { button: 0, clientX: 600, clientY: 200 });
+    expect(stageEl).toHaveAttribute("data-selected-object", "face");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Remove BG" }));
+    await waitFor(() => {
+      expect(capturedInputs[0]).toEqual([SAMPLE_ITEM.face_layer_path]);
+    });
+
+    const faceCutoutPath = "C:\\cache\\variant_01_face_nobg.png";
+    emitRemoveBgDone(
+      "rmbg-face-1",
+      SAMPLE_ITEM.face_layer_path!,
+      faceCutoutPath,
+    );
+
+    await waitFor(() => {
+      expect(loadedSrcs).toContain(toAssetSrc(faceCutoutPath));
+    });
+    // Subject cutout layer must stay untouched
+    expect(
+      screen.queryByLabelText("Place text behind subject"),
+    ).not.toBeInTheDocument();
+
+    // Re-running Remove BG while face stays selected uses the updated faceLayer.path
+    await fireEvent.click(screen.getByRole("button", { name: "Remove BG" }));
+    await waitFor(() => {
+      expect(capturedInputs[1]).toEqual([faceCutoutPath]);
+    });
+    const faceCutoutPath2 = "C:\\cache\\face_nobg_2.png";
+    emitRemoveBgDone("rmbg-face-2", faceCutoutPath, faceCutoutPath2);
+    await waitFor(() => {
+      expect(loadedSrcs).toContain(toAssetSrc(faceCutoutPath2));
+    });
+
+    // Undo twice restores original faceLayer.path
+    await fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    await fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    await fireEvent.click(screen.getByRole("button", { name: "Remove BG" }));
+    await waitFor(() => {
+      expect(capturedInputs[2]).toEqual([SAMPLE_ITEM.face_layer_path]);
+    });
+  });
+
+  it("removes background on selected subject object while sidebar 1-Click Subject Cutout explicitly targets background", async () => {
+    modelsStore.setModels([
+      makeModel({
+        id: "birefnet-lite",
+        feature: "remove_bg",
+        status: "installed",
+      }),
+    ]);
+
+    setupKonvaLayerSpies(() => 1); // subjectLayer
+
+    const capturedInputs: string[][] = [];
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "enqueue_job") {
+        const payload = (args as { payload: { inputs: string[] } }).payload;
+        capturedInputs.push(payload.inputs);
+        return Promise.resolve({ job_id: `rmbg-subj-${capturedInputs.length}` });
+      }
+      return Promise.resolve(null);
+    });
+
+    render(ThumbnailComposer, {
+      props: {
+        item: SAMPLE_ITEM,
+        sessionId: "sess-subj-rmbg",
+        uploadedFace: null,
+        onBack: vi.fn(),
+      },
+    });
+
+    // 1. Create initial subject cutout from background via sidebar button
+    await fireEvent.click(
+      screen.getByRole("button", { name: "1-Click Subject Cutout" }),
+    );
+    await waitFor(() => {
+      expect(capturedInputs[0]).toEqual([SAMPLE_ITEM.background_path]);
+    });
+    const subjectV1 = "C:\\cache\\subject_v1.png";
+    emitRemoveBgDone("rmbg-subj-1", SAMPLE_ITEM.background_path!, subjectV1);
+    await waitFor(() => {
+      expect(
+        screen.getByLabelText("Place text behind subject"),
+      ).toBeInTheDocument();
+    });
+
+    // 2. Select subject with V and click top-bar Remove BG -> targets subjectV1
+    const stageEl = screen.getByTestId("thumbnail-composer-stage");
+    await fireEvent.keyDown(window, { key: "v" });
+    await fireEvent.pointerDown(stageEl, { button: 0, clientX: 400, clientY: 300 });
+    await fireEvent.pointerUp(stageEl, { button: 0, clientX: 400, clientY: 300 });
+    expect(stageEl).toHaveAttribute("data-selected-object", "subject");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Remove BG" }));
+    await waitFor(() => {
+      expect(capturedInputs[1]).toEqual([subjectV1]);
+    });
+    const subjectV2 = "C:\\cache\\subject_v2.png";
+    emitRemoveBgDone("rmbg-subj-2", subjectV1, subjectV2);
+
+    // 3. Re-click top-bar Remove BG -> uses updated subjectV2
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Remove BG" })).not.toBeDisabled();
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Remove BG" }));
+    await waitFor(() => {
+      expect(capturedInputs[2]).toEqual([subjectV2]);
+    });
+    emitRemoveBgDone("rmbg-subj-3", subjectV2, "C:\\cache\\subject_v3.png");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "1-Click Subject Cutout" }),
+      ).not.toBeDisabled();
+    });
+
+    // 4. Sidebar 1-Click Subject Cutout explicitly targets background even while subject is selected
+    await fireEvent.click(
+      screen.getByRole("button", { name: "1-Click Subject Cutout" }),
+    );
+    await waitFor(() => {
+      expect(capturedInputs[3]).toEqual([SAMPLE_ITEM.background_path]);
+    });
+  });
+
+  it("falls back to background when Remove BG is clicked with headline selected", async () => {
+    modelsStore.setModels([
+      makeModel({
+        id: "birefnet-lite",
+        feature: "remove_bg",
+        status: "installed",
+      }),
+    ]);
+
+    setupKonvaLayerSpies(() => 2); // textLayer (headline)
+
+    const capturedInputs: string[][] = [];
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "enqueue_job") {
+        const payload = (args as { payload: { inputs: string[] } }).payload;
+        capturedInputs.push(payload.inputs);
+        return Promise.resolve({ job_id: "rmbg-hl-1" });
+      }
+      return Promise.resolve(null);
+    });
+
+    render(ThumbnailComposer, {
+      props: {
+        item: SAMPLE_ITEM,
+        sessionId: "sess-hl-rmbg",
+        uploadedFace: null,
+        onBack: vi.fn(),
+      },
+    });
+
+    const stageEl = screen.getByTestId("thumbnail-composer-stage");
+    await fireEvent.keyDown(window, { key: "v" });
+    await fireEvent.pointerDown(stageEl, { button: 0, clientX: 120, clientY: 120 });
+    await fireEvent.pointerUp(stageEl, { button: 0, clientX: 120, clientY: 120 });
+    expect(stageEl).toHaveAttribute("data-selected-object", "headline");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Remove BG" }));
+    await waitFor(() => {
+      expect(capturedInputs[0]).toEqual([SAMPLE_ITEM.background_path]);
+    });
+    emitRemoveBgDone(
+      "rmbg-hl-1",
+      SAMPLE_ITEM.background_path!,
+      "C:\\cache\\subject_from_hl.png",
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByLabelText("Place text behind subject"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("resolves Remove BG output outside $APPCACHE through get_image_info so WebView2 asset scope loads transparent face PNG", async () => {
+    modelsStore.setModels([
+      makeModel({
+        id: "birefnet-lite",
+        feature: "remove_bg",
+        status: "installed",
+      }),
+    ]);
+
+    setupKonvaLayerSpies(() => 3); // faceLayer
+
+    const loadedSrcs: string[] = [];
+    const origSrcDesc = Object.getOwnPropertyDescriptor(
+      HTMLImageElement.prototype,
+      "src",
+    );
+    vi.spyOn(HTMLImageElement.prototype, "src", "set").mockImplementation(
+      function (this: HTMLImageElement, val: string) {
+        loadedSrcs.push(val);
+        origSrcDesc?.set?.call(this, val);
+      },
+    );
+
+    const externalCutoutPath =
+      "C:\\Users\\adams\\Downloads\\red_portrait_processed.png";
+    const scopedPreviewPath =
+      "C:\\Users\\adams\\AppData\\Local\\com.museum-image-generator\\previews\\face_cutout_hash.png";
+    const capturedInputs: string[][] = [];
+    const probedPaths: string[] = [];
+
+    mockInvoke.mockImplementation((cmd: string, args?: unknown) => {
+      if (cmd === "enqueue_job") {
+        const payload = (args as { payload: { inputs: string[] } }).payload;
+        capturedInputs.push(payload.inputs);
+        return Promise.resolve({ job_id: `rmbg-scope-${capturedInputs.length}` });
+      }
+      if (cmd === "get_image_info") {
+        const path = (args as { path: string }).path;
+        probedPaths.push(path);
+        if (path === externalCutoutPath) {
+          return Promise.resolve({
+            width: 800,
+            height: 800,
+            format: "png",
+            size_bytes: 210_000,
+            has_alpha: true,
+            preview_path: scopedPreviewPath,
+          });
+        }
+      }
+      return Promise.resolve(null);
+    });
+
+    render(ThumbnailComposer, {
+      props: {
+        item: SAMPLE_ITEM,
+        sessionId: "sess-scope-rmbg",
+        uploadedFace: null,
+        onBack: vi.fn(),
+      },
+    });
+
+    const stageEl = screen.getByTestId("thumbnail-composer-stage");
+    await fireEvent.keyDown(window, { key: "v" });
+    await fireEvent.pointerDown(stageEl, { button: 0, clientX: 600, clientY: 200 });
+    await fireEvent.pointerUp(stageEl, { button: 0, clientX: 600, clientY: 200 });
+    expect(stageEl).toHaveAttribute("data-selected-object", "face");
+
+    await fireEvent.click(screen.getByRole("button", { name: "Remove BG" }));
+    await waitFor(() => {
+      expect(capturedInputs[0]).toEqual([SAMPLE_ITEM.face_layer_path]);
+    });
+
+    emitRemoveBgDone(
+      "rmbg-scope-1",
+      SAMPLE_ITEM.face_layer_path!,
+      externalCutoutPath,
+    );
+
+    await waitFor(() => {
+      expect(probedPaths).toContain(externalCutoutPath);
+      expect(loadedSrcs).toContain(toAssetSrc(scopedPreviewPath));
+    });
+    expect(loadedSrcs).not.toContain(toAssetSrc(externalCutoutPath));
+
+    // Underlying faceLayer.path remains the real cutout file on disk for follow-up operations
+    await fireEvent.click(screen.getByRole("button", { name: "Remove BG" }));
+    await waitFor(() => {
+      expect(capturedInputs[1]).toEqual([externalCutoutPath]);
     });
   });
 });

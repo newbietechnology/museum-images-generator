@@ -43,13 +43,8 @@
     ) => void;
   }
 
-  let {
-    item,
-    sessionId,
-    uploadedFace,
-    onBack,
-    onResultUpdated,
-  }: Props = $props();
+  let { item, sessionId, uploadedFace, onBack, onResultUpdated }: Props =
+    $props();
 
   const composer = useThumbnailComposer({
     getItem: () => item,
@@ -223,7 +218,7 @@
         onClearMask={composer.clearMask}
         onDeleteSelectedObject={composer.deleteSelectedObject}
         onDeleteObject={handleDeleteObject}
-        onRemoveBg={composer.runRemoveBg}
+        onRemoveBg={() => void composer.runRemoveBg()}
         onOpenModelSettings={handleOpenModelSettings}
       />
     </div>
@@ -360,7 +355,7 @@
       onHeadlineChange={composer.updateHeadline}
       onFaceLayerChange={composer.updateFaceLayer}
       onToggleSubject={composer.toggleSubjectLayer}
-      onRunRemoveBg={() => void composer.runRemoveBg()}
+      onRunRemoveBg={() => void composer.runRemoveBg("background")}
       onReplaceFace={() => void composer.replaceFaceFile()}
       onColorGradeChange={composer.setColorGrade}
       onColorAdjustmentsChange={composer.updateColorAdjustments}
